@@ -28,7 +28,7 @@
 
 <div data-show="signed-out" class="gs-card gs-signedout">
   <h2 class="sf__title" style="font-size:1.2rem">You're not signed in</h2>
-  <p>Wedger works fine without an account: everything stays on this device. Signing in adds a copy of your files to Drive, so they follow you to other devices.</p>
+  <p>Wedger works fine without an account: everything stays on this device. Signing in keeps new files in your own Drive. Files you made before signing in stay on this device until you choose to add them.</p>
   <button class="btn btn--primary" type="button" data-action="sign-in"><img class="icon-google" src="assets/icons/google.svg" alt="">Sign in with Google</button>
 </div>
 
@@ -58,6 +58,18 @@
       <div><strong>Sync automatically</strong><small>Upload a moment after each save.</small></div>
       <label class="switch"><input type="checkbox" role="switch" data-act="auto-sync" aria-label="Sync automatically"><span class="switch__track" aria-hidden="true"></span></label>
     </div>
+  </section>
+
+  <section class="gs-card" data-slot="guest-card" aria-labelledby="gs-guest-title" hidden>
+    <h2 class="gs-card__title" id="gs-guest-title">Files from before you signed in</h2>
+    <div class="gs-status">
+      <div>
+        <div class="gs-status__main" data-slot="guest-main"></div>
+        <div class="gs-status__sub" data-slot="guest-names"></div>
+      </div>
+      <button class="btn" type="button" data-act="import-guest">Add to Drive</button>
+    </div>
+    <p class="gs-note">These are saved on this device only. They aren't in your Drive unless you add them.</p>
   </section>
 
   <section class="gs-card" aria-labelledby="gs-files-title">

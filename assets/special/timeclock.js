@@ -1,14 +1,15 @@
 /* timeclock.js — the .timeclock viewer (controller for timeclock.html / timeclock-menu.html).
  *
  * A session register, like the journal's transaction register: records only, no dashboards. Reports are on request
- * (Reports menu, js/shell/time-report.js). It draws what the native parser found (js/shell/timeclock.js) and turns every
+ * (Reports menu: hledger, through the shared Reports pipeline). It draws what the native parser found (js/shell/timeclock.js) and turns every
  * action into a pure text mutation applied through the shared TimeSession, so the rendered page and the Raw editor are
- * always the same file. No hledger engine, no financial helpers.
+ * always the same file. The hledger engine is used only for Reports.
  *
  * The selectable unit is a SESSION (its clock-in and clock-out together), never a single clock event.
  */
 import { h, icon, parseUri } from "../js/shell/core.js";
-import { createTimeShell, issuesList } from "../js/shell/time-ui.js";
+import { createTimeShell, issuesList, revealTimeRecord } from "../js/shell/time-ui.js";
+import { sessionMatchKey } from "../js/shell/record-identity.js";
 import {
   clockIn, clockOut, addSession, editSession, deleteEvent, describeEventDeletion, deleteSessions, liveElapsed, projectsOf,
 } from "../js/shell/timeclock.js";
@@ -34,7 +35,6 @@ export function mount({ root, view, host, menubar }) {
   const bar = menubar;
   const $s = (n) => root.querySelector(`[data-slot="${n}"]`);
   const $b = (sel) => bar.querySelector(sel);
-  const weekStart = () => (host.settings.get("weekStart") === "sunday" ? "sunday" : "monday");
   const fileName = () => parseUri(view.uri).path;
 
   /* The controls exist before the shell so draw() can always read them; they reach the shell lazily. */
@@ -49,7 +49,7 @@ export function mount({ root, view, host, menubar }) {
     onMenuOpen: (m) => { if (m === "search") search.renderRecent(); },
   });
   const { session } = shell;
-  bindReports(bar, { kind: "timeclock", menu: shell.menu, host, getText: () => session.text, getName: fileName, weekStart });
+  bindReports(bar, { menu: shell.menu, host, getText: () => session.text, getName: fileName });
 
   const accountDatalist = h("datalist", { id: `tc-accounts-${id}` });
   filter.form.elements.account.setAttribute("list", accountDatalist.id);
@@ -66,9 +66,9 @@ export function mount({ root, view, host, menubar }) {
 
     syncMenus(model, v);
     $s("issues").replaceChildren(...(model.counts.error + model.counts.warning ? [issuesList(model, { onGo: shell.gotoLine })] : []));
-    paintNotices(model, v);
-    paintRunning(model, now);
     paintList(model, v, now);
+    paintNotices(model, v);
+    paintRecent(model);
     paintSelectionUI();
     tick();
   }
@@ -76,37 +76,31 @@ export function mount({ root, view, host, menubar }) {
   function paintNotices(model, v) {
     const orphans = model.diagnostics.filter((d) => d.code === "unmatched-clock-out").length;
     const notes = [...v.issues];
+    const hidden = hiddenRunning(model);
+    if (hidden) notes.push(`${hidden} running ${hidden === 1 ? "session is" : "sessions are"} hidden by the current filters or search.`);
     if (orphans) notes.push(`${orphans} clock-${orphans === 1 ? "out has" : "outs have"} no matching clock-in, so ${orphans === 1 ? "it isn't" : "they aren't"} listed as a session. Fix ${orphans === 1 ? "it" : "them"} in Raw view.`);
     const box = $s("notice");
     box.hidden = !notes.length;
-    box.replaceChildren(...notes.map((n) => h("div", { class: "tv-banner tv-banner--warn", role: "status" }, h("span", {}, n))));
+    box.replaceChildren(...notes.map((n) => h("div", { class: "banner banner--warn", role: "status" }, h("span", {}, n))));
   }
 
-  /* ----- running sessions: always every one of them, whatever the filters say ----- */
-  function paintRunning(model, now) {
-    const open = model.sessions.filter((s) => s.status === "open").sort((a, b) => a.start.wall - b.start.wall || a.line - b.line);
+  /* ----- running sessions are ordinary rows in the register (status "Running", an always-visible Clock out).
+         The one guarantee kept from before: filters and search can never hide one without saying so. ----- */
+  function hiddenRunning(model) {
+    const shownIds = new Set(shown.map((s) => s.id));
+    return model.sessions.filter((s) => s.status === "open" && !shownIds.has(s.id)).length;
+  }
+
+  /* ----- Sessions menu: "Clock in to <account>" for the accounts you used recently and are not running now ----- */
+  function paintRecent(model) {
+    const open = model.sessions.filter((s) => s.status === "open");
     const recent = [];
     for (const s of [...model.sessions].sort((a, b) => b.start.wall - a.start.wall)) {
       if (recent.length < 4 && s.account && !recent.includes(s.account) && !open.some((o) => o.account === s.account) && s.status !== "invalid") recent.push(s.account);
     }
-    const head = h("div", { class: "tc-running__head" },
-      h("h2", { class: "tc-running__title" }, "Running", open.length ? h("span", { class: "tc-running__count" }, String(open.length)) : null),
-      h("button", { class: "btn btn--small btn--primary", type: "button", onclick: () => clockInDialog() }, icon("plus"), "Clock in…"));
-    const body = open.length
-      ? h("ul", { class: "tc-running__list" }, ...open.map((s) => h("li", { class: "tc-run" },
-        h("span", { class: "tc-run__dot", "aria-hidden": "true" }),
-        h("div", { class: "tc-run__main" },
-          h("span", { class: "tc-run__acct", title: s.account }, s.account),
-          h("span", { class: "tc-run__meta" }, `since ${s.start.date === now.date ? "" : `${shortDate(s.start.date)} `}${shortClock(s.start.secondsOfDay)}`, s.description ? ` · ${s.description}` : "")),
-        h("span", { class: "tc-run__elapsed", title: "Time so far: an estimate, not a recorded duration" },
-          h("span", { "data-live-wall": s.start.wall }, formatDuration(liveElapsed(s, now))), h("span", { class: "tc-run__so-far" }, " so far")),
-        h("button", { class: "btn btn--small", type: "button", onclick: () => stop(s) }, "Clock out"),
-        h("button", { class: "icon-btn", type: "button", title: "More actions", "aria-label": `More actions for ${s.account}`, "aria-haspopup": "menu", onclick: (e) => rowMenu(e.currentTarget, s) }, icon("dots")))))
-      : h("p", { class: "tc-running__none" }, "Nothing is running.");
-    const again = recent.length
-      ? h("div", { class: "tc-running__again" }, h("span", {}, "Start again:"), ...recent.map((a) => h("button", { class: "chip", type: "button", title: `Clock in to ${a} now`, onclick: () => startNow(a) }, a)))
-      : null;
-    $s("running").replaceChildren(head, body, ...(again ? [again] : []));
+    const box = $b("[data-slot=recent]");
+    box.hidden = !recent.length;
+    box.replaceChildren(...(recent.length ? [h("div", { class: "menubar__sep", role: "separator" }), ...recent.map((a) => h("button", { class: "menubar__entry", type: "button", "data-act": "start-now", "data-account": a, title: `Clock in to ${a} now` }, `Clock in to ${a}`))] : []));
   }
 
   /* ----- the register ----- */
@@ -136,13 +130,13 @@ export function mount({ root, view, host, menubar }) {
 
   function sessionRow(s, now) {
     const open = s.status === "open", bad = s.status === "invalid", crosses = !!s.end && s.end.date !== s.start.date;
-    const status = open ? h("span", { class: "pill pill--ok tv-pill" }, h("span", { class: "tv-pill__dot", "aria-hidden": "true" }), "Running")
-      : bad ? h("span", { class: "pill pill--error tv-pill" }, "Problem")
-      : s.problems.length ? h("span", { class: "pill pill--warn tv-pill", title: s.problems.join(", ") }, "Check") : null;
+    const status = open ? h("span", { class: "tv-status tv-status--running" }, "Running")
+      : bad ? h("span", { class: "tv-status tv-status--error" }, "Problem")
+        : s.problems.length ? h("span", { class: "tv-status tv-status--warn", title: s.problems.join(", ") }, "Check") : null;
     const range = open ? `${shortClock(s.start.secondsOfDay)} – now` : s.end ? `${shortClock(s.start.secondsOfDay)} – ${shortClock(s.end.secondsOfDay)}` : shortClock(s.start.secondsOfDay);
     const full = `${s.account || "No account"}, ${formatDateLong(s.start.date)}, ${range}${crosses ? `, ends ${formatDateLong(s.end.date)}` : ""}, ${open ? "running" : bad ? "problem" : formatDuration(s.durationSeconds)}`;
     const selected = selection.has(s.id);
-    return h("article", { class: `tv-row tv-row--clock${open ? " is-open" : ""}${bad ? " is-problem" : ""}${selected ? " is-selected" : ""}`, "data-id": s.id, "aria-label": full },
+    return h("article", { class: `tv-row tv-row--clock${bad ? " is-problem" : ""}${selected ? " is-selected" : ""}`, "data-id": s.id, "aria-label": full },
       h("label", { class: "tv-row__select", title: `Select ${s.account}` },
         h("input", { type: "checkbox", checked: selected, "aria-label": `Select ${full}` })),
       h("time", { class: "tv-row__date", datetime: s.start.date, "aria-hidden": "true" },
@@ -158,7 +152,8 @@ export function mount({ root, view, host, menubar }) {
         open ? h("span", { class: "tv-dur", "data-live-wall": s.start.wall, title: "Time so far: an estimate, not a recorded duration" }, formatDuration(liveElapsed(s, now)))
           : h("span", { class: "tv-dur" }, bad ? "—" : formatDuration(s.durationSeconds)),
         h("span", { class: "tv-row__sub" }, open ? "so far (estimate)" : bad ? "no valid duration" : `${formatHours(s.durationSeconds)} h`)),
-      h("div", { class: "tv-row__actions" },
+      h("div", { class: `tv-row__actions${open ? " has-primary" : ""}` },
+        open ? h("button", { class: "btn btn--small", type: "button", title: `Clock out of ${s.account}`, "aria-label": `Clock out of ${full}`, onclick: () => stop(s) }, "Clock out") : null,
         h("button", { class: "icon-btn", type: "button", title: "Edit session", "aria-label": `Edit ${full}`, onclick: () => editDialog(s) }, icon("edit")),
         h("button", { class: "icon-btn", type: "button", title: "More actions", "aria-label": `More actions for ${full}`, "aria-haspopup": "menu", onclick: (e) => rowMenu(e.currentTarget, s) }, icon("dots")),
         h("button", { class: "icon-btn icon-btn--danger", type: "button", title: "Delete session", "aria-label": `Delete ${full}`, onclick: () => removeSession(s) }, icon("trash"))));
@@ -355,6 +350,7 @@ export function mount({ root, view, host, menubar }) {
     const act = btn.dataset.act;
     if (act === "clock-in") { shell.menu.close(); clockInDialog(); }
     else if (act === "add-session") { shell.menu.close(); addSessionDialog(); }
+    else if (act === "start-now") { shell.menu.close(); startNow(btn.dataset.account); }
     else if (act === "clear-filters") { filter.clear(); shell.renderNow(); }
   });
 
@@ -380,12 +376,25 @@ export function mount({ root, view, host, menubar }) {
   function startTicker() { if (!ticker && visible) ticker = setInterval(tick, 1000); }
   function stopTicker() { if (ticker) { clearInterval(ticker); ticker = null; } }
 
+  /** Activity: show one exact session (see revealTimeRecord). */
+  function reveal(loc) {
+    return revealTimeRecord({
+      shell, host, loc, list: $s("list"),
+      hasRecord: () => { const s = session.model.sessions.find((x) => x.id === loc.id); return !!s && sessionMatchKey(s) === loc.match.key; },
+      clearFilters: () => { filter.clear(); search.clear(); },
+    });
+  }
+
   return {
+    reveal,
     onShow() { visible = true; shell.onShow(); startTicker(); tick(); },
     onHide() { visible = false; stopTicker(); shell.onHide(); },
     save: () => shell.save(),
     canFocusSearch: () => shell.mode === "rendered",
     focusSearch() { shell.menu.open("search", { focusFirst: true }); search.input.focus({ preventScroll: true }); search.input.select(); },
+    canToggleView: () => true,
+    toggleView() { shell.setMode(shell.mode === "rendered" ? "raw" : "rendered"); },
     dispose() { stopTicker(); search.dispose(); filter.dispose(); offHints?.(); shell.dispose(); },
   };
 }
+

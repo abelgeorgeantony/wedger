@@ -12,6 +12,8 @@ import { Emitter, h, icon, parseUri, debounce } from "./core.js";
 import { initMenubar } from "./menubar.js";
 import { TimeSession } from "./time-session.js";
 import { createBoundEditor } from "../codemirror/bundle.js";
+import { textRev } from "./record-identity.js";
+import { revealElement } from "./reveal.js";
 
 const SEV_LABEL = { error: "Error", warning: "Warning", info: "Note" };
 /**
@@ -33,6 +35,40 @@ export function issuesList(model, { onGo, showInfo = false, limit = 100, summary
     h("summary", {}, icon("warning"), `${bits.join(" and ")} in this file`,
       h("span", { class: "tv-note", style: "font-weight:400" }, "Click a line number to fix it in Raw view.")),
     list);
+}
+
+/**
+ * Shows one record of a time file for Activity. The locator names the record and the text it was read from:
+ *   - another text than the one in this view  -> { ok:false, reason:"stale" }  (ids and lines belong to one text);
+ *   - a clock line that never became a session -> shown in Raw view at its exact line (the rendered list has no row for it);
+ *   - otherwise the row is scrolled into view and highlighted, after clearing this file's own filters if they hide it.
+ * @param hasRecord  () => boolean — does the CURRENT model hold this very record (id and content)?
+ */
+export function revealTimeRecord({ shell, host, loc, list, hasRecord, clearFilters }) {
+  const session = shell.session;
+  if (loc.rev !== textRev(session.text)) {
+    return { ok: false, reason: "stale", dirty: session.isDirty, message: session.isDirty ? "This file has unsaved changes, so the record Activity read may have moved. Save the file and try again." : "This file changed after Activity read it." };
+  }
+  const rawLine = () => {
+    if (!session.model.lines[(loc.line ?? 0) - 1]) return { ok: false, reason: "missing", message: `Line ${loc.line} is no longer in this file.` };
+    shell.gotoLine(loc.line);
+    return { ok: true, raw: true };
+  };
+  if (loc.kind === "event") return rawLine();
+  shell.setMode("rendered");
+  shell.renderNow();
+  if (!hasRecord()) return loc.line ? rawLine() : { ok: false, reason: "missing", message: "That record is no longer in the file." };
+  const find = () => list.querySelector(`.tv-row[data-id="${CSS.escape(String(loc.id))}"]`);
+  let row = find();
+  if (!row) {                                                          // this file's own filters or search are hiding it
+    clearFilters();
+    shell.renderNow();
+    host.notify("Cleared this file's filters and search to show the record.", "info");
+    row = find();
+  }
+  if (!row) return rawLine();
+  revealElement(row);
+  return { ok: true };
 }
 
 /* ================================================================== the shell */
@@ -84,7 +120,7 @@ export function createTimeShell({ root, view, host, kind, menubar, render, onMen
       if (renderError) { renderError.hidden = true; if (content) content.hidden = false; }
     } catch (err) {
       console.error(`Couldn't render ${name()}`, err);
-      const banner = h("div", { class: "tv-banner tv-banner--error", role: "alert" },
+      const banner = h("div", { class: "banner banner--error", role: "alert" },
         h("strong", {}, "This file couldn't be drawn."), h("span", {}, `${err?.message ?? err} Your text is safe — open the Raw view to read or fix it.`),
         h("button", { class: "btn btn--small", type: "button", onclick: () => setMode("raw") }, "Open Raw view"));
       if (renderError && content) { content.hidden = true; renderError.hidden = false; renderError.replaceChildren(banner); }
@@ -175,7 +211,7 @@ export function createTimeShell({ root, view, host, kind, menubar, render, onMen
   ];
 
   Object.assign(shell, {
-    session, editor, menu, page, root, $, slot, get mode() { return mode; },
+    session, editor, menu, page, root, $, slot,
     setMode, gotoLine, renderNow, renderSoon,
     /** Runs a mutation; on refusal tells the person why and returns false. */
     run(mutation) {
@@ -198,8 +234,10 @@ export function createTimeShell({ root, view, host, kind, menubar, render, onMen
       shell.emit("dispose");
     },
   });
+  Object.defineProperty(shell, "mode", { get() { return mode; }, enumerable: true });
   // First paint happens in onShow(): the viewer's own controls exist by then, so its render function can use them.
   rendered.hidden = mode !== "rendered";
   rawPane.hidden = mode !== "raw";
   return shell;
 }
+

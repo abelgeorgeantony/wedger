@@ -11,21 +11,22 @@ import * as overlays from "./overlays.js";
 import { engine } from "./engine.js";
 import { shortcuts } from "./keyboard-shortcuts.js";
 import { StorageManager } from "../storage.js";
-import { isNativeTimeFile } from "./time-format.js";
+import { inputFormatOf } from "./time-format.js";
+import { timeReportNotes } from "./time-report-notes.js";
 
 /* ------------------------------------------------------------------ settings */
 const SCHEMA = {
-  theme:            { key: "wedger_theme",             type: "string", default: "system", options: ["system", "light", "dark"] },
-  fontSize:         { key: "wedger_font_size",         type: "number", default: 14, min: 11, max: 20 },
-  defaultView:      { key: "wedger_default_view",      type: "string", default: "rendered", options: ["rendered", "raw"] },
-  lineNumbers:      { key: "wedger_line_numbers",      type: "bool",   default: true },
-  autoSave:         { key: "wedger_auto_save",         type: "bool",   default: true },
-  numberGrouping:   { key: "wedger_number_grouping",   type: "string", default: "auto", options: ["auto", "indian", "international", "none"] },
+  theme: { key: "wedger_theme", type: "string", default: "system", options: ["system", "light", "dark"] },
+  fontSize: { key: "wedger_font_size", type: "number", default: 14, min: 11, max: 20 },
+  defaultView: { key: "wedger_default_view", type: "string", default: "rendered", options: ["rendered", "raw"] },
+  lineNumbers: { key: "wedger_line_numbers", type: "bool", default: true },
+  autoSave: { key: "wedger_auto_save", type: "bool", default: true },
+  numberGrouping: { key: "wedger_number_grouping", type: "string", default: "auto", options: ["auto", "indian", "international", "none"] },
   defaultCommodity: { key: "wedger_default_commodity", type: "string", default: "" },
-  restoreTabs:      { key: "wedger_restore_tabs",      type: "bool",   default: true },
-  weekStart:        { key: "wedger_week_start",        type: "string", default: "monday", options: ["monday", "sunday"] },
+  restoreTabs: { key: "wedger_restore_tabs", type: "bool", default: true },
+  weekStart: { key: "wedger_week_start", type: "string", default: "monday", options: ["monday", "sunday"] },
   // Lives on the Google settings page, not the Settings page: it only means something when signed in.
-  syncAuto:         { key: "wedger_sync_auto",         type: "bool",   default: true },
+  syncAuto: { key: "wedger_sync_auto", type: "bool", default: true },
 };
 const defaultOf = (def) => (typeof def.default === "function" ? def.default() : def.default);
 
@@ -239,22 +240,50 @@ class Auth extends Emitter {
   }
 
   async signOut() {
-    await sync.flush().catch(() => {});
-    StorageManager.logout();            // revokes the token and removes this user's local copies
+    await sync.flush().catch(() => { });
+    this.#becomeGuest("Logged out. Your files are still in Google Drive.");
+  }
+
+  /** The token couldn't be renewed. Same local cleanup as sign-out: the sidebar must not keep that account's files. */
+  expire() {
+    if (!this.#user) return;
+    this.#becomeGuest("Your Google session expired. Copies on this device were removed. Sign in again to bring them back from Drive.", "error");
+  }
+
+  guestFiles() { return StorageManager.listGuestFiles(); }
+
+  /** Copies guest files into the signed-in account. Returns the names they ended up with. */
+  importGuestFiles(names) {
+    if (!this.#user) return [];
+    const done = [];
+    for (const name of names) {
+      const g = this.guestFiles().find((f) => f.name === name);
+      if (!g) continue;
+      let target = name;
+      if (files.exists(target)) {                       // don't overwrite what's already in the account
+        const ext = extOf(name), base = name.slice(0, name.length - ext.length);
+        let n = 1;
+        target = `${base}-guest${ext}`;
+        while (files.exists(target)) target = `${base}-guest-${++n}${ext}`;
+      }
+      try {
+        files.create(target, g.content);                // the normal sync queue uploads it to Drive
+        StorageManager.deleteGuestFile(name);           // only removed after the copy is saved
+        done.push(target);
+      } catch (err) {
+        overlays.toast(err.message, "error");           // guest copy stays, so nothing is lost
+      }
+    }
+    return done;
+  }
+
+  #becomeGuest(message, tone = "info") {
+    StorageManager.logout();
     this.#user = null;
     sync.reset();
     files.load();
     this.emit("changed", null);
-    overlays.toast("Logged out. Your files are still in Google Drive.", "info");
-  }
-
-  /** The token couldn't be renewed: keep working locally, ask to sign in again. */
-  expire() {
-    if (!this.#user) return;
-    StorageManager.accessToken = null;
-    this.#user = null;
-    this.emit("changed", null);
-    overlays.toast("Your Google session expired. Sign in again to keep syncing.", "error");
+    overlays.toast(message, tone);
   }
 }
 
@@ -270,6 +299,8 @@ class Sync extends Emitter {
   #timer = null;
   #running = null;
   #reconciling = false;             // a full Drive sync is in flight (Drive ids aren't known yet)
+  loadError = null;                   // set when the full Drive load fails, cleared when it starts again
+  get loading() { return this.#reconciling; }
 
   attach() {
     files.on("changed", (ev) => this.#onFile(ev));
@@ -289,7 +320,7 @@ class Sync extends Emitter {
 
   reset() {
     clearTimeout(this.#timer);
-    this.#queue.clear(); this.#errors.clear(); this.lastSync = null;
+    this.#queue.clear(); this.#errors.clear(); this.lastSync = null; this.loadError = null;
     this.emit("changed");
   }
 
@@ -372,7 +403,7 @@ class Sync extends Emitter {
   /** Full two-way reconcile with Drive (on sign-in, and from the "Sync now" button). */
   async syncAll() {
     if (!auth.user || this.syncing || this.#reconciling) return;
-    this.syncing = true; this.#reconciling = true; this.emit("changed");
+    this.syncing = true; this.#reconciling = true; this.loadError = null; this.emit("changed");
     try {
       const results = await this.#withAuth(() => StorageManager.syncAllDriveFiles());
       files.reconcile(results);
@@ -384,7 +415,10 @@ class Sync extends Emitter {
       this.lastSync = Date.now();
     } catch (e) {
       console.error("Drive sync failed", e);
-      if (auth.user) overlays.toast("Couldn't reach Google Drive. Working offline; changes will sync later.", "error");
+      if (auth.user) {
+        this.loadError = "Couldn't load your files from Drive.";
+        overlays.toast("Couldn't reach Google Drive. Working offline; changes will sync later.", "error");
+      }
     } finally {
       this.syncing = false; this.#reconciling = false;
       this.emit("changed");
@@ -407,21 +441,15 @@ class Reports extends Emitter {
   entries = [];
   #seq = 0;
 
-  /** Runs a report and shows it in Reports output. `text` is the journal text to run on (defaults to the saved file). */
-  async run(type, { file, text, query = "", forecast = false, focus = true }) {
-    const entry = this.#add({ type, label: REPORT_LABELS[type] ?? type, file, query, forecast });
-    if (focus) host.open("wedger:reports-output");
-    await this.#execute(entry, text);
-    return entry;
-  }
-
   /**
-   * Runs a report that Wedger computes itself (the .timeclock / .timedot reports): no hledger engine is involved.
-   * `compute(text)` returns the result — { ok: true, native } as built by time-report.js, or { ok: false, error } —
-   * and is called with `text` now and with the file's saved text on every "Run again".
+   * Runs a report on `file` and shows it in Reports output. Every format goes through the same hledger engine:
+   * the reader is chosen from the FILE NAME ("journal" | "timeclock" | "timedot") and kept on the entry, so "Run again"
+   * reads the saved file with the same reader. `text` is what to run on now (defaults to the saved file).
+   * `label` names the report when the menu's wording differs from the default (e.g. "Print" for time files).
    */
-  async runNative({ type, label, file, text, query = "", compute, focus = true }) {
-    const entry = this.#add({ type, label, file, query, forecast: false, compute });
+  async run(type, { file, text, query = "", forecast = false, focus = true, label } = {}) {
+    const format = inputFormatOf(file);
+    const entry = this.#add({ type, label: label ?? REPORT_LABELS[type] ?? type, file, format, query, forecast: forecast && format === "journal" });
     if (focus) host.open("wedger:reports-output");
     await this.#execute(entry, text);
     return entry;
@@ -448,7 +476,11 @@ class Reports extends Emitter {
     try {
       const source = text ?? files.get(entry.file)?.content;
       if (source == null) throw new Error(`"${entry.file}" no longer exists.`);
-      const result = entry.compute ? await entry.compute(source) : await engine.report(entry.type, source, { query: entry.query, forecast: entry.forecast });
+      let result = await engine.report(entry.type, source, { query: entry.query, forecast: entry.forecast, format: entry.format });
+      if (result?.ok !== false && entry.format !== "journal" && result?.meta) {
+        // What the reader must know about a time report (running sessions, rounding, the engine's clock).
+        result = { ...result, meta: { ...result.meta, notes: timeReportNotes(entry.format, source, result.meta, entry.type) } };
+      }
       entry.result = result;
       entry.status = result?.ok === false ? "error" : "ok";
       entry.error = result?.ok === false ? (result.error ?? "The report failed.") : null;
@@ -525,14 +557,13 @@ export const host = {
     if (initialised) return;
     initialised = true;
     files.load({ silent: true });
-    // .timeclock and .timedot files are read by Wedger's own parsers (time-format.js, timeclock.js, timedot.js) and are
-    // deliberately NOT mirrored into the hledger engine: nothing time-related may reach the WASM parser.
-    const forEngine = () => new Map([...files.contents()].filter(([name]) => !isNativeTimeFile(name)));
-    engine.replaceAllFiles(forEngine());
-    files.on("changed", (ev) => {                                   // keep the engine's virtual filesystem identical to the (journal-side) file store
-      if (ev.kind === "reload") engine.replaceAllFiles(forEngine());
-      else if (ev.kind === "create" || ev.kind === "write") { if (!isNativeTimeFile(ev.name)) engine.setFile(ev.name, files.get(ev.name).content); }
-      else if (ev.kind === "rename") { engine.removeFile(ev.oldName); if (!isNativeTimeFile(ev.name)) engine.setFile(ev.name, files.get(ev.name).content); }
+    // The engine's virtual filesystem mirrors the whole file store: .journal, .timeclock and .timedot alike. The engine
+    // reads each file with the hledger reader its extension selects (see engine.js).
+    engine.replaceAllFiles(files.contents());
+    files.on("changed", (ev) => {
+      if (ev.kind === "reload") engine.replaceAllFiles(files.contents());
+      else if (ev.kind === "create" || ev.kind === "write") engine.setFile(ev.name, files.get(ev.name).content);
+      else if (ev.kind === "rename") { engine.removeFile(ev.oldName); engine.setFile(ev.name, files.get(ev.name).content); }
       else if (ev.kind === "remove") engine.removeFile(ev.name);
     });
     sync.attach();
@@ -543,5 +574,8 @@ export const host = {
   bind(editorService) { editors = editorService; },
   open: (uri, opts) => editors.open(uri, opts),
   close: (uri) => editors.closeByUri(uri),
+  /** Opens the locator's file and shows that exact record (Activity uses this). Resolves { ok } or { ok:false, reason, message }. */
+  reveal: (locator) => editors.reveal(`file:${locator.file}`, locator),
 };
+
 

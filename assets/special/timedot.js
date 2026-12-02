@@ -1,15 +1,16 @@
 /* timedot.js — the .timedot viewer (controller for timedot.html / timedot-menu.html).
  *
  * A time-entry register grouped by day, like the journal's transaction register: records only, no dashboards. Reports
- * are on request (Reports menu, js/shell/time-report.js). It draws what the native parser found (js/shell/timedot.js)
+ * are on request (Reports menu: hledger, through the shared Reports pipeline). It draws what the native parser found (js/shell/timedot.js)
  * and turns every action into a pure text mutation applied through the shared TimeSession, so the rendered page and
- * the Raw editor are always the same file. No hledger engine, no financial helpers.
+ * the Raw editor are always the same file. The hledger engine is used only for Reports.
  *
  * The selectable unit is an ENTRY (one posting line with its comment lines). Adding and editing happen in dialogs
  * (assets/dialogs/timedot-entry.*, timedot-day.*); the page itself has no permanent form.
  */
 import { h, icon, parseUri } from "../js/shell/core.js";
-import { createTimeShell, issuesList } from "../js/shell/time-ui.js";
+import { createTimeShell, issuesList, revealTimeRecord } from "../js/shell/time-ui.js";
+import { postingMatchKey } from "../js/shell/record-identity.js";
 import { addPosting, movePosting, deletePostings, addDay, editDay, deleteDay, projectsOf } from "../js/shell/timedot.js";
 import { formatDuration, formatHours, formatDateLong, todayLocal } from "../js/shell/time-format.js";
 import { createSelection } from "../js/shell/time-select.js";
@@ -33,7 +34,6 @@ export function mount({ root, view, host, menubar }) {
   const bar = menubar;
   const $s = (n) => root.querySelector(`[data-slot="${n}"]`);
   const $b = (sel) => bar.querySelector(sel);
-  const weekStart = () => (host.settings.get("weekStart") === "sunday" ? "sunday" : "monday");
   const fileName = () => parseUri(view.uri).path;
 
   /* The controls exist before the shell so draw() can always read them; they reach the shell lazily. */
@@ -48,7 +48,7 @@ export function mount({ root, view, host, menubar }) {
     onMenuOpen: (m) => { if (m === "search") search.renderRecent(); },
   });
   const { session } = shell;
-  bindReports(bar, { kind: "timedot", menu: shell.menu, host, getText: () => session.text, getName: fileName, weekStart });
+  bindReports(bar, { menu: shell.menu, host, getText: () => session.text, getName: fileName });
 
   const accountDatalist = h("datalist", { id: `td-accounts-${id}` });
   filter.form.elements.account.setAttribute("list", accountDatalist.id);
@@ -67,7 +67,7 @@ export function mount({ root, view, host, menubar }) {
     $s("issues").replaceChildren(...(model.counts.error + model.counts.warning ? [issuesList(model, { onGo: shell.gotoLine })] : []));
     const notes = [...v.issues];
     $s("notice").hidden = !notes.length;
-    $s("notice").replaceChildren(...notes.map((n) => h("div", { class: "tv-banner tv-banner--warn", role: "status" }, h("span", {}, n))));
+    $s("notice").replaceChildren(...notes.map((n) => h("div", { class: "banner banner--warn", role: "status" }, h("span", {}, n))));
     paintList(model, v);
     paintSelectionUI();
   }
@@ -101,7 +101,7 @@ export function mount({ root, view, host, menubar }) {
     return h("section", { class: "tv-day", "aria-label": label },
       h("div", { class: "tv-day__head" },
         h("h3", { class: "tv-day__date" }, label),
-        day.valid ? null : h("span", { class: "pill pill--error tv-pill" }, "Problem"),
+        day.valid ? null : h("span", { class: "tv-status tv-status--error" }, "Problem"),
         desc ? h("span", { class: "tv-day__desc", title: desc }, desc) : null,
         h("span", { class: "tv-day__spacer" }),
         total ? h("span", { class: "tv-day__total", title: "Time in this day's entries shown below" }, total) : null,
@@ -121,7 +121,7 @@ export function mount({ root, view, host, menubar }) {
       h("div", { class: "tv-row__main" },
         h("div", { class: "tv-row__head" },
           h("span", { class: "tv-row__acct", title: p.account }, p.account),
-          bad ? h("span", { class: "pill pill--error tv-pill" }, "Problem") : null,
+          bad ? h("span", { class: "tv-status tv-status--error" }, "Problem") : null,
           showDate && day?.date ? h("span", { class: "tv-row__where" }, shortDate(day.date)) : null),
         p.types.length ? h("div", { class: "tv-types", "aria-label": "Time by type" }, ...p.types.map((t) => h("span", { class: "tv-type" }, h("b", {}, t.type), formatDuration(t.seconds)))) : null,
         p.comment ? h("div", { class: "tv-row__comment" }, p.comment.split("\n")[0]) : null),
@@ -336,12 +336,28 @@ export function mount({ root, view, host, menubar }) {
   });
   paintSearchHelp(shell.mode === "rendered");
 
+  /** Activity: show one exact entry (see revealTimeRecord). */
+  function reveal(loc) {
+    return revealTimeRecord({
+      shell, host, loc, list: $s("list"),
+      hasRecord: () => {
+        const model = session.model, p = model.postings.find((x) => x.id === loc.id);
+        return !!p && postingMatchKey(p, model.days.find((d) => d.id === p.dayId)) === loc.match.key;
+      },
+      clearFilters: () => { filter.clear(); search.clear(); },
+    });
+  }
+
   return {
+    reveal,
     onShow() { shell.onShow(); },
     onHide() { shell.onHide(); },
     save: () => shell.save(),
     canFocusSearch: () => shell.mode === "rendered",
     focusSearch() { shell.menu.open("search", { focusFirst: true }); search.input.focus({ preventScroll: true }); search.input.select(); },
+    canToggleView: () => true,
+    toggleView() { shell.setMode(shell.mode === "rendered" ? "raw" : "rendered"); },
     dispose() { search.dispose(); filter.dispose(); offHints?.(); shell.dispose(); },
   };
 }
+

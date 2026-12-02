@@ -46,7 +46,7 @@ export const StorageManager = {
                 callback: async (tokenResponse) => {
                     if (tokenResponse && tokenResponse.access_token) {
                         this.accessToken = tokenResponse.access_token;
-                        
+
                         try {
                             await this.fetchUserProfile();
                         } catch (e) {
@@ -65,20 +65,19 @@ export const StorageManager = {
                             }
                             return;
                         }
-                        
+
                         const expiresIn = tokenResponse.expires_in || 3600;
                         const expiryTime = Date.now() + (expiresIn * 1000);
-                        
+
                         localStorage.setItem(this.SESSION_KEY, JSON.stringify({
                             accessToken: this.accessToken,
                             user: this.user,
                             expiryTime: expiryTime
                         }));
 
-                        this.migrateGuestFilesToUser(this.user.email);
                         this.setUser(this.user.email);
                         this.cleanupDanglingFiles();
-                        
+
                         // Setup the live background reset timer
                         this.scheduleRefresh(expiresIn);
 
@@ -112,10 +111,10 @@ export const StorageManager = {
                     this.user = session.user;
                     this.setUser(this.user.email);
                     this.cleanupDanglingFiles();
-                    
+
                     const expiresIn = (session.expiryTime - Date.now()) / 1000;
                     this.scheduleRefresh(expiresIn);
-                    
+
                     if (onSuccess) onSuccess(this.user);
                 } else {
                     localStorage.removeItem(this.SESSION_KEY);
@@ -158,13 +157,13 @@ export const StorageManager = {
     refreshToken() {
         return new Promise((resolve, reject) => {
             if (!this.tokenClient) return reject(new Error("Token client not initialized"));
-            
+
             this._refreshResolve = resolve;
             this._refreshReject = reject;
-            
+
             // Trigger invisible refresh (works natively with GIS if valid browser session)
             this.tokenClient.requestAccessToken({ prompt: 'none' });
-            
+
             // Safety timeout fallback
             setTimeout(() => {
                 if (this._refreshReject) {
@@ -179,8 +178,8 @@ export const StorageManager = {
     scheduleRefresh(expiresInSeconds) {
         if (this.refreshTimer) clearTimeout(this.refreshTimer);
         // Refresh token proactively 5 minutes before expiry, or at least 1 minute if timeframe is tiny.
-        const refreshTimeMs = Math.max((expiresInSeconds - 300) * 1000, 60000); 
-        
+        const refreshTimeMs = Math.max((expiresInSeconds - 300) * 1000, 60000);
+
         this.refreshTimer = setTimeout(() => {
             if (this.accessToken) {
                 this.refreshToken().catch(err => console.warn("Background auto-refresh failed:", err));
@@ -190,16 +189,18 @@ export const StorageManager = {
 
     logout() {
         if (this.accessToken && typeof google !== 'undefined' && google.accounts) {
-            google.accounts.oauth2.revoke(this.accessToken, () => {});
+            google.accounts.oauth2.revoke(this.accessToken, () => { });
         }
         if (this.refreshTimer) clearTimeout(this.refreshTimer);
-        
-        localStorage.removeItem(this.SESSION_KEY); 
-        this.clearUserFiles(this.currentUserEmail);
-        
+
+        const email = this.currentUserEmail;
+        localStorage.removeItem(this.SESSION_KEY);
+        this.clearUserFiles(email);
+
         this.accessToken = null;
         this.user = null;
         this.setUser("guest");
+        this.cleanupDanglingFiles();
     },
 
     async fetchUserProfile() {
@@ -270,7 +271,7 @@ export const StorageManager = {
                     return {
                         id: file.id,
                         name: file.name,
-                        modifiedTime: localMeta.modifiedTime, 
+                        modifiedTime: localMeta.modifiedTime,
                         size: localMeta.content.length,
                         status: "synced_local_newer",
                         content: localMeta.content
@@ -339,7 +340,7 @@ export const StorageManager = {
             `${content}\r\n` +
             `--${boundary}--`;
 
-        const url = existingFileId 
+        const url = existingFileId
             ? `https://www.googleapis.com/upload/drive/v3/files/${existingFileId}?uploadType=multipart`
             : `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart`;
 
@@ -367,7 +368,7 @@ export const StorageManager = {
             method: 'DELETE',
             headers: { 'Authorization': `Bearer ${this.accessToken}` }
         });
-        
+
         if (!response.ok && response.status !== 204) {
             if (response.status === 401) throw new Error("401");
             throw new Error(`Drive API delete error: ${response.status}`);
@@ -406,40 +407,18 @@ export const StorageManager = {
     setUser(email) {
         this.currentUserEmail = email || "guest";
     },
-    
+
     _getPrefix(email = this.currentUserEmail) {
         return `hledger_vfs_${email}_`;
     },
 
-    migrateGuestFilesToUser(newUserEmail) {
-        const guestPrefix = this._getPrefix("guest");
-        const newPrefix = this._getPrefix(newUserEmail);
-        const keysToMigrate = [];
-        
-        for (let i = 0; i < localStorage.length; i++) {
-            const k = localStorage.key(i);
-            if (k.startsWith(guestPrefix)) keysToMigrate.push(k);
-        }
-        keysToMigrate.forEach(oldKey => {
-            const data = localStorage.getItem(oldKey);
-            const filename = oldKey.substring(guestPrefix.length);
-            const newKey = newPrefix + filename;
-            
-            // Only migrate if user doesn't already have a local version of this file
-            if (localStorage.getItem(newKey) === null) {
-                localStorage.setItem(newKey, data);
-            }
-            localStorage.removeItem(oldKey);
-        });
-    },
-
     cleanupDanglingFiles() {
         const prefix = this._getPrefix();
+        const guestPrefix = this._getPrefix("guest");
         for (let i = localStorage.length - 1; i >= 0; i--) {
             const k = localStorage.key(i);
-            if (k.startsWith("hledger_vfs_") && !k.startsWith(prefix)) {
-                // Ensure we don't accidentally wipe out guest/other users if it's meant to be robust,
-                // but since memory should be isolated, let's keep only current user's files and clear others.
+            if (k && k.startsWith("hledger_vfs_") && !k.startsWith(prefix) && !k.startsWith(guestPrefix)) {
+                localStorage.removeItem(k);
             }
         }
     },
@@ -474,7 +453,7 @@ export const StorageManager = {
             }
             // Backwards compatibility for plain text entries
             return { content: val, modifiedTime: new Date(0).toISOString() };
-        } catch(e) {
+        } catch (e) {
             return { content: val, modifiedTime: new Date(0).toISOString() };
         }
     },
@@ -499,5 +478,26 @@ export const StorageManager = {
             }
         }
         return files.sort();
-    }
+    },
+
+    listGuestFiles() {
+        const prefix = this._getPrefix("guest");
+        const out = [];
+        for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (!k || !k.startsWith(prefix)) continue;
+            const raw = localStorage.getItem(k);
+            let meta;
+            try {
+                const p = JSON.parse(raw);
+                meta = p && typeof p === "object" && "content" in p ? p : { content: raw };
+            } catch { meta = { content: raw }; }
+            out.push({ name: k.substring(prefix.length), content: meta.content ?? "" });
+        }
+        return out.sort((a, b) => a.name.localeCompare(b.name));
+    },
+
+    deleteGuestFile(name) {
+        localStorage.removeItem(this._getPrefix("guest") + name);
+    },
 };

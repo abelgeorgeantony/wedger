@@ -47,11 +47,32 @@ export function mount({ root, host }) {
       }))));
   }
 
-  const paint = () => { paintAccount(); paintSync(); paintFiles(); };
+  function paintGuest() {
+    const card = slot("guest-card");
+    const guest = host.auth.user ? host.auth.guestFiles() : [];
+    card.hidden = guest.length === 0;
+    if (!guest.length) return;
+    slot("guest-main").textContent = `${guest.length} ${guest.length === 1 ? "file" : "files"} saved before you signed in`;
+    slot("guest-names").textContent = guest.map((f) => f.name).join(", ");
+  }
+
+  const paint = () => { paintAccount(); paintSync(); paintFiles(); paintGuest(); };
 
   root.addEventListener("click", async (e) => {
     const act = e.target.closest("[data-act]")?.dataset.act;
     if (act === "sync-now") { await host.sync.flush(); await host.sync.refresh(); }
+    if (act === "import-guest") {
+      const names = host.auth.guestFiles().map((f) => f.name);
+      const ok = await host.dialogs.confirm({
+        title: "Add these files to Drive?",
+        message: `${names.length} ${names.length === 1 ? "file" : "files"} will be copied into ${host.auth.user.email} and uploaded to its Drive. If a file with the same name exists, the copy gets "-guest" added to its name.`,
+        confirmLabel: "Add to Drive",
+      });
+      if (!ok) return;
+      const done = host.auth.importGuestFiles(names);
+      paintGuest();
+      if (done.length) host.dialogs.toast(`Added ${done.length} ${done.length === 1 ? "file" : "files"} to your account`, "ok");
+    }
     if (act === "sign-out") {
       const unsynced = host.sync.pending;
       const ok = await host.dialogs.confirm({

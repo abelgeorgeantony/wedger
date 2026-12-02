@@ -16,7 +16,9 @@ import special from "./renderers/special.js";
 import journal from "./renderers/journal.js";
 
 const RENDERERS = { special, journal };
-const TAB_DRAG_TYPE = "application/x-wedger-tab";
+const REORDER_HOLD_MS = 380;      // touch: a finger must rest on a tab this long before it can be dragged (a tap or a swipe never drags)
+const REORDER_TOUCH_SLOP = 10;    // ...without moving more than this many pixels
+const REORDER_MOUSE_SLOP = 5;     // mouse / pen: the pointer must travel this far before a press becomes a drag
 let seq = 0;
 
 class EditorService extends Emitter {
@@ -24,8 +26,8 @@ class EditorService extends Emitter {
   activeId = null;
   #dom = null;
   #host = null;
-  #drag = null;                 // { id } while a tab is being dragged; the strip is not rebuilt until it ends
-  #syncPending = false;
+  #reorder = null;              // the tab-reorder gesture in progress, if any: { id, pointerId, type, startX, startY, active, slot, timer, raf }
+  #suppressTabClickUntil = 0;   // a drag must not also "click" the tab it started on
 
   /** dom: { tabs, menuBar, area, empty } */
   init(dom, host) {
@@ -50,7 +52,7 @@ class EditorService extends Emitter {
       if (e.key === "End") next = this.tabs[this.tabs.length - 1];
       if (next) { e.preventDefault(); this.activate(next.id); dom.tabs.querySelector('[aria-selected="true"]')?.focus(); }
     });
-    this.#initDrag(dom.tabs);
+    this.#initReorder(dom.tabs);
     // Many tabs overflow the strip: a plain mouse wheel (or trackpad swipe) over it scrolls sideways, no Shift needed.
     dom.tabs.addEventListener("wheel", (e) => {
       if (dom.tabs.scrollWidth <= dom.tabs.clientWidth) return;
@@ -73,7 +75,7 @@ class EditorService extends Emitter {
     const contrib = viewType ? registry.byViewType(viewType) : registry.resolve(uri);
     const id = `t${++seq}`;
     const tab = {
-      id, uri, contrib, params, dirty: false, closed: false, instance: null,
+      id, uri, contrib, params, dirty: false, closed: false, instance: null, ready: null,
       title: contrib?.title ?? parseUri(uri).path,
       panel: h("div", { class: "view", role: "tabpanel", id: `panel-${id}`, "aria-labelledby": `tab-${id}`, hidden: true }),
       menu: h("div", { class: "view-menu", hidden: true }),
@@ -83,8 +85,23 @@ class EditorService extends Emitter {
     this.#dom.menuBar.append(tab.menu);
     if (focus || !this.active) this.activate(id); else this.#sync();
     this.#revealActive();
-    await this.#mount(tab);
+    tab.ready = this.#mount(tab);                      // reveal() waits on this: a tab found while it is still mounting is not usable yet
+    await tab.ready;
     return tab;
+  }
+
+  /**
+   * Opens `uri`, waits until its view is mounted, and asks it to show one exact record. The view decides whether the
+   * locator still matches its text: { ok: true } | { ok: false, reason, message }. Nothing here guesses a record.
+   */
+  async reveal(uri, locator) {
+    const tab = await this.open(uri, { focus: true });
+    await tab.ready;
+    if (tab.closed || !tab.instance) return { ok: false, reason: "unavailable", message: `Couldn't open ${parseUri(uri).path}.` };
+    if (typeof tab.instance.reveal !== "function") return { ok: false, reason: "unsupported", message: "This file can't show a single record." };
+    this.activate(tab.id);
+    try { return (await tab.instance.reveal(locator)) ?? { ok: true }; }
+    catch (err) { console.error(`Couldn't reveal a record in ${uri}`, err); return { ok: false, reason: "error", message: err?.message ?? String(err) }; }
   }
 
   async #mount(tab) {
@@ -234,10 +251,12 @@ class EditorService extends Emitter {
     ]);
   }
 
-  /** Re-renders the strip and chrome (menu bar, empty state, window title). The strip waits while a tab is mid-drag. */
+  /** Re-renders the strip and chrome (menu bar, empty state, window title). Always renders: a drag in progress is
+   *  re-painted afterwards, so there is no "wait until the drag ends" state that could be left behind. */
   #sync() {
     const { menuBar, empty } = this.#dom;
-    if (this.#drag) this.#syncPending = true; else this.#renderStrip();
+    if (this.#reorder && !this.tabs.some((t) => t.id === this.#reorder.id)) this.#abortReorder();   // the tab being dragged was closed
+    this.#renderStrip();
     const active = this.active;
     menuBar.hidden = !active || active.menu.childElementCount === 0;
     empty.hidden = this.tabs.length > 0;
@@ -245,73 +264,160 @@ class EditorService extends Emitter {
   }
 
   #renderStrip() {
-    this.#syncPending = false;
     this.#dom.tabs.replaceChildren(...this.tabs.map((t) => this.#tabEl(t)));
+    this.#paintReorder();
   }
 
-  /* ---------- drag and drop ----------
-   * Native drag events on the tab elements. The strip is rebuilt by #sync(), so a drag never holds a reference
-   * to an element: it carries the tab id, and the drop slot is worked out from the tabs' current positions. */
-  #initDrag(strip) {
-    const clear = () => strip.querySelectorAll(".tab--drop-before, .tab--drop-after, .tab--dragging").forEach((el) => el.classList.remove("tab--drop-before", "tab--drop-after", "tab--dragging"));
-    const isOurs = (e) => !!this.#drag && e.dataTransfer?.types?.includes?.(TAB_DRAG_TYPE);
-    /** Gap index 0..n the pointer is over, plus the tab element and side for the indicator. */
-    const slotAt = (x) => {
+  /* ---------- reordering by dragging ----------
+   * Pointer events, not native HTML drag and drop. The native version needs the browser to finish a drag lifecycle
+   * (drop, then dragend) before the strip may be rebuilt; a touch browser that starts a drag and never delivers the
+   * end (a long press that opens the context menu, a scroll that takes the touch over, a system gesture) left the
+   * state set and the strip frozen. Here every way a gesture can end runs the same finish(), and nothing about the
+   * strip depends on it having run.
+   *
+   *   press          records the tab and the start point. Nothing else changes: a plain click, a tap, the close
+   *                  button, the middle button and the context menu all behave as before.
+   *   becomes a drag mouse / pen: the pointer moves a few pixels.  touch: the finger rests on the tab for a moment
+   *                  without moving (a quick swipe scrolls the strip, a tap activates the tab).
+   *   while dragging the pointer is captured on the STRIP (this gesture only), the dragged tab dims, a bar marks the
+   *                  gap it will drop into, and the strip scrolls near either end.
+   *   ends           release moves the tab. pointercancel, lost capture, Escape, blur, a hidden page and teardown
+   *                  discard the drag. All of them clear the state, the indicators and the capture.
+   *
+   * The state is this service's own (#reorder); the calendar in Activity keeps its own, so neither can start,
+   * steer or end the other. */
+  #initReorder(strip) {
+    const tabOf = (el) => { const t = el?.closest?.(".tab"); return t ? this.tabs.find((x) => `tab-${x.id}` === t.id) ?? null : null; };
+    const gapAt = (x) => {                                           // 0..n: the gap the pointer is over, from the tabs' CURRENT positions
       const els = [...strip.querySelectorAll(".tab")];
       for (let i = 0; i < els.length; i++) {
         const r = els[i].getBoundingClientRect();
-        if (x < r.left + r.width / 2) return { slot: i, el: els[i], side: "before" };
+        if (x < r.left + r.width / 2) return i;
       }
-      return { slot: els.length, el: els[els.length - 1] ?? null, side: "after" };
+      return els.length;
     };
-    const end = () => { clear(); this.#drag = null; if (this.#syncPending) this.#renderStrip(); };
 
-    strip.addEventListener("pointerdown", (e) => {                     // the close button must never start a drag
-      const el = e.target.closest?.(".tab");
-      if (el) el.draggable = !e.target.closest(".tab__close");
+    const finish = ({ commit = false } = {}) => {
+      const r = this.#reorder;
+      if (!r) return;
+      this.#reorder = null;                                          // first: releasing capture below fires lostpointercapture
+      clearTimeout(r.timer); cancelAnimationFrame(r.raf);
+      window.removeEventListener("keydown", onKey, true);
+      try { if (strip.hasPointerCapture?.(r.pointerId)) strip.releasePointerCapture(r.pointerId); } catch { /* already released */ }
+      strip.classList.remove("is-reordering");
+      this.#clearReorderMarks();
+      if (!r.active) return;
+      this.#suppressTabClickUntil = performance.now() + 80;   // the click that follows the release arrives within a few ms
+      const from = this.tabs.findIndex((t) => t.id === r.id);
+      if (commit && from >= 0 && r.slot != null) {
+        const to = r.slot > from ? r.slot - 1 : r.slot;
+        if (to !== from) this.move(r.id, to); else this.#renderStrip();
+      }
+    };
+    const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(); } };
+
+    const activate = () => {
+      const r = this.#reorder;
+      if (!r || r.active || r.dead || !this.tabs.some((t) => t.id === r.id)) return;
+      r.active = true;
+      try { strip.setPointerCapture(r.pointerId); } catch { /* the pointer is already gone: pointercancel follows */ }
+      strip.classList.add("is-reordering");
+      window.addEventListener("keydown", onKey, true);
+      navigator.vibrate?.(8);
+      r.slot = gapAt(r.x);
+      this.#paintReorder();
+      const scrollNearEdges = () => {                                // keeps scrolling while the pointer rests near an end
+        const g = this.#reorder;
+        if (!g || !g.active) return;
+        const b = strip.getBoundingClientRect(), edge = 40;
+        const step = g.x < b.left + edge ? -Math.ceil((b.left + edge - g.x) / 4) : g.x > b.right - edge ? Math.ceil((g.x - (b.right - edge)) / 4) : 0;
+        if (step) { strip.scrollLeft += Math.max(-18, Math.min(18, step)); g.slot = gapAt(g.x); this.#paintReorder(); }
+        g.raf = requestAnimationFrame(scrollNearEdges);
+      };
+      r.raf = requestAnimationFrame(scrollNearEdges);
+    };
+
+    strip.addEventListener("pointerdown", (e) => {
+      if (this.#reorder) finish();                                   // stray state from an interrupted press: start clean
+      if (e.pointerType === "mouse" ? e.button !== 0 : !e.isPrimary) return;
+      if (e.target.closest?.(".tab__close")) return;                 // the close button never starts a drag
+      const tab = tabOf(e.target);
+      if (!tab) return;
+      this.#reorder = { id: tab.id, pointerId: e.pointerId, type: e.pointerType, startX: e.clientX, startY: e.clientY, x: e.clientX, active: false, dead: false, slot: null, timer: 0, raf: 0 };
+      if (e.pointerType !== "mouse") this.#reorder.timer = setTimeout(activate, REORDER_HOLD_MS);
     });
-    strip.addEventListener("dragstart", (e) => {
-      const el = e.target.closest?.(".tab");
-      const tab = el && this.tabs.find((t) => `tab-${t.id}` === el.id);
-      if (!tab || e.target.closest(".tab__close")) { e.preventDefault(); return; }
-      this.#drag = { id: tab.id };
-      e.dataTransfer.effectAllowed = "move";
-      e.dataTransfer.setData(TAB_DRAG_TYPE, tab.id);
-      el.classList.add("tab--dragging");
-    });
-    strip.addEventListener("dragover", (e) => {
-      if (!isOurs(e)) return;
+
+    strip.addEventListener("pointermove", (e) => {
+      const r = this.#reorder;
+      if (!r || e.pointerId !== r.pointerId) return;
+      r.x = e.clientX;
+      if (!r.active) {
+        const moved = Math.hypot(e.clientX - r.startX, e.clientY - r.startY);
+        if (r.type !== "mouse") { if (moved > REORDER_TOUCH_SLOP) { r.dead = true; clearTimeout(r.timer); } return; }   // moved before the hold finished: a swipe, not a drag
+        if (moved < REORDER_MOUSE_SLOP) return;
+        activate();
+        if (!this.#reorder?.active) return;
+      }
       e.preventDefault();
-      e.dataTransfer.dropEffect = "move";
-      const { slot, el, side } = slotAt(e.clientX);
-      const from = this.tabs.findIndex((t) => t.id === this.#drag.id);
-      clear();
-      strip.querySelector(`#tab-${this.#drag.id}`)?.classList.add("tab--dragging");
-      if (slot !== from && slot !== from + 1) el?.classList.add(side === "before" ? "tab--drop-before" : "tab--drop-after");   // dropping in place is a no-op: no indicator
-      const r = strip.getBoundingClientRect(), edge = 40;                // auto-scroll near either end
-      if (e.clientX < r.left + edge) strip.scrollLeft -= 14; else if (e.clientX > r.right - edge) strip.scrollLeft += 14;
+      const slot = gapAt(e.clientX);
+      if (slot !== r.slot) { r.slot = slot; this.#paintReorder(); }
     });
-    strip.addEventListener("dragleave", (e) => { if (!strip.contains(e.relatedTarget)) clear(); });
-    strip.addEventListener("drop", (e) => {
-      if (!isOurs(e)) return;
-      e.preventDefault();
-      const id = this.#drag.id;
-      const { slot } = slotAt(e.clientX);
-      const from = this.tabs.findIndex((t) => t.id === id);
-      end();                                                           // lets a deferred rebuild happen before the move rebuilds again
-      if (from >= 0) this.move(id, slot > from ? slot - 1 : slot);
+
+    strip.addEventListener("pointerup", (e) => {
+      const r = this.#reorder;
+      if (!r || e.pointerId !== r.pointerId) return;
+      const { active, dead, type, id } = r;
+      const moved = Math.hypot(e.clientX - r.startX, e.clientY - r.startY);
+      finish({ commit: active && !dead });
+      // A touch press-and-hold that never moved is "open the menu" (the context menu a long press would give).
+      if (active && type !== "mouse" && moved <= REORDER_TOUCH_SLOP) {
+        const tab = this.tabs.find((t) => t.id === id), el = tab && strip.querySelector(`#tab-${tab.id}`);
+        if (tab && el) { const b = el.getBoundingClientRect(); this.#tabMenu(tab, { x: Math.min(e.clientX, b.right - 4), y: b.bottom }); }
+      }
     });
-    strip.addEventListener("dragend", end);
+    // Everything else that can end a press discards it: the browser took the touch (a scroll), capture was lost, the
+    // mouse left the strip before the press became a drag, the window lost focus, or the page was hidden.
+    const abort = (e) => { if (this.#reorder && (e.pointerId == null || e.pointerId === this.#reorder.pointerId)) finish(); };
+    strip.addEventListener("pointercancel", abort);
+    strip.addEventListener("lostpointercapture", abort);
+    strip.addEventListener("pointerleave", (e) => { if (this.#reorder && !this.#reorder.active && e.pointerType === "mouse") finish(); });
+    window.addEventListener("blur", abort);
+    document.addEventListener("visibilitychange", () => { if (document.hidden) abort({}); });
+    // Once a touch drag has begun the strip must not scroll under the finger. (Before it begins, scrolling is left alone.)
+    strip.addEventListener("touchmove", (e) => { if (this.#reorder?.active && this.#reorder.type === "touch") e.preventDefault(); }, { passive: false });
+    strip.addEventListener("dragstart", (e) => e.preventDefault());   // no native drag of the tab (or its icon) can start
+    this.#abortReorder = () => finish();
+  }
+  #abortReorder = () => { };
+
+  #clearReorderMarks() {
+    this.#dom?.tabs.querySelectorAll(".tab--drop-before, .tab--drop-after, .tab--dragging").forEach((el) => el.classList.remove("tab--drop-before", "tab--drop-after", "tab--dragging"));
+  }
+
+  /** Draws the drag: the dragged tab dims and a bar marks the gap it would drop into (none when that is where it already is). */
+  #paintReorder() {
+    this.#clearReorderMarks();
+    const r = this.#reorder;
+    if (!r?.active || !this.#dom) return;
+    const strip = this.#dom.tabs;
+    strip.querySelector(`#tab-${r.id}`)?.classList.add("tab--dragging");
+    const els = [...strip.querySelectorAll(".tab")], from = this.tabs.findIndex((t) => t.id === r.id);
+    if (r.slot == null || r.slot === from || r.slot === from + 1) return;
+    if (r.slot < els.length) els[r.slot].classList.add("tab--drop-before"); else els[els.length - 1]?.classList.add("tab--drop-after");
   }
 
   #tabEl(tab) {
     const selected = tab.id === this.activeId;
     return h("div", {
-      class: "tab", role: "tab", id: `tab-${tab.id}`, tabindex: selected ? "0" : "-1", draggable: "true",
+      class: "tab", role: "tab", id: `tab-${tab.id}`, tabindex: selected ? "0" : "-1",
       "aria-selected": String(selected), "aria-controls": `panel-${tab.id}`, title: tab.uri,
-      onclick: (e) => { if (!e.target.closest(".tab__close")) this.activate(tab.id); },
+      onclick: (e) => { if (!e.target.closest(".tab__close") && performance.now() > this.#suppressTabClickUntil) this.activate(tab.id); },
       onauxclick: (e) => { if (e.button === 1) { e.preventDefault(); this.close(tab.id); } },
-      oncontextmenu: (e) => { e.preventDefault(); this.#tabMenu(tab, { x: e.clientX, y: e.clientY }); },
+      oncontextmenu: (e) => {
+        e.preventDefault();
+        if (this.#reorder && this.#reorder.type !== "mouse") return;      // a touch hold is a drag first; releasing it without moving opens the menu (see #initReorder)
+        this.#tabMenu(tab, { x: e.clientX, y: e.clientY });
+      },
     },
       parseUri(tab.uri).scheme === "file" && fileIconEl(parseUri(tab.uri).path, { className: "tab__icon" }),
       h("span", { class: "tab__title" }, tab.title),
@@ -321,5 +427,6 @@ class EditorService extends Emitter {
 }
 
 export const editors = new EditorService();
+
 
 

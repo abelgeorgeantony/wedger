@@ -58,6 +58,9 @@
 
   --danger: #b3261e;
   --danger-soft: #fbeceb;
+  --danger-fill: #b3261e;
+  --danger-fill-hover: #8f1e18;
+  --danger-fill-contrast: #ffffff;
   --warn: #85560a;
   --warn-soft: #fdf4de;
   --ok: #276b4f;
@@ -98,6 +101,9 @@ html.dark-mode {
 
   --danger: #ffb0a8;
   --danger-soft: #4a3030;
+  --danger-fill: #d32f2f;
+  --danger-fill-hover: #e2534f;
+  --danger-fill-contrast: #ffffff;
   --warn: #f3d48a;
   --warn-soft: #463c22;
   --ok: #8ed4b0;
@@ -316,14 +322,45 @@ h4 {
   mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3 2.5 20h19z'/%3E%3Cpath d='M12 10v4m0 3v.01'/%3E%3C/svg%3E");
 }
 
-/* File-type icons (file-icons.js): real <img> SVGs that keep their own colours, in the same box as a masked .icon. */
+/* File-type icons are monochrome SVG masks. currentColor keeps them legible in both themes. */
 .file-icon {
   display: inline-block;
   flex: none;
   width: 1.15em;
   height: 1.15em;
   vertical-align: -0.2em;
-  object-fit: contain;
+  background-color: currentColor;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+}
+
+.file-icon--journal {
+  -webkit-mask-image: url("../icons/journal.svg");
+  mask-image: url("../icons/journal.svg");
+}
+
+.file-icon--csv {
+  -webkit-mask-image: url("../icons/csv.svg");
+  mask-image: url("../icons/csv.svg");
+}
+
+.file-icon--rules {
+  -webkit-mask-image: url("../icons/rules.svg");
+  mask-image: url("../icons/rules.svg");
+}
+
+.file-icon--timeclock {
+  -webkit-mask-image: url("../icons/timeclock.svg");
+  mask-image: url("../icons/timeclock.svg");
+}
+
+.file-icon--timedot {
+  -webkit-mask-image: url("../icons/timedot.svg");
+  mask-image: url("../icons/timedot.svg");
 }
 
 .tab__icon {
@@ -418,7 +455,7 @@ h2#sidebar-left-logo {
 }
 
 .sidebar__section-toggle:hover {
-  background: var(--hover);
+  background: transparent;
   color: var(--text);
 }
 
@@ -433,7 +470,7 @@ h2#sidebar-left-logo {
 }
 
 /* Files sit one level under the "Files" heading. The inset is on the list, so hover and active
-   fills, the active marker and the file actions all move together; Timeline and Reports output are not in this list. */
+   fills, the active marker and the file actions all move together; Activity and Reports output are not in this list. */
 .sidebar__files {
   list-style: none;
   margin: .1rem 0 .3rem;
@@ -447,13 +484,34 @@ h2#sidebar-left-logo {
   font-size: .88rem;
 }
 
+.sidebar__files-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+  padding: .5rem 1rem .5rem .75rem;
+  color: var(--text-muted);
+  font-family: var(--font-read);
+  font-size: .88rem;
+}
+
+.sidebar__files-status .icon {
+  width: 1em;
+  height: 1em;
+  flex: none;
+}
+
+.sidebar__files-status--error {
+  color: var(--danger);
+}
+
 .sidebar__divider {
   height: 1px;
   margin: .5rem 1rem;
   background: var(--border);
 }
 
-/* One row style for files and for Timeline / Reports output. */
+/* One row style for files and for Activity / Reports output. */
 .sidebar__file {
   position: relative;
   display: flex;
@@ -581,7 +639,7 @@ h2#sidebar-left-logo {
   white-space: nowrap;
 }
 
-.sidebar__footer > .icon-btn {
+.sidebar__footer>.icon-btn {
   flex: none;
 }
 
@@ -715,7 +773,8 @@ body.sidebar-hidden #resizer {
   align-items: stretch;
   background: var(--sidebar-bg);
   border-bottom: 1px solid var(--border);
-  min-height: calc(2.5rem + 6px);      /* the reserved scrollbar lane sits inside this */
+  min-height: calc(2.5rem + 6px);
+  /* the reserved scrollbar lane sits inside this */
 }
 
 /* A plain mouse wheel scrolls this sideways (editor-service.js). The scrollbar lane is ALWAYS reserved (same thin
@@ -736,7 +795,7 @@ body.sidebar-hidden #resizer {
   scrollbar-color: var(--border-strong) transparent;
 }
 
-.tabstrip__tabs > .tab {
+.tabstrip__tabs>.tab {
   transform: scaleY(-1);
 }
 
@@ -787,6 +846,17 @@ body.sidebar-hidden #resizer {
    The bar is drawn over the tab edge, so no tab changes width and the strip never jumps. */
 .tab--dragging {
   opacity: .5;
+}
+
+/* Touch: a long press must start a reorder, not the browser's text selection or image callout. */
+.tabstrip__tabs>.tab {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.tabstrip__tabs.is-reordering {
+  cursor: grabbing;
 }
 
 .tab--drop-before::before,

@@ -1,22 +1,12 @@
-/* file-icons.js — which icon each kind of file gets in the sidebar and on its tab.
+/* file-icons.js — the single mapping and DOM factory for filetype icons.
  *
- * This is the ONE place the mapping lives. Nothing else (sidebar.js, editor-service.js, CSS, HTML) hard-codes an icon
- * path: they all call fileIconEl(name) / fileIconForName(name).
- *
- * Icons are drawn as <img> (not as a CSS mask like the toolbar icons), so each SVG keeps its own colours.
- * A name with no entry below, or an icon file that fails to load, falls back to the generic file icon: there is
- * never a broken-image box.
+ * Each type is a monochrome SVG used as a CSS mask. The mask supplies the shape; the
+ * element's background-color: currentColor supplies its colour. This keeps file icons
+ * consistent with the rest of Wedger and automatically adapts to light/dark themes.
  */
 import { ASSETS, extOf, h } from "./core.js";
 
-/*
- * CUSTOMISE FILE ICON PATHS HERE
- *
- * Keys are lower-case file extensions, with the dot. Values are paths relative to the /assets/ directory (so
- * "icons/journal.svg" is /assets/icons/journal.svg). To use a different icon, rename or replace the file in
- * assets/icons/ and/or change the value on its line. To give another extension an icon, add a line.
- * These resolve against the assets URL, so they work under any Jekyll baseurl.
- */
+/* Keep paths here as the canonical extension-to-asset mapping. */
 export const FILE_ICON_PATHS = {
   ".journal": "icons/journal.svg",
   ".timeclock": "icons/timeclock.svg",
@@ -40,20 +30,11 @@ export function fileIconForName(filename) {
   return { ext, path, url: path ? new URL(path, ASSETS).href : null, known: !!path };
 }
 
-/**
- * The icon element for a file name: a type icon <img>, or the generic file icon. Fresh element on every call.
- * If the image can't be loaded it turns itself into the generic icon.
- */
+/** A filetype mask, or the generic file icon for an unknown extension. */
 export function fileIconEl(filename, { className = "" } = {}) {
-  const { url, ext } = fileIconForName(filename);
-  const generic = () => h("span", { class: `icon icon--file file-icon-fallback ${className}`.trim(), "aria-hidden": "true" });
-  if (!url) return generic();
-  const img = h("img", {
-    class: `file-icon file-icon--${ext.slice(1)} ${className}`.trim(), src: url, alt: "", width: "16", height: "16",
-    decoding: "async", draggable: "false", "aria-hidden": "true",
-  });
-  img.addEventListener("error", () => img.replaceWith(generic()), { once: true });
-  return img;
+  const { ext, known } = fileIconForName(filename);
+  const classes = known ? `file-icon file-icon--${ext.slice(1)} ${className}` : `icon icon--file file-icon-fallback ${className}`;
+  return h("span", { class: classes.trim(), "aria-hidden": "true" });
 }
 
 /** For tests and tooling: every distinct path the configuration refers to. */

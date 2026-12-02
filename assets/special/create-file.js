@@ -3,9 +3,8 @@
 import { h, fileUri } from "../js/shell/core.js";
 import { templatesFor, resolveTemplate, previewOf as previewTemplate } from "../js/shell/templates.js";
 
-const RULES_STARTER = "skip 1\nfields date, description, amount\ndate-format %d/%m/%Y\ncurrency ₹\naccount1 assets:bank\n";
-
 export async function mount({ root, view, host, assets }) {
+  const infoEl = root.querySelector('[data-slot="type-info"]');
   const form = root.querySelector('[data-slot="form"]');
   const grid = root.querySelector('[data-slot="templates"]');
   const errorEl = root.querySelector('[data-slot="error"]');
@@ -18,6 +17,9 @@ export async function mount({ root, view, host, assets }) {
   const showError = (msg) => {
     errorEl.textContent = msg ?? ""; errorEl.hidden = !msg;
     form.elements.name.toggleAttribute("aria-invalid", !!msg);
+  };
+  const paintInfo = () => {
+    infoEl.textContent = form.elements.ext.selectedOptions[0]?.dataset.info ?? "";
   };
 
   function renderTemplates() {
@@ -32,11 +34,12 @@ export async function mount({ root, view, host, assets }) {
         h("span", { class: "template-card__desc" }, t.description))));
   }
 
+  paintInfo();
   templates = await assets.json("special/templates.json");
   renderTemplates();
 
   grid.addEventListener("change", (e) => { selected = e.target.value; renderTemplates(); });
-  form.elements.ext.addEventListener("change", renderTemplates);
+  form.elements.ext.addEventListener("change", () => { paintInfo(); renderTemplates(); });
   form.elements.name.addEventListener("input", () => showError(null));
 
   form.addEventListener("submit", async (e) => {
@@ -50,7 +53,6 @@ export async function mount({ root, view, host, assets }) {
     try {
       const tpl = templatesFor(templates, ext).find((t) => t.id === selected);
       host.files.create(name, tpl ? resolve(tpl) : "");
-      if (ext === ".csv" && !host.files.exists(`${name}.rules`)) host.files.create(`${name}.rules`, RULES_STARTER);
     } catch (failure) { showError(failure.message); return; }      // e.g. device storage full
     await host.open(fileUri(name));
     view.close();

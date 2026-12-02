@@ -1,0 +1,817 @@
+/* special/activity.js — Activity: every record in every journal, timeclock and timedot file, by date, with a calendar.
+ *
+ * Activity is a record BROWSER. It reads through the existing readers (journal: the hledger engine's transactions;
+ * timeclock / timedot: Wedger's own parsers, see activity-model.js for why), never calculates a total, never edits
+ * anything, and sends you to the exact record in the file that owns it (host.reveal).
+ * The data rules live in js/shell/activity-model.js.
+ *
+ *   load      one cache entry per file, valid for that file's text; superseded loads can't overwrite newer ones
+ *   calendar  one month grid; each day shows the records of each format (square / circle / hexagon) over a fill whose
+ *             height and colour follow how busy the day is
+ *   range     the calendar's selection IS the Filters menu's From..To. There is no separate "selected day": the grid,
+ *             the two date fields, the chips, the filter count and the feed all read the same two values
+ *   feed      date groups; real times in clock order, date-only records apart; the From..To range narrows it
+ *   navigate  locator -> view.reveal(); a stale locator is re-resolved against the file's current text or refused
+ *
+ * Pointer gestures on the calendar (drag a range, tap, long-press on touch) are scoped to the calendar grid with
+ * pointer capture, and their state lives in this closure only: nothing is shared with the file-tab strip's reorder
+ * gesture (editor-service.js), and no document-level pointer handler exists.
+ */
+import { h, fileUri, debounce } from "../js/shell/core.js";
+import { fileIconEl } from "../js/shell/file-icons.js";
+import { initMenubar } from "../js/shell/menubar.js";
+import { bindSearch, bindFilters, bindSort, paintChips } from "../js/shell/time-controls.js";
+import { bindShortcutHints } from "../js/shell/keyboard-shortcuts.js";
+import { isNegativeText } from "../js/shell/format.js";
+import {
+  formatDateLong, formatDateLabel, formatDuration, shortClock, todayLocal, localNow, plural, daysFromIso, weekdayOf, isoFromParts, daysInMonth,
+} from "../js/shell/time-format.js";
+import { liveElapsed } from "../js/shell/timeclock.js";
+import { textRev } from "../js/shell/record-identity.js";
+import * as M from "../js/shell/activity-model.js";
+
+const SORTS = { "date-desc": "Newest first", "date-asc": "Oldest first" };
+const PAGE_DAYS = 40;                   // date groups drawn at first, and added by "Show more days"
+const MAX_POSTINGS = 3;                 // postings previewed per journal transaction
+const INCLUDE_RE = /^[ \t]*!?include[ \t]/m;
+const TOUCH_HOLD_MS = 380;              // a touch must rest this long on a day before a drag starts (a quick tap or a scroll never drags)
+const TOUCH_SLOP_PX = 10;               // ...without moving more than this
+const word = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const MONTH_SHORT = Array.from({ length: 12 }, (_, i) => new Date(Date.UTC(2000, i, 1)).toLocaleDateString("en-GB", { month: "short", timeZone: "UTC" }));
+const MONTH_LONG = Array.from({ length: 12 }, (_, i) => new Date(Date.UTC(2000, i, 1)).toLocaleDateString("en-GB", { month: "long", timeZone: "UTC" }));
+
+export function mount({ root, view, host, menubar }) {
+  const bar = menubar;
+  const $s = (n) => root.querySelector(`[data-slot="${n}"]`);
+  const $b = (sel) => bar.querySelector(sel);
+
+  /* ------------------------------------------------------------------ state */
+  const cache = new Map();              // file name -> { rev, ctx, format, records, skipped, error, pending }
+  const inflight = new Map();           // "name rev ctx" -> Promise<entry>, so a file is never read twice at once
+  const excluded = { formats: new Set(), files: new Set() };
+  let token = 0, loaded = false, disposed = false, visible = false, ticker = null;
+  let sort = "date-desc", shownDays = PAGE_DAYS;
+  let year = +todayLocal().slice(0, 4), month = +todayLocal().slice(5, 7), focusIso = null, userMoved = false;
+  let anchor = null;                    // where a Shift-extension starts: the day the last selection began at (view state only)
+  let lastRangeKey = "";                // the From..To the calendar last knew, to tell "the user typed new dates" from other changes
+  let gesture = null;                   // the calendar's pointer gesture, if one is in progress (see "pointer gestures")
+  let cur = { all: [], filtered: [], calRecords: [], calCounts: new Map(), range: { from: "", to: "" }, feed: { groups: [], attention: [] }, issues: [], invalidSearch: false, byKey: new Map() };
+  let nav = null;                       // { message, file } — why the last "open this record" didn't happen
+  let fileSig = null;
+
+  /* ------------------------------------------------------------------ menu bar controls */
+  const lazyMenu = { close: (o) => menu.close(o) };
+  const search = bindSearch(bar, { menu: lazyMenu, onChange: () => { shownDays = PAGE_DAYS; render(); } });
+  // From / To are the calendar's selection. When the user types a new range in the menu, the calendar follows it
+  // (selection, month shown, Shift-anchor); every other change in the form just re-renders.
+  const filter = bindFilters(bar, { fields: ["from", "to"], onChange: () => { shownDays = PAGE_DAYS; syncFromForm(); render(); } });
+  const sorter = bindSort(bar, { sorts: SORTS, def: "date-desc", onChange: () => { sort = sorter.value; shownDays = PAGE_DAYS; render(); } });
+  const offHints = bindShortcutHints(bar);
+  const menu = initMenubar(bar, { onOpen: (m) => { if (m === "search") search.renderRecent(); } });
+
+  /** The From..To that actually applies (an unreadable date or a From after the To is dropped, as the feed drops it). */
+  const effectiveRange = () => M.effectiveActivityFilters(filter.values).f;
+  const rangeKey = () => { const r = effectiveRange(); return `${r.from}|${r.to}`; };
+  lastRangeKey = rangeKey();
+
+  function syncFromForm() {
+    const key = rangeKey();
+    if (key === lastRangeKey) return;
+    lastRangeKey = key;
+    const r = effectiveRange();
+    anchor = r.from || r.to || null;
+    revealRangeMonth(r);
+  }
+
+  /* ------------------------------------------------------------------ reading files */
+  const dataFiles = () => host.files.list().filter((f) => M.activityFormatOf(f.name));
+  const worldRev = () => textRev(dataFiles().map((f) => `${f.name}:${textRev(host.files.get(f.name)?.content)}`).join("|"));
+
+  /** Reads ONE file now (cache hit when its text hasn't changed). Resolves the cache entry; never rejects. */
+  async function loadOne(name, { force = false, world = null } = {}) {
+    const f = host.files.get(name);
+    if (!f) { cache.delete(name); return null; }
+    const text = f.content, format = M.activityFormatOf(name), rev = textRev(text);
+    // A journal that includes other files depends on them too, so its cache is keyed on the whole file set.
+    const ctx = format === "journal" && INCLUDE_RE.test(text) ? (world ?? worldRev()) : "";
+    const hit = cache.get(name);
+    const retryable = hit?.error?.kind === "engine" && host.engine.ready;
+    if (!force && hit && !hit.pending && hit.rev === rev && hit.ctx === ctx && !retryable) return hit;
+    const id = `${name}\u0000${rev}\u0000${ctx}`;
+    if (!force && inflight.has(id)) return inflight.get(id);
+    const job = (async () => {
+      const entry = { rev, ctx, format, records: [], skipped: 0, error: null, pending: false };
+      try {
+        if (format === "journal") {
+          await host.engine.whenReady();
+          const res = await host.engine.transactions(name, text);
+          if (!res.ok) entry.error = { kind: res.outdated ? "engine" : "parse", message: res.error ?? "hledger couldn't read this journal." };
+          else Object.assign(entry, M.readFileRecords(name, text, { txns: res.data, rev }));
+        } else Object.assign(entry, M.readFileRecords(name, text, { rev }));
+      } catch (err) {
+        entry.error = { kind: format === "journal" && !host.engine.ready ? "engine" : "parse", message: err?.message ?? String(err) };
+      }
+      // Only keep it if the file is still what we read (it may have been edited, renamed or deleted meanwhile).
+      if (host.files.get(name)?.content === text) cache.set(name, entry);
+      return entry;
+    })();
+    inflight.set(id, job);
+    job.finally(() => inflight.delete(id));
+    return job;
+  }
+
+  /** Brings the cache in line with the file store. Cheap when nothing changed. */
+  async function refresh({ force = [] } = {}) {
+    const mine = ++token;
+    const files = dataFiles();
+    const names = new Set(files.map((f) => f.name));
+    for (const n of [...cache.keys()]) if (!names.has(n)) cache.delete(n);
+    const world = worldRev();
+    const stale = files.filter((f) => {
+      const text = host.files.get(f.name)?.content ?? "", hit = cache.get(f.name), format = M.activityFormatOf(f.name);
+      const ctx = format === "journal" && INCLUDE_RE.test(text) ? world : "";
+      return force.includes(f.name) || !hit || hit.pending || hit.rev !== textRev(text) || hit.ctx !== ctx || (hit.error?.kind === "engine" && host.engine.ready);
+    });
+    // Changed files must not show their old records: they wait (as "reading") until their new text has been read.
+    for (const f of stale) cache.set(f.name, { rev: null, ctx: "", format: M.activityFormatOf(f.name), records: [], skipped: 0, error: null, pending: true });
+    render();
+    const quick = stale.filter((f) => M.activityFormatOf(f.name) !== "journal"), slow = stale.filter((f) => M.activityFormatOf(f.name) === "journal");
+    for (const f of quick) { await loadOne(f.name, { force: true, world }); if (mine !== token) return; }
+    if (quick.length) render();
+    for (const f of slow) {
+      await loadOne(f.name, { force: true, world });
+      if (mine !== token) return;                                  // a newer refresh owns the page now; what we read stays cached
+      render();
+    }
+    if (mine !== token) return;
+    loaded = true;
+    if (!userMoved) landOnBusyMonth();
+    render();
+  }
+  const refreshSoon = debounce(() => refresh(), 150);
+
+  /** First time only: the current month if it has records, else the month of the newest record. */
+  function landOnBusyMonth() {
+    computeCurrent();
+    const dates = [...cur.counts.keys()];
+    if (dates.some((d) => d.startsWith(todayLocal().slice(0, 7)))) return;
+    const newest = dates.sort().pop();
+    if (newest) { year = +newest.slice(0, 4); month = +newest.slice(5, 7); }
+  }
+
+  /* ------------------------------------------------------------------ the filtered view of the data */
+  function computeCurrent() {
+    const all = [...cache.keys()].sort((a, b) => a.localeCompare(b)).flatMap((n) => cache.get(n).records);
+    const common = { excludedFormats: excluded.formats, excludedFiles: excluded.files, compiled: search.compiled, query: search.query };
+    // The feed is narrowed by everything, From..To included.
+    const res = M.filterRecords(all, { ...common, from: filter.values.from, to: filter.values.to });
+    // The calendar counts the same records WITHOUT the date range: its job is to let you choose that range, so days
+    // outside the current selection must keep showing what they hold. Same records, each counted once, same filters otherwise.
+    const calRes = M.filterRecords(all, { ...common, from: "", to: "" });
+    cur = {
+      all, filtered: res.records, issues: res.issues, invalidSearch: res.invalidSearch,
+      calRecords: calRes.records, calCounts: M.countByDate(calRes.records),
+      range: effectiveRange(),
+      feed: M.buildFeed(res.records, { sort }),
+      byKey: new Map(res.records.map((r) => [r.key, r])),
+    };
+  }
+
+  /** First time only: the current month if it has records, else the month of the newest record. */
+  function landOnBusyMonth() {
+    computeCurrent();
+    const dates = [...cur.calCounts.keys()];
+    if (dates.some((d) => d.startsWith(todayLocal().slice(0, 7)))) return;
+    const newest = dates.sort().pop();
+    if (newest) { year = +newest.slice(0, 4); month = +newest.slice(5, 7); }
+  }
+
+  function render() {
+    if (disposed) return;
+    computeCurrent();
+    drawMenu();
+    drawNotices();
+    drawCalendar();
+    drawFeed();
+  }
+
+  /* ------------------------------------------------------------------ menu state */
+  const activeFilters = () => {
+    const f = effectiveRange();
+    return (excluded.formats.size ? 1 : 0) + (excluded.files.size ? 1 : 0) + (f.from ? 1 : 0) + (f.to ? 1 : 0);
+  };
+
+  function drawMenu() {
+    const names = dataFiles().map((f) => f.name);
+    for (const n of [...excluded.files]) if (!names.includes(n)) excluded.files.delete(n);
+    const sig = names.join("\u0000");
+    if (sig !== fileSig) {                                          // repaint the file choices only when the files changed
+      fileSig = sig;
+      $b("[data-slot=file-choices]").replaceChildren(...names.map((n) => h("label", { class: "menubar__check" },
+        h("input", { type: "checkbox", name: "file", value: n }), fileIconEl(n), ` ${n}`)));
+      $b("[data-slot=file-hint]").textContent = names.length ? "" : "There are no journal, timeclock or timedot files yet.";
+    }
+    for (const box of bar.querySelectorAll("[name=file]")) box.checked = !excluded.files.has(box.value);
+    for (const box of bar.querySelectorAll("[name=format]")) box.checked = !excluded.formats.has(box.value);
+    const n = activeFilters();
+    const badge = $b("[data-slot=filter-count]");
+    badge.hidden = !n; badge.textContent = String(n);
+    $b("[data-act=clear-filters]").disabled = !n && !filter.values.from && !filter.values.to;
+    const err = $b("[data-slot=filter-error]");
+    err.hidden = !cur.issues.length; err.textContent = cur.issues.join(" ");
+    search.paintCount(`${cur.filtered.length} of ${cur.all.length} ${plural(cur.all.length, "record")} match`);
+  }
+
+  // Capture phase: bindFilters' own change handler re-renders (and re-syncs the checkboxes from `excluded`), so this
+  // must read the checkbox the user just toggled before that happens.
+  filter.form.addEventListener("change", (e) => {
+    const t = e.target;
+    if (t.name === "format") (t.checked ? excluded.formats.delete(t.value) : excluded.formats.add(t.value));
+    else if (t.name === "file") (t.checked ? excluded.files.delete(t.value) : excluded.files.add(t.value));
+    else return;                                                    // from / to are handled by bindFilters
+    shownDays = PAGE_DAYS;
+    render();
+  }, true);
+
+  function clearFilters() {
+    filter.clear(); excluded.formats.clear(); excluded.files.clear();
+    anchor = null; lastRangeKey = rangeKey();
+    shownDays = PAGE_DAYS; render();
+  }
+  function resetAll() {
+    filter.clear(); search.clear(); sorter.reset(); sort = "date-desc";
+    excluded.formats.clear(); excluded.files.clear(); anchor = null; lastRangeKey = rangeKey(); shownDays = PAGE_DAYS;
+    render();
+  }
+  bar.addEventListener("click", (e) => { if (e.target.closest("[data-act=clear-filters]:not(:disabled)")) clearFilters(); });
+
+  /**
+   * THE one place the calendar changes the filter: it writes From and To into the Filters form's own values, repaints
+   * the two inputs, and renders. Nothing else holds "the selected dates".
+   */
+  function setRange(from, to, { keepAnchor = false, anchorIso = null } = {}) {
+    filter.values.from = from; filter.values.to = to; filter.sync();
+    lastRangeKey = rangeKey();
+    if (!keepAnchor) anchor = anchorIso;
+    shownDays = PAGE_DAYS;
+    render();
+  }
+  const clearRange = () => setRange("", "");
+
+  /** After the user typed new dates in the menu: show a month that holds some of them. */
+  function revealRangeMonth(r) {
+    if (!r.from && !r.to) return;
+    const { first, last } = M.monthBounds(year, month);
+    if ((!r.from || last >= r.from) && (!r.to || first <= r.to)) return;      // the month on screen already holds part of it
+    const iso = r.from || r.to;
+    year = +iso.slice(0, 4); month = +iso.slice(5, 7); focusIso = null; userMoved = true;
+  }
+
+  /* ------------------------------------------------------------------ notices: files that couldn't be read */
+  function banner(tone, text, actions) {
+    return h("div", { class: `banner banner--${tone}`, role: tone === "error" ? "alert" : "status" }, h("span", {}, text),
+      h("span", { class: "banner__actions" }, ...actions.map(([label, fn]) => h("button", { class: "btn btn--small", type: "button", onclick: fn }, label))));
+  }
+
+  function drawNotices() {
+    const box = $s("notices"), items = [];
+    const failed = [...cache].filter(([, e]) => e.error).sort((a, b) => a[0].localeCompare(b[0]));
+    const engineDown = failed.filter(([, e]) => e.error.kind === "engine");
+    if (engineDown.length) {
+      const names = engineDown.map(([n]) => n);
+      items.push(banner("warn", `The accounting engine isn't available, so ${word(names.length, "journal file", "journal files")} can't be read yet (${names.join(", ")}). Your timeclock and timedot records are shown.`, [
+        ["Retry", () => { host.engine.retry().catch(() => { }); refresh({ force: names }); }],
+      ]));
+    }
+    for (const [name, e] of failed.filter(([, x]) => x.error.kind !== "engine")) {
+      items.push(banner("warn", `“${name}” couldn't be read, so its records are missing here: ${e.error.message.split("\n")[0]}`, [
+        ["Open file", () => host.open(fileUri(name))],
+        ["Retry", () => refresh({ force: [name] })],
+      ]));
+    }
+    const pendingJournals = [...cache.values()].filter((e) => e.pending && e.format === "journal").length;
+    if (pendingJournals && !engineDown.length) {
+      items.push(h("p", { class: "ax-meta", role: "status" }, host.engine.ready ? `Reading ${word(pendingJournals, "journal", "journals")}…` : `Loading the accounting engine… ${host.engine.progress ?? ""}`.trim()));
+    }
+    const skipped = [...cache.values()].reduce((n, e) => n + (e.skipped || 0), 0);
+    if (skipped) items.push(h("p", { class: "ax-meta" }, `${word(skipped, "transaction", "transactions")} from included files ${skipped === 1 ? "is" : "are"} listed under ${skipped === 1 ? "its" : "their"} own file.`));
+    if (nav) items.push(banner("error", nav.message, [...(nav.file && host.files.exists(nav.file) ? [["Open file", () => host.open(fileUri(nav.file))]] : []), ["Dismiss", () => { nav = null; drawNotices(); }]]));
+    box.replaceChildren(...items);
+  }
+
+  /* ------------------------------------------------------------------ calendar */
+  const weekStart = () => (host.settings.get("weekStart") === "sunday" ? "sunday" : "monday");
+  const startsOn = () => (weekStart() === "sunday" ? 0 : 1);
+  const gridEl = $s("grid");
+  const cellEls = new Map();            // iso -> the day's button, for the month on screen
+  let lastStatus = "";
+
+  const fmtLabel = (r, n) => word(n, `${M.FORMAT_LABEL[r].toLowerCase()} record`, `${M.FORMAT_LABEL[r].toLowerCase()} records`);
+
+  function drawCalendar() {
+    const g = M.monthGrid(year, month, weekStart());
+    $s("cal-title").textContent = g.title;
+    if (g.title !== lastStatus) { lastStatus = g.title; $s("cal-status").textContent = g.title; }
+    const totals = g.days.map((d) => cur.calCounts.get(d.iso)?.total ?? 0);
+    const ref = M.activityReference(totals);
+    const today = todayLocal();
+    const prefix = `${year}-${String(month).padStart(2, "0")}-`;
+    const tabStop = [focusIso, anchor, cur.range.from, cur.range.to, today].find((iso) => iso && iso.startsWith(prefix)) ?? g.days[0].iso;
+
+    const blank = () => h("div", { class: "ax-cell ax-blank", role: "gridcell", "aria-hidden": "true" });
+    const head = h("div", { class: "ax-cal__row", role: "row" }, ...g.weekdays.map((d) =>
+      h("div", { class: "ax-dow", role: "columnheader", "aria-label": d.long },
+        h("span", { class: "ax-dow__long", "aria-hidden": "true" }, d.short), h("span", { class: "ax-dow__short", "aria-hidden": "true" }, d.letter))));
+    const cells = [...Array(g.leading)].map(blank);
+    cellEls.clear();
+    g.days.forEach((d, i) => {
+      const c = cur.calCounts.get(d.iso), n = totals[i], isToday = d.iso === today;
+      const level = M.activityLevel(n, ref), fill = M.activityFill(n, ref);
+      const parts = c ? M.FORMATS.filter((f) => c[f] > 0).map((f) => fmtLabel(f, c[f])) : [];
+      const label = `${formatDateLong(d.iso)}, ${parts.length ? parts.join(", ") : "no records"}${isToday ? ", today" : ""}`;
+      const fmts = c ? M.FORMATS.filter((f) => c[f] > 0).map((f) =>
+        h("span", { class: `ax-fmt ax-fmt--${f}`, dataset: { digits: String(String(c[f]).length) }, title: fmtLabel(f, c[f]) }, String(c[f]))) : [];
+      const btn = h("button", {
+        class: `ax-day${n ? ` has-records lv-${level}` : ""}${isToday ? " is-today" : ""}`, type: "button", style: n ? `--fill:${fill}` : "",
+        tabindex: d.iso === tabStop ? "0" : "-1", "aria-label": label, dataset: { date: d.iso },
+      },
+        n ? h("span", { class: "ax-day__fill", "aria-hidden": "true" }) : null,
+        h("span", { class: "ax-day__num", "aria-hidden": "true" }, h("span", {}, String(d.day))),
+        fmts.length ? h("span", { class: "ax-day__fmts", "aria-hidden": "true" }, ...fmts) : null);
+      cellEls.set(d.iso, btn);
+      cells.push(h("div", { class: "ax-cell", role: "gridcell", "aria-selected": "false" }, btn));
+    });
+    while (cells.length % 7) cells.push(blank());                   // keep the last week a full row
+    const rows = [head];
+    for (let i = 0; i < cells.length; i += 7) rows.push(h("div", { class: "ax-cal__row", role: "row" }, ...cells.slice(i, i + 7)));
+    gridEl.replaceChildren(...rows);
+    paintSelection();
+    drawRangeNote();
+    if (!$s("picker").hidden) paintPicker();
+  }
+
+  /** Marks the selected days (and the one being dragged) on the existing cells. Cheap, and safe to call mid-gesture. */
+  function paintSelection() {
+    const r = cur.range;
+    const pv = gesture?.active ? M.rangeBetween(gesture.startIso, gesture.curIso) : null;
+    gridEl.classList.toggle("is-previewing", !!pv);
+    gridEl.classList.toggle("is-dragging", !!pv);
+    for (const [iso, btn] of cellEls) {
+      const inR = M.inRange(iso, r);
+      btn.classList.toggle("in-range", inR);
+      btn.classList.toggle("is-range-start", inR && !!r.from && iso === r.from);
+      btn.classList.toggle("is-range-end", inR && !!r.to && iso === r.to);
+      btn.classList.toggle("in-preview", !!pv && M.inRange(iso, pv));
+      btn.parentElement.setAttribute("aria-selected", String(inR));
+    }
+  }
+
+  /** The line under the grid: what is selected, in words, with a way to clear it. */
+  function drawRangeNote() {
+    const note = $s("cal-sel"), { from, to } = cur.range;
+    if (cur.issues.length && !from && !to) {                        // e.g. From after To: neither applies
+      note.hidden = false;
+      note.replaceChildren(h("span", { role: "status" }, cur.issues.join(" ")), h("button", { class: "btn btn--small", type: "button", "data-act": "clear-range" }, "Clear dates"));
+      return;
+    }
+    if (!from && !to) { note.hidden = true; note.replaceChildren(); return; }
+    let text;
+    if (from && to) {
+      const days = daysFromIso(to) - daysFromIso(from) + 1;
+      text = from === to ? [h("b", {}, formatDateLabel(from))] : [h("b", {}, formatDateLabel(from)), " – ", h("b", {}, formatDateLabel(to)), h("span", { style: "white-space:nowrap" }, ` · ${word(days, "day", "days")}`)];
+    } else text = from ? ["From ", h("b", {}, formatDateLabel(from)), " onward"] : ["Up to ", h("b", {}, formatDateLabel(to))];
+    note.hidden = false;
+    note.replaceChildren(h("span", { role: "status" }, "Selected: ", ...text), h("button", { class: "btn btn--small", type: "button", "data-act": "clear-range", title: "Clear the From and To dates" }, "Clear"));
+  }
+
+  const focusDay = (iso) => gridEl.querySelector(`[data-date="${iso}"]`)?.focus({ preventScroll: false });
+  function showMonthOf(iso) { year = +iso.slice(0, 4); month = +iso.slice(5, 7); }
+  function goTo(iso) {
+    showMonthOf(iso); focusIso = iso; userMoved = true;
+    drawCalendar();
+    focusDay(iso);
+  }
+  function stepMonth(delta) {
+    const n = M.shiftMonth(year, month, delta);
+    year = n.year; month = n.month; userMoved = true; focusIso = null;
+    drawCalendar();
+  }
+
+  /* ------------------------------------------------------------------ selecting days */
+  const isStacked = () => getComputedStyle(root.querySelector(".ax__layout")).gridTemplateColumns.trim().split(/\s+/).length === 1;
+  const showFeed = () => { if (isStacked()) $s("meta").scrollIntoView?.({ block: "start", behavior: "smooth" }); };   // stacked layout: bring the records into view
+
+  /**
+   * What one click, tap or Enter on a day does. Every outcome is ONE contiguous From..To, because that is all the filter can hold:
+   *   plain          that day only (the same day again clears it)
+   *   Shift          from the anchor (where the last selection began) to this day, inclusive, in either direction
+   *   Ctrl / Cmd     the current range, grown just enough to take in this day
+   */
+  function selectDay(iso, { shift = false, ctrl = false } = {}) {
+    focusIso = iso; userMoved = true;
+    const r = effectiveRange();
+    if (shift) {
+      const from = anchor ?? (r.from || r.to || iso);
+      const next = M.rangeBetween(from, iso);
+      setRange(next.from, next.to, { anchorIso: from });
+    } else if (ctrl) {
+      const next = M.growRange(r, iso);
+      setRange(next.from, next.to, { anchorIso: anchor ?? (r.from || iso) });
+    } else if (r.from === iso && r.to === iso) {
+      setRange("", "");                                              // a second click on a lone selected day returns to the full feed
+    } else {
+      setRange(iso, iso, { anchorIso: iso });
+      showFeed();
+    }
+    focusDay(iso);
+  }
+
+  /* ---- pointer gestures: scoped to the grid, one gesture at a time, always reset ----
+   * A press records where it started and captures the pointer on the GRID (not the document), so moves and the release
+   * arrive here even outside the calendar or the window. Nothing is selected until the press is known to be a drag:
+   *   mouse / pen   the pointer reaches a different day
+   *   touch         the finger rests on a day for a moment without moving (a quick swipe scrolls the page instead)
+   * A press that never becomes a drag is a tap and selects one day (or applies Shift / Ctrl / Cmd). A completed drag
+   * writes the range once, on release. Every other ending (cancel, lost capture, Escape, blur, teardown) just discards the
+   * gesture. Pointer-initiated `click` events are ignored (the pointer events above already acted); a `click` with
+   * detail 0 comes from the keyboard or assistive technology and is handled below. */
+  const dayOf = (el) => (el?.closest?.("[data-date]") && gridEl.contains(el) ? el.closest("[data-date]").dataset.date : null);
+  const dayAtPoint = (x, y) => dayOf(document.elementFromPoint(x, y));
+
+  function endGesture() {
+    const g = gesture;
+    if (!g) return;
+    gesture = null;                                                  // first: the release below fires lostpointercapture
+    clearTimeout(g.timer);
+    window.removeEventListener("keydown", onGestureKey, true);
+    try { if (gridEl.hasPointerCapture?.(g.id)) gridEl.releasePointerCapture(g.id); } catch { /* already released */ }
+    paintSelection();
+  }
+  function activateGesture() {
+    const g = gesture;
+    if (!g || g.active || g.dead) return;
+    g.active = true;
+    window.addEventListener("keydown", onGestureKey, true);
+    navigator.vibrate?.(8);
+    paintSelection();
+  }
+  function onGestureKey(e) { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); endGesture(); } }
+
+  gridEl.addEventListener("pointerdown", (e) => {
+    if (gesture) endGesture();                                       // stray state from an interrupted press: start clean
+    if (e.pointerType === "mouse" ? e.button !== 0 : !e.isPrimary) return;
+    const iso = dayOf(e.target);
+    if (!iso) return;
+    try { gridEl.setPointerCapture(e.pointerId); } catch { /* the pointer is already gone */ }
+    gesture = { id: e.pointerId, type: e.pointerType, startIso: iso, curIso: iso, x: e.clientX, y: e.clientY, active: false, dead: false, timer: 0 };
+    if (e.pointerType !== "mouse") gesture.timer = setTimeout(activateGesture, TOUCH_HOLD_MS);
+  });
+
+  gridEl.addEventListener("pointermove", (e) => {
+    const g = gesture;
+    if (!g || e.pointerId !== g.id) return;
+    if (!g.active) {
+      if (g.type !== "mouse") {                                      // moved before the hold finished: this is a swipe or a scroll, not a drag
+        if (Math.hypot(e.clientX - g.x, e.clientY - g.y) > TOUCH_SLOP_PX) { g.dead = true; clearTimeout(g.timer); }
+        return;
+      }
+      const over = dayAtPoint(e.clientX, e.clientY);
+      if (!over || over === g.startIso) return;
+      activateGesture();
+    }
+    const over = dayAtPoint(e.clientX, e.clientY);
+    if (over && over !== g.curIso) { g.curIso = over; paintSelection(); }
+    e.preventDefault();
+  });
+
+  gridEl.addEventListener("pointerup", (e) => {
+    const g = gesture;
+    if (!g || e.pointerId !== g.id) return;
+    const { startIso, active, dead } = g;
+    const endIso = dayAtPoint(e.clientX, e.clientY) ?? g.curIso;
+    const mods = { shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey };
+    const preview = g.curIso;
+    endGesture();
+    if (dead) return;
+    if (active) {                                                    // a drag: both ends inclusive, everything between
+      const next = M.rangeBetween(startIso, preview);
+      focusIso = preview; userMoved = true;
+      setRange(next.from, next.to, { anchorIso: startIso });
+      focusDay(preview);
+      showFeed();
+      return;
+    }
+    if (endIso === startIso) selectDay(startIso, mods);              // a tap
+  });
+
+  // Every other way a gesture can end discards it: the browser took the pointer (scroll, system gesture), capture was
+  // lost (the grid was detached, the pointer was taken over), the window lost focus, or the page was hidden.
+  const abort = (e) => { if (gesture && (e.pointerId == null || e.pointerId === gesture.id)) endGesture(); };
+  gridEl.addEventListener("pointercancel", abort);
+  gridEl.addEventListener("lostpointercapture", abort);
+  window.addEventListener("blur", abort);
+  const onVisibility = () => { if (document.hidden) abort({}); };
+  document.addEventListener("visibilitychange", onVisibility);
+  gridEl.addEventListener("contextmenu", (e) => { if (gesture && gesture.type !== "mouse") e.preventDefault(); });   // the long-press menu must not open mid-drag
+  gridEl.addEventListener("dragstart", (e) => e.preventDefault());
+  // Once a touch drag has begun, the page must not scroll under the finger. (Before it begins, scrolling is left alone.)
+  gridEl.addEventListener("touchmove", (e) => { if (gesture?.active && gesture.type === "touch") e.preventDefault(); }, { passive: false });
+
+  gridEl.addEventListener("click", (e) => {
+    if (e.detail !== 0) return;                                      // from a pointer: already handled on pointerup
+    const iso = dayOf(e.target);
+    if (iso) selectDay(iso, { shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey });
+  });
+
+  gridEl.addEventListener("keydown", (e) => {
+    const iso = e.target.closest?.("[data-date]")?.dataset.date;
+    if (!iso || e.altKey || e.ctrlKey || e.metaKey) return;
+    const [y, m, d] = iso.split("-").map(Number);
+    const monthShift = (delta) => { const n = M.shiftMonth(y, m, delta); return isoFromParts(n.year, n.month, Math.min(d, daysInMonth(n.year, n.month))); };
+    const weekStartOf = () => M.moveDay(iso, -((weekdayOf(iso) - startsOn() + 7) % 7));
+    const target = {
+      ArrowLeft: () => M.moveDay(iso, -1), ArrowRight: () => M.moveDay(iso, 1), ArrowUp: () => M.moveDay(iso, -7), ArrowDown: () => M.moveDay(iso, 7),
+      Home: weekStartOf, End: () => M.moveDay(weekStartOf(), 6),
+      PageUp: () => monthShift(e.shiftKey ? -12 : -1), PageDown: () => monthShift(e.shiftKey ? 12 : 1),
+    }[e.key];
+    if (!target) return;
+    e.preventDefault();
+    const to = target();
+    const extend = e.shiftKey && !e.key.startsWith("Page");          // Shift+Arrow / Home / End extends; Shift+PageUp/Down means a year
+    if (!extend) { goTo(to); return; }
+    const from = anchor ?? effectiveRange().from ?? iso;
+    const next = M.rangeBetween(from || iso, to);
+    showMonthOf(to); focusIso = to; userMoved = true;
+    setRange(next.from, next.to, { anchorIso: from || iso });
+    focusDay(to);
+  });
+
+  /* ------------------------------------------------------------------ month / year picker */
+  const pickerEl = $s("picker"), titleBtn = root.querySelector('[data-act="picker"]');
+  const yearInput = $s("year-input"), monthsEl = $s("months");
+  let pickerYear = year;
+  monthsEl.replaceChildren(...MONTH_SHORT.map((label, i) => h("button", { class: "ax-picker__month", type: "button", dataset: { month: String(i + 1) } }, label)));
+
+  function paintPicker() {
+    yearInput.value = String(pickerYear);
+    const withRecords = M.monthsWithRecords(cur.calCounts, pickerYear);
+    const today = todayLocal();
+    for (const b of monthsEl.children) {
+      const m = +b.dataset.month;
+      b.setAttribute("aria-pressed", String(pickerYear === year && m === month));
+      if (pickerYear === +today.slice(0, 4) && m === +today.slice(5, 7)) b.setAttribute("aria-current", "date"); else b.removeAttribute("aria-current");
+      b.classList.toggle("has-records", withRecords.has(m));
+      b.setAttribute("aria-label", `${MONTH_LONG[m - 1]} ${pickerYear}${withRecords.has(m) ? ", has records" : ""}`);
+      b.tabIndex = (pickerYear === year ? m === month : m === 1) ? 0 : -1;
+    }
+  }
+  const monthBtn = (m) => monthsEl.querySelector(`[data-month="${m}"]`);
+  function openPicker() {
+    pickerYear = year; paintPicker();
+    pickerEl.hidden = false; titleBtn.setAttribute("aria-expanded", "true");
+    document.addEventListener("pointerdown", onOutsidePicker, true);
+    (monthsEl.querySelector('[tabindex="0"]') ?? monthBtn(month))?.focus();
+  }
+  function closePicker({ restoreFocus = false } = {}) {
+    if (pickerEl.hidden) return;
+    pickerEl.hidden = true; titleBtn.setAttribute("aria-expanded", "false");
+    document.removeEventListener("pointerdown", onOutsidePicker, true);
+    if (restoreFocus) titleBtn.focus();
+  }
+  function onOutsidePicker(e) { if (!pickerEl.contains(e.target) && !titleBtn.contains(e.target)) closePicker(); }
+  function chooseMonth(m) {
+    year = M.clampYear(pickerYear); month = m; focusIso = null; userMoved = true;
+    closePicker({ restoreFocus: true });
+    drawCalendar();
+  }
+  const stepYear = (n) => { pickerYear = M.clampYear(pickerYear + n); paintPicker(); };
+
+  titleBtn.addEventListener("click", () => (pickerEl.hidden ? openPicker() : closePicker({ restoreFocus: true })));
+  yearInput.addEventListener("input", () => {                        // typing a year only changes which year's months are shown; nothing navigates until a month is chosen
+    const v = Number(yearInput.value);
+    if (Number.isInteger(v) && v >= M.MIN_YEAR && v <= M.MAX_YEAR) { pickerYear = v; paintPicker(); yearInput.value = String(v); }
+  });
+  yearInput.addEventListener("change", () => { pickerYear = M.clampYear(yearInput.value || pickerYear); paintPicker(); });
+  yearInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); pickerYear = M.clampYear(yearInput.value || pickerYear); paintPicker(); (monthsEl.querySelector('[tabindex="0"]'))?.focus(); } });
+  monthsEl.addEventListener("click", (e) => { const b = e.target.closest("[data-month]"); if (b) chooseMonth(+b.dataset.month); });
+  pickerEl.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closePicker({ restoreFocus: true }); return; }
+    const b = e.target.closest?.("[data-month]");
+    if (!b) return;
+    const m = +b.dataset.month;
+    const move = { ArrowLeft: m - 1, ArrowRight: m + 1, ArrowUp: m - 4, ArrowDown: m + 4, Home: 1, End: 12 }[e.key];
+    if (move != null) {
+      e.preventDefault();
+      const next = Math.min(12, Math.max(1, move));
+      for (const x of monthsEl.children) x.tabIndex = -1;
+      const nb = monthBtn(next); nb.tabIndex = 0; nb.focus();
+    } else if (e.key === "PageUp" || e.key === "PageDown") {
+      e.preventDefault();
+      stepYear((e.key === "PageUp" ? -1 : 1) * (e.shiftKey ? 10 : 1));
+      monthBtn(m)?.focus();
+    }
+  });
+  pickerEl.addEventListener("focusout", (e) => { if (e.relatedTarget && !pickerEl.contains(e.relatedTarget) && !titleBtn.contains(e.relatedTarget)) closePicker(); });
+
+  root.addEventListener("click", (e) => {
+    const act = e.target.closest("[data-act]")?.dataset.act;
+    if (act === "prev") stepMonth(-1);
+    else if (act === "next") stepMonth(1);
+    else if (act === "today") { const t = todayLocal(); showMonthOf(t); focusIso = t; userMoved = true; drawCalendar(); }
+    else if (act === "year-prev") stepYear(-1);
+    else if (act === "year-next") stepYear(1);
+    else if (act === "clear-range") clearRange();
+  });
+
+  /* ------------------------------------------------------------------ feed */
+  function drawChips() {
+    const f = cur.range;
+    const items = [];
+    if (f.from && f.from === f.to) items.push(["Date", formatDateLabel(f.from), "Remove the date filter", () => setRange("", "")]);
+    else {
+      if (f.from) items.push(["From", formatDateLabel(f.from), "Remove the From date", () => setRange("", f.to)]);
+      if (f.to) items.push(["To", formatDateLabel(f.to), "Remove the To date", () => setRange(f.from, "")]);
+    }
+    if (excluded.formats.size) items.push(["Formats", M.FORMATS.filter((x) => !excluded.formats.has(x)).map((x) => M.FORMAT_LABEL[x]).join(", ") || "none", "Include all formats", () => { excluded.formats.clear(); render(); }]);
+    if (excluded.files.size) { const all = dataFiles().length; items.push(["Files", `${all - excluded.files.size} of ${all}`, "Include all files", () => { excluded.files.clear(); render(); }]); }
+    if (search.query) items.push(["Search", search.query, "Clear the search", () => { search.clear(); render(); }]);
+    if (sort !== "date-desc") items.push(["Sort", SORTS[sort], "Back to newest first", () => { sorter.reset(); sort = "date-desc"; render(); }]);
+    paintChips($s("chips"), items, resetAll);
+  }
+
+  function drawFeed() {
+    drawChips();
+    const feed = $s("feed"), state = $s("state"), meta = $s("meta");
+    const { groups, attention } = cur.feed;
+    const total = cur.all.length;
+    const shown = groups.reduce((n, g) => n + g.count, 0) + attention.length;
+    const anyFiles = dataFiles().length > 0;
+    const stillReading = [...cache.values()].some((e) => e.pending);
+    const ranged = !!(cur.range.from || cur.range.to);
+
+    meta.textContent = !total ? "" : shown === total ? word(total, "record", "records") : `${shown} of ${word(total, "record", "records")}`;
+    state.hidden = true; state.replaceChildren();
+
+    if (!shown) {
+      feed.replaceChildren();
+      state.hidden = false;
+      const say = (text, ...actions) => state.replaceChildren(h("p", {}, text), actions.length ? h("div", { class: "ax-state__actions" }, ...actions) : null);
+      const btn = (label, fn, primary = false) => h("button", { class: `btn${primary ? " btn--primary" : ""}`, type: "button", onclick: fn }, label);
+      if (!loaded && stillReading) state.replaceChildren(h("div", { class: "spinner", "aria-hidden": "true" }), h("p", {}, "Reading your files…"));
+      else if (!anyFiles) say("You don't have any journal, timeclock or timedot files yet.", btn("Create a file", () => host.open("wedger:create-file"), true), btn("Import a file", () => host.open("wedger:import-file")));
+      else if (!total) say(stillReading ? "Reading your files…" : "Your files don't contain any records yet.");
+      else if (cur.invalidSearch) say("That search pattern isn't valid.", btn("Clear search", () => { search.clear(); render(); }));
+      else if (ranged && cur.calRecords.length) say(cur.range.from && cur.range.from === cur.range.to ? `No records on ${formatDateLong(cur.range.from)}.` : "No records in the selected dates.", btn("Clear dates", clearRange, true));
+      else say("No records match the current filters or search.", btn("Reset everything", resetAll, true));
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    if (attention.length) {
+      frag.append(h("section", { class: "ax-group ax-attn", "aria-label": "Needs attention" },
+        h("div", { class: "ax-group__head" }, h("h3", { class: "ax-group__date" }, "Needs attention"), h("span", { class: "ax-group__count" }, `${word(attention.length, "record", "records")} with a date that can't be read, so not on the calendar`)),
+        h("div", { class: "ax-list" }, ...attention.map(recRow))));
+    }
+    const lone = cur.range.from && cur.range.from === cur.range.to ? cur.range.from : null;
+    for (const g of groups.slice(0, shownDays)) {
+      const long = formatDateLong(g.date);
+      const parts = g.timed.map(recRow);
+      if (g.untimed.length) {
+        if (g.timed.length) parts.push(h("p", { class: "ax-sub" }, "Time not recorded"));
+        parts.push(...g.untimed.map(recRow));
+      }
+      frag.append(h("section", { class: `ax-group${g.date === lone ? " is-selected" : ""}`, "aria-label": long, dataset: { date: g.date } },
+        h("div", { class: "ax-group__head" }, h("h3", { class: "ax-group__date" }, long), h("span", { class: "ax-group__count" }, word(g.count, "record", "records"))),
+        h("div", { class: "ax-list" }, ...parts)));
+    }
+    if (groups.length > shownDays) {
+      frag.append(h("button", { class: "btn ax-more", type: "button", onclick: () => { shownDays += PAGE_DAYS; drawFeed(); } }, `Show ${Math.min(PAGE_DAYS, groups.length - shownDays)} more days`));
+    }
+    feed.replaceChildren(frag);
+    tick();
+  }
+
+  /** One record. The whole row is one button: it opens the record in the file that owns it. */
+  function recRow(r) {
+    const d = r.detail, bad = r.status === "problem";
+    const status = r.status === "running" ? h("span", { class: "tv-status tv-status--running" }, "Running")
+      : bad ? h("span", { class: "tv-status tv-status--error" }, "Problem")
+        : r.status === "warn" ? h("span", { class: "tv-status tv-status--warn" }, "Check") : null;
+
+    let when;
+    if (r.timed) {
+      const gap = r.endDate ? daysFromIso(r.endDate) - daysFromIso(r.date) : 0;
+      when = h("span", { class: "ax-rec__when" }, h("b", {}, shortClock(r.startSec)),
+        d.running ? "running" : r.endSec != null ? `→ ${shortClock(r.endSec)}${gap ? ` +${gap}d` : ""}` : "");
+    } else when = h("span", { class: "ax-rec__when is-none" }, "No time");
+
+    const lines = [];
+    let amount = null;
+    if (r.format === "journal") {
+      const p = d.postings;
+      lines.push(h("span", { class: "ax-posts" },
+        ...p.slice(0, MAX_POSTINGS).map((x) => h("span", { class: "ax-post" }, h("span", { class: "ax-post__acct" }, x.account), h("span", { class: `ax-post__amt${isNegativeText(x.amount) ? " is-neg" : ""}` }, x.amount))),
+        p.length > MAX_POSTINGS ? h("span", { class: "ax-post ax-post--more" }, `+${word(p.length - MAX_POSTINGS, "more posting", "more postings")}`) : null));
+    } else if (r.format === "timeclock") {
+      if (d.description) lines.push(h("span", { class: "ax-rec__line", title: d.description }, d.description));
+      if (r.endDate) lines.push(h("span", { class: "ax-rec__line" }, `Crosses midnight · ends ${formatDateLabel(r.endDate)}`));
+      if (d.comment) lines.push(h("span", { class: "ax-rec__line" }, d.comment.split("\n")[0]));
+      if (d.orphan) lines.push(h("span", { class: "ax-rec__line" }, d.lineText));
+      amount = d.running ? h("span", { class: "ax-rec__amount" }, h("b", { dataset: { liveWall: d.liveWall }, title: "Time so far: an estimate, not a recorded duration" }, "…"), h("small", {}, "so far"))
+        : d.seconds != null ? h("span", { class: "ax-rec__amount" }, h("b", {}, formatDuration(d.seconds)))
+          : bad ? h("span", { class: "ax-rec__amount" }, h("b", {}, "—")) : null;
+    } else {
+      if (d.types.length) lines.push(h("span", { class: "tv-types", "aria-label": "Time by type" }, ...d.types.map((t) => h("span", { class: "tv-type" }, h("b", {}, t.type), formatDuration(t.seconds)))));
+      if (d.comment) lines.push(h("span", { class: "ax-rec__line" }, d.comment.split("\n")[0]));
+      if (d.dayDescription) lines.push(h("span", { class: "ax-rec__line", title: "The day's description" }, d.dayDescription));
+      const shown = d.seconds == null ? "—" : d.seconds.isZero() ? "0m" : formatDuration(d.seconds);
+      amount = h("span", { class: "ax-rec__amount" }, h("b", {}, shown),
+        !d.raw ? h("small", {}, "no amount") : d.raw !== shown ? h("small", { title: "As written in the file" }, d.raw) : null);   // the notation, only when it tells you something the duration doesn't
+    }
+    if ((bad || r.status === "warn") && r.problems[0]) lines.push(h("span", { class: "ax-rec__problem" }, r.problems[0]));
+
+    return h("button", { class: `ax-rec${bad ? " is-problem" : ""}`, type: "button", dataset: { key: r.key }, "aria-label": `${M.describeRecord(r)}. Opens in ${r.file}.`, title: `Open in ${r.file}` },
+      when,
+      h("span", { class: "ax-rec__main" },
+        h("span", { class: `ax-rec__title${r.format === "journal" && !d.hasDescription ? " is-empty" : ""}` }, h("span", { title: r.title }, r.title), status),
+        ...lines,
+        h("span", { class: "ax-rec__src" }, fileIconEl(r.file), `${r.file} · ${M.FORMAT_LABEL[r.format]}`)),
+      amount ?? h("span", {}));
+  }
+
+  $s("feed").addEventListener("click", (e) => {
+    const key = e.target.closest("[data-key]")?.dataset.key;
+    const rec = key && cur.byKey.get(key);
+    if (rec) openRecord(rec);
+  });
+
+  /* ------------------------------------------------------------------ exact navigation */
+  /**
+   * Re-reads the record's file NOW and finds the record again: by id when the text is the one the record was read from,
+   * otherwise by what it says — and only if that is unambiguous.
+   */
+  async function resolveFresh(rec) {
+    const entry = await loadOne(rec.file, { force: true });
+    if (!entry) return { ok: false, message: `“${rec.file}” no longer exists.` };
+    if (entry.error) return { ok: false, message: `“${rec.file}” can't be read right now: ${entry.error.message.split("\n")[0]}` };
+    const res = M.resolveLocator(rec.locator, entry.records);
+    return res.ok ? { ok: true, locator: res.record.locator } : { ok: false, message: res.message };
+  }
+
+  async function openRecord(rec) {
+    const fail = (message) => { nav = { message, file: rec.file }; drawNotices(); };
+    let loc = rec.locator;
+    if (!host.files.exists(rec.file)) { fail(`“${rec.file}” no longer exists.`); refresh(); return; }
+    if (textRev(host.files.get(rec.file).content) !== loc.rev) {   // Activity's snapshot is older than the file
+      const fresh = await resolveFresh(rec);
+      if (!fresh.ok) { fail(fresh.message); refreshSoon(); return; }
+      loc = fresh.locator;
+    }
+    let res = await host.reveal(loc);
+    if (!res.ok && res.reason === "stale" && !res.dirty) {            // the file moved on between the check and the open: once more
+      const fresh = await resolveFresh(rec);
+      if (!fresh.ok) { fail(fresh.message); refreshSoon(); return; }
+      res = await host.reveal(fresh.locator);
+    }
+    if (res.ok) { if (nav) { nav = null; drawNotices(); } return; }
+    fail(res.message ?? "That record couldn't be shown.");
+  }
+
+  /* ------------------------------------------------------------------ live durations of running sessions */
+  function tick() {
+    if (!visible) return;
+    const now = localNow();
+    const live = root.querySelectorAll("[data-live-wall]");
+    for (const el of live) el.textContent = formatDuration(liveElapsed({ status: "open", start: { wall: Number(el.dataset.liveWall) } }, now) ?? 0);
+    if (live.length && !ticker) ticker = setInterval(tick, 1000);
+    else if (!live.length && ticker) { clearInterval(ticker); ticker = null; }
+  }
+
+  /* ------------------------------------------------------------------ wiring */
+  const offs = [
+    host.files.on("changed", (ev) => { if (ev.kind !== "meta") refreshSoon(); }),
+    host.engine.on("status", (s) => { if (s === "ready") refreshSoon(); else render(); }),
+    host.engine.on("progress", () => { if ([...cache.values()].some((e) => e.pending)) drawNotices(); }),
+    host.settings.on("weekStart", () => drawCalendar()),
+  ];
+
+  render();
+  refresh();
+
+  return {
+    canFocusSearch: () => true,
+    focusSearch() { menu.open("search", { focusFirst: true }); search.input.focus({ preventScroll: true }); search.input.select(); },
+    onShow() { visible = true; tick(); },
+    onHide() { visible = false; closePicker(); endGesture(); if (ticker) { clearInterval(ticker); ticker = null; } },
+    dispose() {
+      disposed = true; token++;
+      endGesture(); closePicker();
+      window.removeEventListener("blur", abort);
+      document.removeEventListener("visibilitychange", onVisibility);
+      refreshSoon.cancel();
+      if (ticker) clearInterval(ticker);
+      offs.forEach((off) => off());
+      search.dispose(); filter.dispose(); offHints?.(); menu.dispose();
+    },
+  };
+}

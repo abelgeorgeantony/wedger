@@ -20,7 +20,7 @@ export function mount({ root, host, menubar }) {
 
   const modelOf = (entry) => {
     if (!entry.result) return null;
-    if (!modelCache.has(entry.result)) modelCache.set(entry.result, buildModel(entry.type, entry.result));
+    if (!modelCache.has(entry.result)) modelCache.set(entry.result, buildModel(entry.type, entry.result, { format: entry.format }));
     return modelCache.get(entry.result);
   };
   // Raw view: one read-only CodeMirror editor per VISIBLE raw entry. They are destroyed whenever the list is redrawn.
@@ -39,7 +39,7 @@ export function mount({ root, host, menubar }) {
 
   /* ----------------------------------------------------------------- entries */
   function entryBody(entry) {
-    if (entry.status === "running") return h("div", { class: "ro-entry__status" }, h("span", { class: "spinner spinner--inline" }), entry.compute || host.engine.ready ? "Running…" : "Waiting for the accounting engine…");
+    if (entry.status === "running") return h("div", { class: "ro-entry__status" }, h("span", { class: "spinner spinner--inline" }), host.engine.ready ? "Running…" : "Waiting for the accounting engine…");
     if (entry.status === "error") return h("div", { class: "banner banner--error", role: "alert" }, h("strong", {}, "This report failed."), h("pre", { class: "banner__pre" }, entry.error));
     if (view.mode === "raw") {
       if (collapsed.has(entry.id)) return h("div", { class: "ro-raw" });          // hidden body: no editor until it is expanded

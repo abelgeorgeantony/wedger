@@ -25,6 +25,7 @@ export const COMMANDS = [
   { id: "prevTab", label: "Previous tab", hint: "Wraps from the first tab to the last.", default: "Mod+Alt+PageUp", clearable: true },
   { id: "closeTab", label: "Close tab", hint: "Asks first if the tab has unsaved changes.", default: "Alt+Shift+KeyW", clearable: true },
   { id: "openSettings", label: "Open Settings", hint: "", default: "Mod+Comma", clearable: true },
+  { id: "toggleView", label: "Toggle rendered / raw", hint: "Journals, timeclock and timedot files. Does nothing on other pages.", default: "Mod+Alt+KeyV", clearable: true, inEditable: true },
 ];
 const BY_ID = new Map(COMMANDS.map((c) => [c.id, c]));
 export const commandById = (id) => BY_ID.get(id) ?? null;

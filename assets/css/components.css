@@ -18,8 +18,8 @@
 .btn--primary:hover:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover); }
 .btn--danger { color: var(--danger); }
 .btn--danger:hover:not(:disabled) { border-color: var(--danger); background: var(--danger-soft); }
-.btn--danger-solid { background: var(--danger); border-color: var(--danger); color: #fff; }
-.btn--danger-solid:hover:not(:disabled) { background: var(--danger); filter: brightness(.92); }
+.btn--danger-solid { background: var(--danger-fill); border-color: var(--danger-fill); color: var(--danger-fill-contrast); }
+.btn--danger-solid:hover:not(:disabled) { background: var(--danger-fill-hover); border-color: var(--danger-fill-hover); filter: none; }
 .btn--ghost { background: transparent; border-color: transparent; }
 .btn--small { padding: .25rem .65rem; font-size: .9rem; }
 .btn.is-busy { pointer-events: none; opacity: .75; }
@@ -207,3 +207,17 @@ html.dark-mode .toast--error { color: #1a0b0a; }
 .rv-tree__amount.is-neg { color: var(--neg); }
 .rv-tree__total { margin-top: .2rem; border-top: 1px solid var(--border-strong); border-radius: 0; font-weight: 650; }
 .rv-tree__grand { border-top-width: 2px; }
+
+
+/* ---- Reveal: the record Activity just took you to (see js/shell/reveal.js) ---- */
+.is-revealed {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+  background: var(--selected);
+  animation: reveal-flash 3.2s ease-out;
+}
+@keyframes reveal-flash {
+  0%, 35% { background: var(--accent-soft); }
+  100% { background: var(--selected); }
+}
+@media (prefers-reduced-motion: reduce) { .is-revealed { animation: none; } }

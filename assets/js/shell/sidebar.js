@@ -1,4 +1,4 @@
-/* sidebar.js — the left sidebar: file list, Timeline / Reports output entries,
+/* sidebar.js — the left sidebar: file list, Activity / Reports output entries,
  * account area, settings gear, hide/show. It never renders anything itself:
  * every click is host.open(uri). */
 import { h, icon, fileUri } from "./core.js";
@@ -22,8 +22,10 @@ export function initSidebar({ host, editors }) {
         h("span", { class: "sidebar__row-name" }, name)),
       // Only problems get a marker. A healthy file shows nothing.
       failed && h("span", { class: "sidebar__flag", role: "img", title: host.sync.errorOf(name) ?? "Sync failed", "aria-label": "Sync failed" }, icon("warning")),
-      h("button", { class: "icon-btn sidebar__file-menu", type: "button", "aria-label": `Actions for ${name}`, "aria-haspopup": "menu",
-        onclick: (e) => openMenu(name, e.currentTarget) }, icon("dots")));
+      h("button", {
+        class: "icon-btn sidebar__file-menu", type: "button", "aria-label": `Actions for ${name}`, "aria-haspopup": "menu",
+        onclick: (e) => openMenu(name, e.currentTarget)
+      }, icon("dots")));
   }
 
   function openMenu(name, anchor) {
@@ -37,11 +39,29 @@ export function initSidebar({ host, editors }) {
     ]);
   }
 
+  function statusRow(hasFiles) {
+    const { loading, loadError } = host.sync;
+    if (loading) {
+      return h("li", { class: "sidebar__files-status", role: "status" },
+        h("span", { class: "spinner spinner--inline", "aria-hidden": "true" }),
+        hasFiles ? "Syncing with Drive…" : "Loading your files from Drive…");
+    }
+    if (loadError) {
+      return h("li", { class: "sidebar__files-status sidebar__files-status--error", role: "alert" },
+        icon("warning"),
+        h("span", {}, loadError),
+        h("button", { class: "btn btn--small btn--ghost", type: "button", onclick: () => host.sync.syncAll() }, "Retry"));
+    }
+    return null;
+  }
+
   function renderList() {
     const files = host.files.list();
-    list.replaceChildren(...(files.length
+    const status = statusRow(files.length > 0);
+    const rows = files.length
       ? files.map(fileItem)
-      : [h("li", { class: "sidebar__files-empty" }, "No files yet. Create a file, or import one (a journal, time log or bank CSV).")]));
+      : status ? [] : [h("li", { class: "sidebar__files-empty" }, "No files yet. Create a file, or import one (a journal, time log or bank CSV).")];
+    list.replaceChildren(...[status, ...rows].filter(Boolean));
     markActive();
   }
 
@@ -54,10 +74,19 @@ export function initSidebar({ host, editors }) {
     });
   }
 
-  toggle.addEventListener("click", () => {
+  const sectionHead = toggle.closest(".sidebar__section-head");
+  function toggleFiles() {
     const open = toggle.getAttribute("aria-expanded") !== "false";
     toggle.setAttribute("aria-expanded", String(!open));
     list.hidden = open;
+  }
+  // Clicking the Files button toggles normally.
+  toggle.addEventListener("click", toggleFiles);
+  // Clicking anywhere else on the header row also toggles,
+  // except when the click originates inside an action button.
+  sectionHead.addEventListener("click", (e) => {
+    if (e.target.closest("button")) return;
+    toggleFiles();
   });
 
   /* ---------- entries that open special files ---------- */
@@ -98,7 +127,9 @@ export function initSidebar({ host, editors }) {
   /* ---------- wiring ---------- */
   // The list only needs repainting when names or sync problems change, not on every keystroke-save.
   let lastKey = "";
-  const keyOf = () => host.files.list().map((f) => `${f.name}:${host.sync.statusOf(f.name) === "error"}`).join("|");
+  const keyOf = () =>
+    host.files.list().map((f) => `${f.name}:${host.sync.statusOf(f.name) === "error"}`).join("|")
+    + `#${host.sync.loading}|${host.sync.loadError ?? ""}`;
   const repaintIfNeeded = () => { const k = keyOf(); if (k !== lastKey) { lastKey = k; renderList(); } };
   host.files.on("changed", repaintIfNeeded);
   host.sync.on("changed", repaintIfNeeded);
@@ -109,3 +140,4 @@ export function initSidebar({ host, editors }) {
   renderFooter();
   bindShortcutHints($("sidebar-left"));        // New file / Settings tooltips and aria-keyshortcuts follow the live bindings
 }
+

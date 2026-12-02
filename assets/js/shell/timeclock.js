@@ -331,7 +331,7 @@ export function clockOut(text, sessionId, { date, time, comment = "" }) {
   return accept(model, appendLine(text, entryLine("o", end, s.account, "", comment.trim())));
 }
 
-/** Adds a finished session (an `i` and a named `o`) — for entering history after the fact. */
+/** Adds a finished session (an `i` and a named `o`) — for back-filling a past session. */
 export function addSession(text, { account, description = "", comment = "", start, end }) {
   const err = validateAccount(account) ?? validateDescription(description) ?? validateDescription(comment) ?? validateStamp("Start", start) ?? validateStamp("End", end);
   if (err) return refuse(err);

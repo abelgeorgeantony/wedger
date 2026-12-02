@@ -1,18 +1,23 @@
 /* engine.js — the hledger-lib-wasm engine, behind one small async API.
  *
- * The WASM session holds exactly ONE loaded journal at a time, and loading a
- * different one (or converting a CSV) replaces it. This wrapper therefore:
+ * The WASM session holds exactly ONE loaded file at a time, and loading a
+ *   different one (or converting a CSV) replaces it. All three file formats —
+ *   .journal, .timeclock and .timedot — are read by hledger's own reader for
+ *   them; the format comes from the file NAME and is never guessed from the text.
+ *   This wrapper therefore:
  *   - runs every call through a queue so two views never race each other,
- *   - remembers which text is currently loaded and only re-parses when it changed,
- *   - mirrors the file store into the engine's virtual filesystem so that
- *     `include` directives resolve,
+ *   - remembers which text AND format is currently loaded and only re-parses when either changed,
+ *   - mirrors the whole file store into the engine's virtual filesystem (journals can `include` other files),
  *   - caches parsed transactions per file.
+ *
+ * Time files are a read-only reporting projection: their text is edited by the time viewers, line by line.
+ * The journal transaction edits below refuse them.
  *
  * Every method resolves to a plain object; failures are { ok:false, error }.
  * Only init() / whenReady() reject (when the WASM itself can't be loaded).
  */
 import { Emitter } from "./core.js";
-import { isNativeTimeFile } from "./time-format.js";
+import { inputFormatOf } from "./time-format.js";
 
 const isLocalDev = location.protocol === "file:" || location.hostname === "localhost" || location.hostname === "127.0.0.1";
 const LIB_BASE = isLocalDev ? "http://localhost:5001/" : "https://cdn.jsdelivr.net/gh/abelgeorgeantony/hledger-lib-wasm@main/";
@@ -25,6 +30,13 @@ export const OUTDATED_STATEMENTS_MESSAGE =
   "the Net line is wrong, and a Balance sheet with a start date drops earlier balances), so Wedger won't show them. " +
   "Rebuild and publish hledger-lib-wasm with the corrected statement reports, then reload this page.";
 const INCLUDE_RE = /^[ \t]*!?include[ \t]/m;
+
+/** What an engine build must provide before it may read each time format. Journals work on every build. */
+const FORMAT_FEATURES = { journal: [], timeclock: ["parse-file", "timeclock-reader"], timedot: ["parse-file", "timedot-reader"] };
+const FORMAT_LABEL = { timeclock: ".timeclock", timedot: ".timedot", journal: ".journal" };
+export const outdatedFormatMessage = (format) =>
+  `This build of the hledger engine can't read ${FORMAT_LABEL[format] ?? format} files, so Wedger can't calculate reports for them. ` +
+  "Rebuild and publish hledger-lib-wasm with timeclock and timedot support (bridge version 3), then reload this page.";
 
 const REPORT_METHODS = {
   accounts: "accounts", balance: "balance", check: "check", checkstrict: "checkStrict", register: "register",
@@ -45,19 +57,26 @@ class Engine extends Emitter {
   progress = "";
 
   #session = null;
-  #caps = { bridgeVersion: 1, hledgerLib: null, features: new Set() };
+  #caps = { bridgeVersion: 1, hledgerLib: null, features: new Set(), clock: null };
   #initPromise = null;
   #chain = Promise.resolve();
-  #loaded = null;             // { text, forecast, fsVersion }
+  #loaded = null;             // { text, format, forecast, fsVersion, info }
   #fsVersion = 0;
   #files = new Map();         // mirror of the file store (name -> content)
-  #txCache = new Map();       // name -> { text, forecast, fsVersion, result }
+  #txCache = new Map();       // name -> { text, format, forecast, fsVersion, result }
 
   get ready() { return this.status === "ready"; }
 
   /** What the loaded WASM build can do. A build that predates engineInfo reports bridgeVersion 1 and no features. */
-  get capabilities() { return { bridgeVersion: this.#caps.bridgeVersion, hledgerLib: this.#caps.hledgerLib, features: [...this.#caps.features] }; }
+  get capabilities() { return { bridgeVersion: this.#caps.bridgeVersion, hledgerLib: this.#caps.hledgerLib, features: [...this.#caps.features], clock: this.#caps.clock }; }
   supports(feature) { return this.#caps.features.has(feature); }
+  /** { supported, missing } — whether the loaded build can read `format` ("journal" | "timeclock" | "timedot"). */
+  formatSupport(format) {
+    const needs = FORMAT_FEATURES[format];
+    if (!needs) return { supported: false, missing: [`format:${format}`] };
+    const missing = needs.filter((f) => !this.supports(f));
+    return { supported: missing.length === 0, missing };
+  }
 
   /* ------------------------------------------------------------ lifecycle */
   init() {
@@ -90,6 +109,7 @@ class Engine extends Emitter {
       bridgeVersion: Number.isInteger(info?.bridgeVersion) ? info.bridgeVersion : 1,
       hledgerLib: info?.hledgerLib ?? null,
       features: new Set(Array.isArray(info?.features) ? info.features : []),
+      clock: info?.clock && Number.isFinite(info.clock.utcOffsetMinutes) ? { utcOffsetMinutes: info.clock.utcOffsetMinutes } : null,
     };
     this.emit("capabilities", this.capabilities);
   }
@@ -140,22 +160,20 @@ class Engine extends Emitter {
   /** Names currently mirrored into the engine's virtual filesystem (for diagnostics and tests). */
   get mirroredNames() { return [...this.#files.keys()]; }
 
-  /** .timeclock / .timedot files are handled natively by Wedger and are never given to the engine, whoever asks. */
+  /** Every file — .journal, .timeclock and .timedot — is mirrored; the engine reads each with the reader its name selects. */
   setFile(name, content) {
-    if (isNativeTimeFile(name)) return;
     this.#files.set(name, content);
     this.#fsVersion++;
     this.#session?.fs.setFile(name, content);
   }
   removeFile(name) {
-    if (isNativeTimeFile(name) && !this.#files.has(name)) return;
     this.#files.delete(name);
     this.#txCache.delete(name);
     this.#fsVersion++;
     this.#session?.fs.deleteFile(name);
   }
   replaceAllFiles(map) {
-    for (const name of [...this.#files.keys()]) if (!map.has(name) || isNativeTimeFile(name)) this.removeFile(name);
+    for (const name of [...this.#files.keys()]) if (!map.has(name)) this.removeFile(name);
     for (const [name, content] of map) this.setFile(name, content);
   }
 
@@ -169,51 +187,74 @@ class Engine extends Emitter {
     return p;
   }
 
-  async #use(session, text, forecast) {
+  /**
+   * Makes `text` the loaded file, parsed as `format`. Text, format and forecast are all part of the identity of
+   * what is loaded, so the same text under two formats can never be answered from the other's parse.
+   * Forecasts are a journal feature; they never apply to (or split the cache of) a time file.
+   */
+  async #use(session, text, format, forecast) {
+    const wantForecast = format === "journal" && forecast;
     const loaded = this.#loaded;
-    if (loaded && loaded.text === text && loaded.forecast === forecast && loaded.fsVersion === this.#fsVersion) return { ok: true };
+    if (loaded && loaded.text === text && loaded.format === format && loaded.forecast === wantForecast && loaded.fsVersion === this.#fsVersion) return { ok: true };
     this.#loaded = null;
-    const res = await session.loadJournal(text, forecast);
-    if (res?.ok) this.#loaded = { text, forecast, fsVersion: this.#fsVersion };
+    let res;
+    if (format === "journal") {
+      res = await session.loadJournal(text, wantForecast);                       // exactly the path journals always took
+    } else {
+      const { supported } = this.formatSupport(format);
+      if (!supported || typeof session.loadFile !== "function") return { ok: false, outdated: true, error: outdatedFormatMessage(format) };
+      res = await session.loadFile(text, format);
+    }
+    if (res?.ok) this.#loaded = { text, format, forecast: wantForecast, fsVersion: this.#fsVersion, info: format === "journal" ? null : (session.loadInfo ?? null) };
     return res ?? { ok: false, error: "The engine returned nothing." };
   }
 
   /* ------------------------------------------------------------ operations */
   /** Parsed transactions of `text`: { ok, data:[{id,date,description,postings:[{account,amount}],rawText}] } */
   transactions(name, text, { forecast = false } = {}) {
+    const format = inputFormatOf(name);
+    const wantForecast = format === "journal" && forecast;
     const hit = this.#txCache.get(name);
-    if (hit && hit.text === text && hit.forecast === forecast && hit.fsVersion === this.#fsVersion) return Promise.resolve(hit.result);
+    if (hit && hit.text === text && hit.format === format && hit.forecast === wantForecast && hit.fsVersion === this.#fsVersion) return Promise.resolve(hit.result);
     return this.#run(async (s) => {
-      const loaded = await this.#use(s, text, forecast);
-      if (!loaded.ok) return { ok: false, error: loaded.error };
+      const loaded = await this.#use(s, text, format, forecast);
+      if (!loaded.ok) return { ok: false, error: loaded.error, ...(loaded.outdated ? { outdated: true } : {}) };
       const result = await s.getJournalJSON();
       const out = result?.ok ? { ok: true, data: this.#withEditability(result.data ?? [], text, forecast) } : { ok: false, error: result?.error ?? "Couldn't read the journal." };
-      if (out.ok) this.#txCache.set(name, { text, forecast, fsVersion: this.#fsVersion, result: out });
+      if (out.ok) this.#txCache.set(name, { text, format, forecast: wantForecast, fsVersion: this.#fsVersion, result: out });
       return out;
     }).catch(failure);
   }
 
   /** Account names (declared + used) for autocomplete. */
-  accounts(text, { forecast = false } = {}) {
+  accounts(text, { forecast = false, format = "journal" } = {}) {
     return this.#run(async (s) => {
-      const loaded = await this.#use(s, text, forecast);
+      const loaded = await this.#use(s, text, format, forecast);
       if (!loaded.ok) return [];
       const res = await s.accounts("");
       return res?.ok && Array.isArray(res.data) ? res.data.map(String) : [];
     }).catch(() => []);
   }
 
-  /** Runs a report on `text`. Resolves { ok, data } or { ok:false, error }. */
-  report(type, text, { query = "", forecast = false } = {}) {
+  /**
+   * Runs a report on `text`, which is read as `format` ("journal" | "timeclock" | "timedot"; the caller names it,
+   * from the file name). Resolves { ok, data } or { ok:false, error }.
+   * Reports on a time file also carry `meta`: { format, asOf, utcOffsetMinutes, deviceOffsetMinutes } — the moment
+   * running timeclock sessions were counted up to, and the zone that clock uses. Journal results are unchanged.
+   */
+  report(type, text, { query = "", forecast = false, format = "journal" } = {}) {
     const method = REPORT_METHODS[type];
     if (!method) return Promise.resolve({ ok: false, error: `Unknown report "${type}".` });
+    if (!FORMAT_FEATURES[format]) return Promise.resolve({ ok: false, error: `Unknown file format "${format}".` });
     return this.#run(async (s) => {
       // Never show statement figures from a build known to get them wrong.
       if (GATED_REPORTS.has(type) && !this.supports(STATEMENTS_FEATURE)) return { ok: false, outdated: true, error: OUTDATED_STATEMENTS_MESSAGE };
       if (typeof s[method] !== "function") return { ok: false, unsupported: true, error: `This hledger engine build doesn't provide the "${type}" report.` };
-      const loaded = await this.#use(s, text, forecast);
-      if (!loaded.ok) return { ok: false, error: loaded.error };
-      return (await s[method](query)) ?? { ok: false, error: "The engine returned nothing." };
+      const loaded = await this.#use(s, text, format, forecast);
+      if (!loaded.ok) return { ok: false, error: loaded.error, ...(loaded.outdated ? { outdated: true } : {}) };
+      const result = (await s[method](query)) ?? { ok: false, error: "The engine returned nothing." };
+      if (format === "journal" || result.ok === false) return result;
+      return { ...result, meta: { format, ...(this.#loaded?.info ?? {}), deviceOffsetMinutes: -new Date().getTimezoneOffset() } };
     }).catch(failure);
   }
 
@@ -227,6 +268,8 @@ class Engine extends Emitter {
   deleteTransaction(text, id, { forecast = false } = {}) {
     return this.#mutate(text, forecast, (s) => s.deleteTransaction(id), { guard: true });
   }
+  // These four are JOURNAL operations: they always load `text` as a journal and hand back journal text. They have
+  // no format option on purpose, so a .timeclock/.timedot file can never be edited through them.
 
   /**
    * Deletes several transactions as ONE operation. `ids` are the ids from transactions() of this same `text`.
@@ -242,7 +285,7 @@ class Engine extends Emitter {
     return this.#run(async (s) => {
       const blocked = this.#mutationBlocker(text, forecast);
       if (blocked) return { ok: false, error: blocked };
-      const loaded = await this.#use(s, text, forecast);
+      const loaded = await this.#use(s, text, "journal", forecast);
       if (!loaded.ok) return { ok: false, error: loaded.error };
       if (this.supports("batch-delete") && typeof s.deleteTransactions === "function") {
         const res = await s.deleteTransactions(unique);
@@ -285,7 +328,7 @@ class Engine extends Emitter {
     return this.#run(async (s) => {
       const blocked = guard ? this.#mutationBlocker(text, forecast) : null;
       if (blocked) return { ok: false, error: blocked };
-      const loaded = await this.#use(s, text, forecast);
+      const loaded = await this.#use(s, text, "journal", forecast);
       if (!loaded.ok) return { ok: false, error: loaded.error };
       const res = await op(s);
       this.#loaded = null;              // the handle no longer matches any saved text

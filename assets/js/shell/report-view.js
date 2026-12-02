@@ -14,7 +14,7 @@ export function renderModel(model, { grouping = "auto" } = {}) {
     case "text": body = h("pre", { class: "rv-text", tabindex: "0" }, model.text); break;
     default: body = h("p", { class: "rv-empty" }, model.message ?? "Nothing to show.");
   }
-  // Reports Wedger computes itself carry notes (what was left out, what is an estimate). Hledger models have none.
+  // Time-file reports carry notes (what is an estimate, how hledger rounds). Journal reports have none.
   if (!model.notes?.length) return body;
   return h("div", { class: "rv-block" }, body, h("ul", { class: "rv-notes" }, ...model.notes.map((n) => h("li", {}, n))));
 }

@@ -18,8 +18,13 @@ export function timeKindOf(name) {
   const m = KIND_RE.exec(String(name ?? ""));
   return m ? m[1].toLowerCase() : null;
 }
-/** The standalone time formats are handled natively by Wedger and must never reach the hledger engine. */
-export const isNativeTimeFile = (name) => timeKindOf(name) !== null;
+/**
+ * The hledger reader a file name selects: "timeclock" | "timedot", and "journal" for everything else.
+ * Always taken from the name's extension, never from the text. Knowing a file is a time file does NOT mean the
+ * engine skips it: the engine reads all three. Wedger's own parsers (timeclock.js, timedot.js) remain for what
+ * hledger does not give us: diagnostics with line and column, original notation, and safe line-level edits.
+ */
+export const inputFormatOf = (name) => timeKindOf(name) ?? "journal";
 
 /* ------------------------------------------------------------ exact arithmetic */
 const abs = (a) => (a < 0n ? -a : a);

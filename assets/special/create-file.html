@@ -1,4 +1,5 @@
 <style>
+  .sf-create__info { font-family: var(--font-read); font-size: .9rem; color: var(--text-muted); margin: -.4rem 0 1rem; max-width: 40rem; }
   .sf-create__name { flex: 3 1 14rem; }
   .template-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: .75rem; margin-top: .4rem; }
   .template-card { position: relative; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; cursor: pointer; transition: border-color .12s, box-shadow .12s; }
@@ -14,6 +15,7 @@
 <form data-slot="form" novalidate>
   <h1 class="sf__title">Create file</h1>
   <p class="sf__subtitle">Name your file and pick a starting point.</p>
+  <p class="sf-create__info" data-slot="type-info" aria-live="polite"></p>
 
   <div class="form-row">
     <div class="field sf-create__name">
@@ -23,15 +25,18 @@
     <div class="field">
       <label class="field__label" for="cf-ext">Type</label>
       <select class="select" id="cf-ext" name="ext">
-        <option value=".journal">.journal</option>
-        <option value=".timeclock">.timeclock</option>
-        <option value=".timedot">.timedot</option>
-        <option value=".csv">.csv (with rules file)</option>
-        <option value=".rules">.rules</option>
+        <option value=".journal" data-info="Your money records for plain-text accounting: transactions, accounts and budgets. Read it as a ledger, or edit the raw text.">.journal</option>
+        <option value=".timeclock" data-info="A log of clock-in and clock-out times against accounts. Suited to tracking work sessions as they happen.">.timeclock</option>
+        <option value=".timedot" data-info="A day-by-day record of time spent per account. Suited to filling in your time after the fact.">.timedot</option>
       </select>
     </div>
   </div>
   <p class="field__error" data-slot="error" role="alert" hidden style="margin-top:.4rem"></p>
+
+  <div class="sf__actions">
+    <button class="btn" type="button" data-action="close">Cancel</button>
+    <button class="btn btn--primary" type="submit">Create file</button>
+  </div>
 
   <fieldset style="margin-top:1.25rem">
     <legend class="field__label">Apply template</legend>
@@ -39,9 +44,4 @@
       <span class="field__hint">Loading templates…</span>
     </div>
   </fieldset>
-
-  <div class="sf__actions">
-    <button class="btn" type="button" data-action="close">Cancel</button>
-    <button class="btn btn--primary" type="submit">Create file</button>
-  </div>
 </form>

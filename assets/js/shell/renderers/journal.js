@@ -13,6 +13,9 @@ import { fmtDate, fmtDateLong, fmtDayParts, txnMaxAbs, txnHeadlineSigned, isNega
 import { compileQuery, stepRange } from "../find.js";
 import { bindShortcutHints } from "../keyboard-shortcuts.js";
 import { createBoundEditor } from "../../codemirror/bundle.js";
+import { textRev, journalMatchKey } from "../record-identity.js";
+import { splitLines } from "../time-format.js";
+import { revealElement } from "../reveal.js";
 
 const SORTS = {
   "date-desc": (a, b) => b.date.localeCompare(a.date) || b.index - a.index,
@@ -72,6 +75,7 @@ export default {
     let loadState = "idle";               // idle | loading | ok | engine-error | parse-error
     let loadError = "";
     let rawMatches = 0;
+    let disposed = false;
     const isDirty = () => text !== savedText;
     // With auto-save on, "unsaved" lasts under a second, so the tab doesn't flash a dot (or nag on close).
     const markDirty = () => view.setDirty(isDirty() && !host.settings.get("autoSave"));
@@ -101,11 +105,15 @@ export default {
       updatePos(); renderStatus();
       if (host.settings.get("autoSave")) autosave();
     });
-    editor.wrapper.addEventListener("focusout", () => { if (host.settings.get("autoSave")) autosave.flush(); });
+    editor.wrapper.addEventListener("focusout", () => {
+      if (disposed || !host.files.exists(name())) return;
+      if (host.settings.get("autoSave")) autosave.flush();
+    });
 
     /* ------------------------------------------------------------ saving */
     function save() {
       if (!isDirty()) return true;
+      if (!host.files.exists(name())) return false;
       try { host.files.write(name(), text); }
       catch (err) { host.notify(err.message, "error"); return false; }
       savedText = text;
@@ -147,17 +155,22 @@ export default {
       selected.clear(); anchorId = null; busy = false; shownRows = [];
       loadState = "loading"; drawState(); updateSelectionUI();
       try { await host.engine.whenReady(); }
-      catch (err) { if (mine === token) { loadState = "engine-error"; loadError = err.message; drawState(); } return; }
+      catch (err) { if (mine === token) { loadState = "engine-error"; loadError = err.message; drawState(); settleLoad(); } return; }
       const snapshot = text;
       const res = await host.engine.transactions(name(), snapshot, { forecast });
       if (mine !== token) return;
-      if (!res.ok) { loadState = "parse-error"; loadError = res.error; txns = []; txnsText = null; byId = new Map(); drawState(); renderStatus(); return; }
+      if (!res.ok) { loadState = "parse-error"; loadError = res.error; txns = []; txnsText = null; byId = new Map(); drawState(); renderStatus(); settleLoad(); return; }
       txns = decorate(res.data); txnsText = snapshot;
       byId = new Map(txns.map((t) => [String(t.id), t]));
       loadState = "ok";
       drawState(); drawHeading(); drawList(); renderStatus();
+      settleLoad();
     }
     const refreshSoon = debounce(refreshData, 60);
+    // reveal() waits for the read of the CURRENT text to finish (whatever its outcome); every finished read wakes it.
+    const loadWaiters = [];
+    const settleLoad = () => { for (const wake of loadWaiters.splice(0)) wake(); };
+    const whenSettled = () => new Promise((resolve) => loadWaiters.push(resolve));
 
     /* ---------------------------------------------------------- state card */
     function drawState() {
@@ -716,7 +729,65 @@ export default {
     }
     for (const r of bar.querySelectorAll("[name=view]")) r.addEventListener("change", () => { if (r.checked) setMode(r.value); });
     const rendereredRadio = $("[name=view][value=rendered]", bar);
-    if (!isJournal()) { rendereredRadio.disabled = true; for (const el of bar.querySelectorAll("[data-needs=journal]")) el.disabled = true; }
+    if (!isJournal()) {
+      rendereredRadio.disabled = true;
+      for (const el of bar.querySelectorAll("[data-needs=journal]")) el.disabled = true;
+      bar.querySelector("[data-slot=view-shortcut]")?.remove();
+      const viewBtn = bar.querySelector('[data-menu="view"] > .menubar__btn');
+      if (viewBtn) {
+        viewBtn.removeAttribute("data-shortcut-title");
+        viewBtn.title = "Raw text only";
+      }
+    }
+
+    /* ------------------------------------------------- reveal (Activity) */
+    /** Selects `line` (and the lines up to `endLine`) in the Raw editor. */
+    async function revealRawLine(line, endLine = line) {
+      setMode("raw");
+      await new Promise((resolve) => requestAnimationFrame(resolve));       // the editor measures 0 until its pane is laid out
+      const lines = splitLines(text);
+      const first = lines[line - 1], last = lines[Math.min(endLine, lines.length) - 1];
+      if (!first || !last) return { ok: false, reason: "missing", message: `Line ${line} is no longer in this file.` };
+      editor.refresh(); editor.setSelection(first.start, last.end); editor.focus(); updatePos();
+      return { ok: true, raw: true };
+    }
+
+    /**
+     * Shows ONE transaction: the locator says which, by id and by content, and which text it was read from. Never
+     * falls back to searching descriptions. { ok } | { ok:false, reason: "stale"|"missing"|"ambiguous"|..., message }
+     */
+    async function reveal(loc) {
+      if (disposed) return { ok: false, reason: "unavailable", message: "This file was closed." };
+      if (loc.rev !== textRev(text)) {
+        return { ok: false, reason: "stale", dirty: isDirty(), message: isDirty() ? "This file has unsaved changes, so the record Activity read may have moved. Save the file and try again." : "This file changed after Activity read it." };
+      }
+      if (!isJournal()) return loc.line ? revealRawLine(loc.line, loc.endLine ?? loc.line) : { ok: false, reason: "unsupported", message: "This file can't show a single record." };
+      if (mode !== "rendered") setMode("rendered");
+      while (loadState === "loading" || loadState === "idle" || (loadState === "ok" && txnsText !== text)) {
+        if (loadState === "idle" || (loadState === "ok" && txnsText !== text)) refreshData();
+        await whenSettled();
+        if (disposed) return { ok: false, reason: "unavailable", message: "This file was closed." };
+        if (loc.rev !== textRev(text)) return { ok: false, reason: "stale", message: "This file changed while it was opening." };
+      }
+      if (loadState !== "ok") {
+        return loc.line ? revealRawLine(loc.line, loc.endLine ?? loc.line) : { ok: false, reason: "unreadable", message: `hledger couldn't read this journal, so it can't show the transaction: ${loadError}` };
+      }
+      let t = byId.get(String(loc.id));
+      if (!t || journalMatchKey(t) !== loc.match.key) {                  // ids belong to one engine read (e.g. forecasts shift them): re-find by content
+        const same = txns.filter((x) => (!x.source || x.source === "input") && journalMatchKey(x) === loc.match.key);
+        if (same.length !== loc.match.total) return { ok: false, reason: same.length ? "ambiguous" : "missing", message: "This view can't tell which transaction you meant (turn off forecast transactions, or open the file in Raw view)." };
+        t = same[Math.min(loc.match.ordinal, same.length - 1)];
+      }
+      if (!shownRows.some((r) => r.id === t.id)) {                       // this file's own filters or search are hiding it
+        applyFilterSoon.cancel(); filters = {}; syncFilterForm(); drawFilterIssues(); clearSearch();
+        host.notify("Cleared this file's filters and search to show the transaction.", "info");
+        if (!shownRows.some((r) => r.id === t.id)) return { ok: false, reason: "hidden", message: "The transaction is hidden by this file's view settings." };
+      }
+      const row = slot("list").querySelector(`.txn[data-id="${CSS.escape(String(t.id))}"]`);
+      if (!row) return { ok: false, reason: "missing", message: "The transaction couldn't be found in the list." };
+      revealElement(row);
+      return { ok: true };
+    }
 
     /* --------------------------------------------------------------- wiring */
     const offs = [
@@ -757,15 +828,20 @@ export default {
     return {
       canAddTransaction: canAdd,
       addTransaction() { if (!canAdd()) return; menu.close(); return addTxn(); },
+      reveal,
       canFocusSearch: () => true,
       focusSearch() { menu.open("search", { focusFirst: true }); searchInput.focus({ preventScroll: true }); searchInput.select(); },
+      canToggleView: () => isJournal(),
+      toggleView() { if (!isJournal()) return; setMode(mode === "rendered" ? "raw" : "rendered"); },
       onShow() { syncMenuUI(); showEditor(); if (mode === "raw") { editor.focus(); updatePos(); } },
       save,
       dispose() {
+        disposed = true; settleLoad();
         if (host.settings.get("autoSave") && host.files.exists(name())) autosave.flush(); else autosave.cancel();
         offs.forEach((off) => off()); menu.dispose(); resizeWatch?.disconnect(); editor.destroy(); refreshSoon.cancel(); runSearch.cancel(); token++;
       },
     };
   },
 };
+
 

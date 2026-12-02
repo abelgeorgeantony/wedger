@@ -1,0 +1,73 @@
+<nav class="menubar" aria-label="Activity menu">
+
+  <!-- Filters: applied as you type; they change what Activity shows (feed and calendar together), never a file -->
+  <div class="menubar__item" data-menu="filters">
+    <button class="menubar__btn" type="button" aria-haspopup="true" aria-expanded="false">Filters<span
+        class="menubar__badge" data-slot="filter-count" hidden></span></button>
+    <form class="menubar__panel" data-form="filters" aria-label="Filters" autocomplete="off" novalidate hidden>
+      <!-- Date range first: it is the calendar's own selection. Picking days on the calendar fills these two fields,
+           and typing here moves the calendar's selection. There is one From and one To, not two copies. -->
+      <fieldset class="menubar__group ax-fieldset">
+        <legend class="menubar__label">Date range</legend>
+        <div class="menubar__grid">
+          <div class="field"><label class="field__label" for="axf-from">From date</label><input class="input"
+              id="axf-from" name="from" type="date"></div>
+          <div class="field"><label class="field__label" for="axf-to">To date</label><input class="input" id="axf-to"
+              name="to" type="date"></div>
+        </div>
+        <p class="field__error menubar__gap" data-slot="filter-error" role="alert" hidden></p>
+      </fieldset>
+      <fieldset class="menubar__group ax-fieldset">
+        <legend class="menubar__label">Format</legend>
+        <label class="menubar__check"><input type="checkbox" name="format" value="journal" checked> Journal</label>
+        <label class="menubar__check"><input type="checkbox" name="format" value="timeclock" checked> Timeclock</label>
+        <label class="menubar__check"><input type="checkbox" name="format" value="timedot" checked> Timedot</label>
+      </fieldset>
+      <fieldset class="menubar__group ax-fieldset">
+        <legend class="menubar__label">Files</legend>
+        <div class="ax-files" data-slot="file-choices"></div>
+        <p class="menubar__hint" data-slot="file-hint"></p>
+      </fieldset>
+      <div class="menubar__row"><button class="btn" type="button" data-act="clear-filters">Clear filters</button></div>
+    </form>
+  </div>
+
+  <!-- Sort: only the order of days; it never changes a file -->
+  <div class="menubar__item" data-menu="sort">
+    <button class="menubar__btn" type="button" aria-haspopup="true" aria-expanded="false">Sort</button>
+    <form class="menubar__panel menubar__panel--narrow" aria-label="Sort Activity" data-form="sort" autocomplete="off"
+      novalidate hidden>
+      <label class="menubar__radio"><input type="radio" name="sort" value="date-desc" checked> Newest first</label>
+      <label class="menubar__radio"><input type="radio" name="sort" value="date-asc"> Oldest first</label>
+      <p class="menubar__hint">Records with a recorded time are ordered by it. Records with only a date keep their order in the file.</p>
+    </form>
+  </div>
+
+  <!-- Search: across every journal, timeclock and timedot file -->
+  <div class="menubar__item" data-menu="search">
+    <button class="menubar__btn" type="button" aria-haspopup="true" aria-expanded="false" title="Search"
+      data-shortcut-title="focusSearch">Search</button>
+    <div class="menubar__panel" role="group" aria-label="Search" hidden>
+      <div class="menubar__group">
+        <label class="field">
+          <span class="field__label">Find records</span>
+          <input class="input" type="search" name="search" placeholder="e.g. coffee or work:dev" autocomplete="off">
+        </label>
+        <div class="find-opts" role="group" aria-label="Find options">
+          <button class="find-opt" type="button" name="findCase" aria-pressed="false" title="Match Case">Aa</button>
+          <button class="find-opt" type="button" name="findWord" aria-pressed="false"
+            title="Match Whole Word"><u>ab</u></button>
+          <button class="find-opt" type="button" name="findRegexp" aria-pressed="false"
+            title="Use Regular Expression">.*</button>
+        </div>
+        <p class="menubar__hint" data-slot="search-count" aria-live="polite"></p>
+        <p class="menubar__hint" data-slot="search-help">Matches descriptions, accounts, comments, tags, dates, times and notation.</p>
+      </div>
+      <div class="menubar__group" data-slot="recent-group" hidden>
+        <div class="menubar__label">Recent</div>
+        <div class="menubar__chips" data-slot="recent"></div>
+      </div>
+    </div>
+  </div>
+
+</nav>

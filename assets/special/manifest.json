@@ -98,16 +98,17 @@
       "controller": "special/settings.js"
     },
     {
-      "viewType": "wedger.timeline",
-      "id": "timeline",
+      "viewType": "wedger.activity",
+      "id": "activity",
       "renderer": "special",
-      "title": "Timeline",
+      "title": "Activity",
       "selector": {
-        "uri": "wedger:timeline"
+        "uri": "wedger:activity"
       },
       "priority": 10,
-      "template": "special/timeline.html",
-      "controller": "special/timeline.js"
+      "template": "special/activity.html",
+      "controller": "special/activity.js",
+      "menuTemplate": "special/activity-menu.html"
     },
     {
       "viewType": "wedger.reportsOutput",
@@ -124,3 +125,4 @@
     }
   ]
 }
+

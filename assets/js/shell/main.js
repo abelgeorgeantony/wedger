@@ -38,6 +38,7 @@ function initShortcuts() {
     prevTab: { isEnabled: () => editors.tabs.length > 1, run: () => editors.activateRelative(-1) },
     closeTab: { isEnabled: () => !!editors.activeId, run: () => editors.close(editors.activeId) },   // asks first when there are unsaved changes
     openSettings: { run: () => host.open("wedger:settings") },
+    toggleView: { isEnabled: () => view()?.canToggleView?.() === true, run: () => view().toggleView() },
   });
   shortcuts.init();
 }
@@ -88,7 +89,7 @@ async function boot() {
         const wanted = registry.resolve(newUri);
         if (tab && wanted && tab.contrib?.viewType !== wanted.viewType) {
           const focus = editors.activeId === tab.id;
-          Promise.resolve(tab.instance?.save?.()).catch(() => {}).then(() => editors.close(tab.id, { force: true })).then(() => editors.open(newUri, { focus }));
+          Promise.resolve(tab.instance?.save?.()).catch(() => { }).then(() => editors.close(tab.id, { force: true })).then(() => editors.open(newUri, { focus }));
         }
       }
       if (ev.kind === "remove") editors.closeByUri(fileUri(ev.name));

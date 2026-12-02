@@ -10,12 +10,11 @@
  *   paintChips     removable chips for what is narrowing the list, plus "Reset all"
  *   paintSelection the selection bar, the items menu and its badge, all derived from the real selection
  *   bindRowSelection  one delegated click listener for checkboxes and (in selection mode) whole rows
- *   bindReports    the Reports menu: period, account, order, and one button per report (see time-report.js)
+ *   bindReports    the Reports menu: a query and one button per hledger report (the shared Reports pipeline)
  */
 import { h, icon, debounce } from "./core.js";
 import { compileQuery } from "./find.js";
-import { localNow, todayLocal, weekdayOf } from "./time-format.js";
-import { RANGE_PRESETS, presetRange, rangeLabel, reportInfo, runTimeReport, validateRange } from "./time-report.js";
+import { weekdayOf } from "./time-format.js";
 
 const RECENT_KEY = "wedger_recent_searches";            // the journal viewer's list: one set of recent searches for the app
 
@@ -231,40 +230,21 @@ const DAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 export const shortDate = (iso) => `${DAY[weekdayOf(iso)]} ${Number(iso.slice(8, 10))} ${MON[Number(iso.slice(5, 7)) - 1]}`;
 
 /**
- * The Reports menu. Every report button runs a NATIVE report (time-report.js) on the viewer's current text, including
- * unsaved edits, and shows it in Reports output; nothing goes to the accounting engine. "Run again" there re-runs it
- * on the saved file with a fresh clock.
+ * The Reports menu, the same shape as the journal's: an optional hledger query and one button per report. A report
+ * runs through the shared hledger pipeline (host.reports.run) on the viewer's current text, including unsaved edits;
+ * the reader is chosen from the file's name. Nothing is calculated here. "Run again" in Reports output re-runs it on
+ * the saved file.
  */
-export function bindReports(bar, { kind, menu, host, getText, getName, weekStart }) {
-  const form = bar.querySelector("[data-form=reports]");
-  const err = form.querySelector("[data-slot=report-error]");
-  const setError = (msg) => { err.hidden = !msg; err.textContent = msg ?? ""; };
-
-  form.querySelector("[data-slot=presets]").replaceChildren(...RANGE_PRESETS.map(([id, label]) =>
-    h("button", {
-      class: "chip", type: "button", title: label === "All time" ? "No date limit" : `Fill in the dates for “${label.toLowerCase()}”`,
-      onclick: () => { const r = presetRange(id, todayLocal(), weekStart()); form.elements.from.value = r.from; form.elements.to.value = r.to; setError(null); },
-    }, label)));
-  form.addEventListener("submit", (e) => e.preventDefault());
-  form.addEventListener("input", () => setError(null));
-
-  form.addEventListener("click", async (e) => {
+export function bindReports(bar, { menu, host, getText, getName }) {
+  const query = bar.querySelector("[name=query]");
+  const run = (btn) => {
+    menu.close();
+    return host.reports.run(btn.dataset.report, { file: getName(), text: getText(), query: query.value.trim(), label: btn.dataset.label ?? btn.textContent.trim() });
+  };
+  bar.addEventListener("click", (e) => {
     if (e.target.closest("[data-file-action=download]")) { menu.close(); host.actions.export(getName()); return; }
     const btn = e.target.closest("[data-report]");
-    if (!btn) return;
-    const info = reportInfo(kind, btn.dataset.report);
-    if (!info) return;
-    const range = { from: form.elements.from.value, to: form.elements.to.value };
-    const bad = info.ranged ? validateRange(range) : null;
-    if (bad) { setError(bad); form.elements.from.focus(); return; }
-    setError(null);
-    menu.close();
-    const opts = { type: info.id, ...(info.ranged ? range : {}), account: form.elements.account.value.trim(), order: form.elements.order.value, weekStart: weekStart() };
-    await host.reports.runNative({
-      type: `${kind}:${info.id}`, label: info.label, file: getName(), text: getText(),
-      query: info.ranged ? `${rangeLabel(range)}${opts.account ? ` · ${opts.account}` : ""}` : "running now",
-      compute: (text) => runTimeReport(kind, text, { ...opts, now: localNow() }),
-    });
+    if (btn && !btn.disabled) run(btn);
   });
-  return { form, setError };
+  return { query };
 }

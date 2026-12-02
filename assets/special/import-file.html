@@ -1,9 +1,11 @@
 <style>
   .imp__layout { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 1.25rem; align-items: start; margin-top: 1.25rem; }
+  /* min-width:0 lets the column be half the page instead of the editor's longest line. */
+  .imp__layout > * { min-width: 0; }
   @media (max-width: 900px) { .imp__layout { grid-template-columns: 1fr; } }
-  .imp__steps { display: grid; gap: .9rem; }
+  .imp__steps { display: grid; gap: .9rem; min-width: 0; }
 
-  .imp-step { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; }
+  .imp-step { min-width: 0; max-width: 100%; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; }
   .imp-step__title { display: flex; align-items: center; gap: .6rem; font-family: var(--font-read); font-size: 1rem; font-weight: 650; margin-bottom: .8rem; }
   .imp-step__num { display: inline-flex; align-items: center; justify-content: center; width: 1.5rem; height: 1.5rem; border-radius: 50%; background: var(--text); color: var(--bg); font-family: var(--font-ui); font-size: .8rem; font-weight: 600; }
   .imp-step__note { font-family: var(--font-read); color: var(--text-muted); font-size: .88rem; margin-top: .5rem; }
@@ -21,7 +23,7 @@
   .imp-file__meta { font-family: var(--font-read); font-size: .82rem; color: var(--text-muted); }
 
   .imp__raw { font-family: var(--font-raw); font-variant-numeric: tabular-nums; white-space: pre; font-size: .9rem; min-height: 9rem; }   /* the value bridge; hidden once its editor is mounted */
-  .imp-step .cm-wrapper { height: 12rem; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+  .imp-step .cm-wrapper { width: 100%; max-width: 100%; height: 12rem; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
   .imp-step .cm-wrapper:focus-within { border-color: var(--accent); }
   .imp-tools { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .6rem; }
   .imp-tools .select { flex: 1 1 11rem; min-width: 0; }

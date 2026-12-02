@@ -123,8 +123,8 @@
 
   <!-- Search -->
   <div class="menubar__item" data-menu="search">
-    <button class="menubar__btn" type="button" aria-haspopup="true" aria-expanded="false">Search<span class="kbd"
-        data-shortcut="focusSearch" hidden></span></button>
+    <button class="menubar__btn" type="button" aria-haspopup="true" aria-expanded="false" title="Search"
+      data-shortcut-title="focusSearch">Search</button>
     <div class="menubar__panel" role="group" aria-label="Search" hidden>
       <div class="menubar__group">
         <label class="field">
@@ -150,10 +150,13 @@
 
   <!-- View -->
   <div class="menubar__item" data-menu="view">
-    <button class="menubar__btn" type="button" aria-haspopup="true" aria-expanded="false">View</button>
+    <button class="menubar__btn" type="button" aria-haspopup="true" aria-expanded="false"
+      title="Switch rendered and raw" data-shortcut-title="toggleView">View</button>
     <form class="menubar__panel menubar__panel--narrow" aria-label="View" autocomplete="off" novalidate hidden>
       <label class="menubar__radio"><input type="radio" name="view" value="rendered"> Rendered</label>
       <label class="menubar__radio"><input type="radio" name="view" value="raw"> Raw text</label>
+      <p class="menubar__hint" data-slot="view-shortcut">Toggle view<span class="kbd"
+          data-shortcut="toggleView" hidden></span></p>
     </form>
   </div>
 
