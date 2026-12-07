@@ -25,7 +25,15 @@ export function toast(message, type = "info", ms = type === "error" ? 6000 : 350
 
 /* ---------- popup menu ---------- */
 /** items: [{label, onSelect, danger, disabled, shortcut}] | {separator:true}. `shortcut` is a display label ("⌘K").  anchor: Element or {x, y}. */
+let openMenu = null;   // { anchor, close } of the one popup menu that may exist at a time
+
 export function menu(anchor, items) {
+  const anchorEl = anchor instanceof Element ? anchor : null;
+  if (openMenu) {
+    const same = anchorEl && openMenu.anchor === anchorEl;
+    openMenu.close();
+    if (same) return () => {};         // the trigger was clicked again: that click closes its menu instead of opening a second copy
+  }
   const root = overlayRoot();
   const el = h("div", { class: "popup-menu", role: "menu" });
   const opener = document.activeElement;
@@ -37,9 +45,12 @@ export function menu(anchor, items) {
     el.remove();
     document.removeEventListener("pointerdown", onOutside, true);
     document.removeEventListener("keydown", onKey, true);
+    if (openMenu?.close === close) openMenu = null;
     opener?.focus?.();
   };
-  const onOutside = (e) => { if (!el.contains(e.target)) close(); };
+  // The trigger sits outside the popup too. Closing on its pointerdown would let the click that follows reopen the menu,
+  // so a press on the trigger is left to the caller's click, which lands back in menu() and toggles.
+  const onOutside = (e) => { if (!el.contains(e.target) && !anchorEl?.contains(e.target)) close(); };
   const buttons = [];
   for (const item of items) {
     if (item.separator) { el.append(h("div", { class: "popup-menu__sep", role: "separator" })); continue; }
@@ -70,6 +81,7 @@ export function menu(anchor, items) {
 
   document.addEventListener("pointerdown", onOutside, true);
   document.addEventListener("keydown", onKey, true);
+  openMenu = { anchor: anchorEl, close };
   buttons.find((b) => !b.disabled)?.focus();
   return close;
 }

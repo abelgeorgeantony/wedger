@@ -384,7 +384,9 @@ export function mount({ root, view, host, menubar }) {
     note.replaceChildren(h("span", { role: "status" }, "Selected: ", ...text), h("button", { class: "btn btn--small", type: "button", "data-act": "clear-range", title: "Clear the From and To dates" }, "Clear"));
   }
 
-  const focusDay = (iso) => gridEl.querySelector(`[data-date="${iso}"]`)?.focus({ preventScroll: false });
+  // preventScroll: the focused day is the one just pressed, so it is already on screen. Letting focus() scroll would fight the
+  // deliberate feed scroll (stacked layout) and bounce the page back to the calendar.
+  const focusDay = (iso) => gridEl.querySelector(`[data-date="${iso}"]`)?.focus({ preventScroll: true });
   function showMonthOf(iso) { year = +iso.slice(0, 4); month = +iso.slice(5, 7); }
   function goTo(iso) {
     showMonthOf(iso); focusIso = iso; userMoved = true;
@@ -399,7 +401,9 @@ export function mount({ root, view, host, menubar }) {
 
   /* ------------------------------------------------------------------ selecting days */
   const isStacked = () => getComputedStyle(root.querySelector(".ax__layout")).gridTemplateColumns.trim().split(/\s+/).length === 1;
-  const showFeed = () => { if (isStacked()) $s("meta").scrollIntoView?.({ block: "start", behavior: "smooth" }); };   // stacked layout: bring the records into view
+  // Stacked layout: bring the records into view, but only when the selection left some to show (cur is already the result of
+  // the new range under the current filters and search). With nothing to show the page stays where the user is.
+  const showFeed = () => { if (cur.filtered.length && isStacked()) $s("meta").scrollIntoView?.({ block: "start", behavior: "smooth" }); };
 
   /**
    * What one click, tap or Enter on a day does. Every outcome is ONE contiguous From..To, because that is all the filter can hold:
@@ -407,7 +411,7 @@ export function mount({ root, view, host, menubar }) {
    *   Shift          from the anchor (where the last selection began) to this day, inclusive, in either direction
    *   Ctrl / Cmd     the current range, grown just enough to take in this day
    */
-  function selectDay(iso, { shift = false, ctrl = false } = {}) {
+  function selectDay(iso, { shift = false, ctrl = false, scroll = true } = {}) {
     focusIso = iso; userMoved = true;
     const r = effectiveRange();
     if (shift) {
@@ -421,7 +425,7 @@ export function mount({ root, view, host, menubar }) {
       setRange("", "");                                              // a second click on a lone selected day returns to the full feed
     } else {
       setRange(iso, iso, { anchorIso: iso });
-      showFeed();
+      if (scroll) showFeed();
     }
     focusDay(iso);
   }
@@ -520,7 +524,7 @@ export function mount({ root, view, host, menubar }) {
   gridEl.addEventListener("click", (e) => {
     if (e.detail !== 0) return;                                      // from a pointer: already handled on pointerup
     const iso = dayOf(e.target);
-    if (iso) selectDay(iso, { shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey });
+    if (iso) selectDay(iso, { shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, scroll: false });   // keyboard: focus stays on the day, so the page must not move away from it
   });
 
   gridEl.addEventListener("keydown", (e) => {

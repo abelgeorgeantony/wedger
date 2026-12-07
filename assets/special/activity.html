@@ -7,22 +7,27 @@
   /* Stacked (narrow container): the calendar takes the available width up to a sensible maximum and is CENTERED.
      A grid item with only a max-width stretches to that width and sits at the start of its track, which is what pushed
      it to the left; width + justify-self + auto margins keep it in the middle at every width and orientation. */
-  .ax-cal { width: 100%; max-width: 32rem; justify-self: center; margin-inline: auto; }
+  .ax-cal { width: 100%; max-width: 360px; justify-self: center; margin-inline: auto; }
 
-  /* Side by side: a wider calendar column (about 24-26rem), and the feed still gets at least ~30rem. The switch point
-     is a CONTAINER width (this page's own pane), not the window, so it holds with the sidebar open or closed. */
-  @container ax (min-width: 58rem) {
-    .ax__layout { grid-template-columns: clamp(24rem, 36cqi, 26rem) minmax(0, 1fr); gap: 1.75rem; }
+  /* Calendar geometry is measured in pixels and container widths, never in rem: the reading font size (the root size) must
+     scale the calendar's TEXT, not its footprint. Side by side: a calendar column of 300-352px, and the feed still gets at
+     least ~30rem of its own (text-sized) room, so only the feed's share grows with the font. The switch point is a
+     CONTAINER width (this page's own pane), not the window, so it holds with the sidebar open or closed. */
+  @container ax (min-width: calc(352px + 1.75rem + 30rem)) {
+    .ax__layout { grid-template-columns: clamp(300px, 30cqi, 352px) minmax(0, 1fr); gap: 1.75rem; }
     .ax-cal { position: sticky; top: .75rem; max-width: none; margin-inline: 0; justify-self: stretch; }
   }
 
   /* ---------- calendar ---------- */
-  .ax-cal { --gap: 4px; container: cal / inline-size; position: relative; padding: .8rem .8rem .75rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
-  .ax-cal__nav { display: flex; align-items: center; gap: .3rem; margin-bottom: .65rem; }
+  .ax-cal { --gap: 3px; container: cal / inline-size; position: relative; padding: 10px 10px 9px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+  /* The heading keeps its full size. When it and the buttons cannot share a line (large text, narrow calendar) the buttons
+     drop to their own line, right-aligned, instead of squeezing the month name into an ellipsis. */
+  .ax-cal__nav { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem .3rem; margin-bottom: .65rem; }
+  .ax-cal__nav-btns { display: flex; align-items: center; gap: .3rem; margin-left: auto; }
 
   /* The heading is a control, but it must not look like a big button: plain text, a small chevron, an underline on hover/focus. */
   .ax-cal__title {
-    flex: 1; min-width: 0; display: inline-flex; align-items: center; justify-content: flex-start; gap: .4rem; margin: 0; padding: .2rem .3rem; border: 0; border-radius: var(--radius-sm);
+    flex: 1 1 auto; min-width: 0; max-width: 100%; display: inline-flex; align-items: center; justify-content: flex-start; gap: .4rem; margin: 0; padding: .2rem .3rem; border: 0; border-radius: var(--radius-sm);
     background: transparent; color: var(--text); cursor: pointer; text-align: left;
     font-family: var(--font-read); font-size: 1.15rem; font-weight: 650; letter-spacing: -.005em; line-height: 1.2;
   }
@@ -42,8 +47,12 @@
 
   /* One day: the activity fill rises from the bottom, full width, behind the date and the counts. */
   .ax-day {
-    --fill: 0; --fill-color: transparent; --shape: clamp(.7rem, calc((var(--cell) - .42rem) / 3), .92rem);   /* three shapes + two gaps + the border fit in one row */
-    position: relative; display: block; width: 100%; min-height: 3.9rem; aspect-ratio: 1 / 1.18; padding: 0; overflow: hidden; isolation: isolate;
+    --fill: 0; --fill-color: transparent; --num: 1.12rem;
+    --shape: clamp(10px, calc((var(--cell) - 6px) / 3), 16px);                    /* three shapes + two gaps + the border fit in one row, whatever the font size */
+    position: relative; display: block; width: 100%; aspect-ratio: 1; padding: 0;
+    /* A square sized by the calendar's width. The only floor is what the (readable, unshrunk) date number, its today ring
+       and the count row need, so large text can make a cell a little taller than wide, never the old fixed 3.9rem. */
+    min-height: calc(var(--num) * 1.35 + var(--shape) + 8px); overflow: hidden; isolation: isolate;
     font: inherit; color: var(--text); background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); cursor: pointer;
     touch-action: manipulation;
   }
@@ -60,17 +69,17 @@
 
   /* The date number: larger, bolder, centred in the cell. A soft halo keeps it readable on every fill. */
   .ax-day__num {
-    position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; pointer-events: none;
-    font-family: var(--font-read); font-size: 1.12rem; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums;
+    position: absolute; inset: 0 0 calc(var(--shape) + 3px) 0; z-index: 2; display: grid; place-items: center; pointer-events: none;   /* centred above the count row */
+    font-family: var(--font-read); font-size: var(--num); font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums;
     text-shadow: 0 0 .22rem var(--surface), 0 0 .12rem var(--surface);
   }
   .ax-day__num > span { display: grid; place-items: center; border-radius: 999px; }
   /* Today: a ring round the number (not a filled disc, which would look like a Timeclock circle). It stays small
      enough that, centred, it never reaches the count shapes along the bottom of the cell. */
-  .ax-day.is-today .ax-day__num > span { min-width: 1.55em; height: 1.55em; box-shadow: 0 0 0 2px var(--text); }
+  .ax-day.is-today .ax-day__num > span { min-width: 1.35em; height: 1.35em; box-shadow: 0 0 0 2px var(--text); }
 
   /* Format counts: one shape per format that has records that day. Same size, same colours; only the shape differs. */
-  .ax-day__fmts { position: absolute; left: 0; right: 0; bottom: .22rem; z-index: 2; display: flex; flex-wrap: nowrap; justify-content: center; align-items: center; gap: .08rem; padding: 0; pointer-events: none; }
+  .ax-day__fmts { position: absolute; left: 0; right: 0; bottom: 2px; z-index: 2; display: flex; flex-wrap: nowrap; justify-content: center; align-items: center; gap: 1px; padding: 0; pointer-events: none; }
   .ax-fmt {
     --n: 1; display: inline-grid; place-items: center; flex: none; width: var(--shape, .92rem); height: var(--shape, .92rem);
     background: var(--text); color: var(--bg); font-family: var(--font-ui); font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; letter-spacing: -.02em;
@@ -149,12 +158,8 @@
     .ax-dow__long { display: none; }
     .ax-dow__short { display: inline; }
   }
-  @container cal (max-width: 23rem) {
+  @container cal (max-width: 300px) {                              /* a very narrow phone: tighter gaps only. Text and cell shape are untouched. */
     .ax-cal__grid { --gap: 2px; }
-    .ax-day { min-height: 3.7rem; aspect-ratio: auto; }
-    .ax-day__num { font-size: 1.02rem; }
-    .ax-day__fmts { bottom: .18rem; gap: .06rem; }
-    .ax-cal__title { font-size: 1.05rem; }
   }
   @media (prefers-reduced-motion: reduce) {
     .ax-day__fill, .ax-cal__chev, .ax-key summary::before { transition: none; }
@@ -224,17 +229,19 @@
   }
 </style>
 <div class="ax" data-slot="ax">
-  <h1 class="sf__title">Activity</h1>
-  <p class="sf__subtitle">Everything you've recorded, across all your journals, timeclock and timedot files. Pick days on the calendar to narrow the list, and open any record to jump to it.</p>
+  <!--<h1 class="sf__title">Activity</h1>
+  <p class="sf__subtitle">Everything you've recorded, across all your journals, timeclock and timedot files. Pick days on the calendar to narrow the list, and open any record to jump to it.</p>-->
 
   <div class="ax__layout">
     <section class="ax-cal" aria-label="Calendar" data-slot="cal">
       <div class="ax-cal__nav">
         <button class="ax-cal__title" type="button" id="ax-cal-title" data-act="picker" aria-haspopup="dialog" aria-expanded="false"
           aria-controls="ax-picker" title="Choose a month and year"><span data-slot="cal-title"></span><span class="ax-cal__chev" aria-hidden="true"></span></button>
-        <button class="btn btn--small btn--ghost" type="button" data-act="today" title="Go to this month">Today</button>
-        <button class="btn btn--small" type="button" data-act="prev" aria-label="Previous month">‹</button>
-        <button class="btn btn--small" type="button" data-act="next" aria-label="Next month">›</button>
+        <div class="ax-cal__nav-btns">
+          <button class="btn btn--small btn--ghost" type="button" data-act="today" title="Go to this month">Today</button>
+          <button class="btn btn--small" type="button" data-act="prev" aria-label="Previous month">‹</button>
+          <button class="btn btn--small" type="button" data-act="next" aria-label="Next month">›</button>
+        </div>
       </div>
       <p class="sr-only" role="status" aria-live="polite" data-slot="cal-status"></p>
 

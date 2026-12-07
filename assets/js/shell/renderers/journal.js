@@ -772,6 +772,7 @@ export default {
       if (loadState !== "ok") {
         return loc.line ? revealRawLine(loc.line, loc.endLine ?? loc.line) : { ok: false, reason: "unreadable", message: `hledger couldn't read this journal, so it can't show the transaction: ${loadError}` };
       }
+      runSearch.flush();                                                 // mounting scheduled a debounced redraw: take it now, so no second render replaces the rows once one is revealed
       let t = byId.get(String(loc.id));
       if (!t || journalMatchKey(t) !== loc.match.key) {                  // ids belong to one engine read (e.g. forecasts shift them): re-find by content
         const same = txns.filter((x) => (!x.source || x.source === "input") && journalMatchKey(x) === loc.match.key);
