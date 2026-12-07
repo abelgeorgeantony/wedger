@@ -18,9 +18,17 @@
  */
 import { Emitter } from "./core.js";
 import { inputFormatOf } from "./time-format.js";
+import { parseTimeclock } from "./timeclock.js";
 
-const isLocalDev = location.protocol === "file:" || location.hostname === "localhost" || location.hostname === "127.0.0.1";
-const LIB_BASE = isLocalDev ? "http://localhost:5001/" : "https://cdn.jsdelivr.net/gh/abelgeorgeantony/hledger-lib-wasm@main/";
+const hasOpenTimeclock = (text) => parseTimeclock(text).sessions.some((s) => s.status === "open");
+
+const isPrivateHost = (h) =>
+  h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]" || h.endsWith(".local") ||
+  /^10\.\d+\.\d+\.\d+$/.test(h) || /^192\.168\.\d+\.\d+$/.test(h) || /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/.test(h);
+const isLocalDev = location.protocol === "file:" || isPrivateHost(location.hostname);
+const localHost = location.protocol === "file:" || !location.hostname ? "localhost"
+  : (location.hostname.includes(":") && !location.hostname.startsWith("[") ? `[${location.hostname}]` : location.hostname);
+const LIB_BASE = isLocalDev ? `http://${localHost}:5001/` : "https://cdn.jsdelivr.net/gh/abelgeorgeantony/hledger-lib-wasm@main/";
 
 /* What an engine build must be able to do before Wedger trusts it (see engineInfo in hledger-lib-wasm). */
 const STATEMENTS_FEATURE = "statements-cli-semantics";
@@ -141,15 +149,20 @@ class Engine extends Emitter {
       const mb = (n) => (n / 1048576).toFixed(1);
       const stream = new ReadableStream({
         start: async (controller) => {
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (done) { controller.close(); break; }
-            loaded += value.length;
-            this.progress = `Downloading ${url.split("/").pop()} · ${mb(loaded)}${total ? ` / ${mb(total)}` : ""} MB`;
-            this.emit("progress", this.progress);
-            controller.enqueue(value);
+          try {
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) { controller.close(); break; }
+              loaded += value.length;
+              this.progress = `Downloading ${url.split("/").pop()} · ${mb(loaded)}${total ? ` / ${mb(total)}` : ""} MB`;
+              this.emit("progress", this.progress);
+              controller.enqueue(value);
+            }
+          } catch (err) {
+            controller.error(err);
           }
         },
+        cancel: (reason) => reader.cancel(reason),
       });
       return new Response(stream, { headers: response.headers, status: response.status, statusText: response.statusText });
     };
@@ -195,7 +208,9 @@ class Engine extends Emitter {
   async #use(session, text, format, forecast) {
     const wantForecast = format === "journal" && forecast;
     const loaded = this.#loaded;
-    if (loaded && loaded.text === text && loaded.format === format && loaded.forecast === wantForecast && loaded.fsVersion === this.#fsVersion) return { ok: true };
+    // Timeclock files with running sessions depend on wall-clock time at parse time; always re-parse so asOf stays current.
+    const timeDependent = format === "timeclock" && hasOpenTimeclock(text);
+    if (!timeDependent && loaded && loaded.text === text && loaded.format === format && loaded.forecast === wantForecast && loaded.fsVersion === this.#fsVersion) return { ok: true };
     this.#loaded = null;
     let res;
     if (format === "journal") {
@@ -214,14 +229,15 @@ class Engine extends Emitter {
   transactions(name, text, { forecast = false } = {}) {
     const format = inputFormatOf(name);
     const wantForecast = format === "journal" && forecast;
-    const hit = this.#txCache.get(name);
+    const timeDependent = format === "timeclock" && hasOpenTimeclock(text);
+    const hit = timeDependent ? null : this.#txCache.get(name);
     if (hit && hit.text === text && hit.format === format && hit.forecast === wantForecast && hit.fsVersion === this.#fsVersion) return Promise.resolve(hit.result);
     return this.#run(async (s) => {
       const loaded = await this.#use(s, text, format, forecast);
       if (!loaded.ok) return { ok: false, error: loaded.error, ...(loaded.outdated ? { outdated: true } : {}) };
       const result = await s.getJournalJSON();
       const out = result?.ok ? { ok: true, data: this.#withEditability(result.data ?? [], text, forecast) } : { ok: false, error: result?.error ?? "Couldn't read the journal." };
-      if (out.ok) this.#txCache.set(name, { text, format, forecast: wantForecast, fsVersion: this.#fsVersion, result: out });
+      if (out.ok && !timeDependent) this.#txCache.set(name, { text, format, forecast: wantForecast, fsVersion: this.#fsVersion, result: out });
       return out;
     }).catch(failure);
   }
@@ -346,7 +362,10 @@ class Engine extends Emitter {
       const parsed = await s.parseCsv(csv, rules, forecast);
       if (!parsed?.ok) return { ok: false, error: parsed?.error ?? "hledger couldn't read this CSV with those rules." };
       const printed = await s.printText("");
-      const text = typeof printed?.data === "string" ? printed.data : "";
+      if (!printed?.ok || typeof printed.data !== "string") {
+        return { ok: false, error: printed?.error ?? "hledger couldn't format the converted journal." };
+      }
+      const text = printed.data;
       const json = await s.getJournalJSON();
       return { ok: true, text, count: json?.ok ? (json.data?.length ?? 0) : null };
     }).catch(failure);

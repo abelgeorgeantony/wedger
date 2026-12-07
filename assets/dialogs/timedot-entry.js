@@ -27,7 +27,9 @@ export function mount({ root, params, close }) {
     : "Adds a line under that day in the file. A new day heading is created if the date isn't there yet.";
   slot("submit").textContent = edit ? "Save changes" : "Add entry";
   slot("again-row").hidden = edit;
-  fillDatalist(root.querySelector("#tde-accounts"), accounts);
+  const knownAccounts = new Set(accounts);
+  const accountsList = root.querySelector("#tde-accounts");
+  fillDatalist(accountsList, accounts);
 
   const amount = amountControl(edit
     ? { id: "amount", mode: "raw", value: posting.raw, allowAsWritten: true, allowEmpty: true }
@@ -54,6 +56,10 @@ export function mount({ root, params, close }) {
       if (problem) return problem;
       if (!edit && f.again.checked) {
         added++;
+        if (account && !knownAccounts.has(account)) {
+          knownAccounts.add(account);
+          fillDatalist(accountsList, [...knownAccounts].sort((a, b) => a.localeCompare(b)));
+        }
         status.textContent = `Added ${added} ${added === 1 ? "entry" : "entries"}. Add another, or press Done to finish.`;
         root.querySelector("[data-act=cancel]").textContent = "Done";             // what was added is already saved; nothing is pending
         f.account.value = ""; f.comment.value = ""; amount.input.value = ""; amount.refresh();

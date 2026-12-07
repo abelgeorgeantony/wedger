@@ -36,7 +36,8 @@ for (const kind of ["timeclock", "timedot"]) {
     assert.match(menu, /data-file-action="download"/);
     // the slots controls read from the menu
     const have = slotsIn(menu);
-    for (const s of ["sel-badge", "filter-count", "filter-error", "search-count", "search-help", "recent", "recent-group", "presets", "report-error"]) assert.ok(have.has(s), `${kind}-menu.html is missing data-slot="${s}"`);
+    for (const s of ["sel-badge", "filter-count", "filter-error", "search-count", "search-help", "recent", "recent-group"]) assert.ok(have.has(s), `${kind}-menu.html is missing data-slot="${s}"`);
+    if (kind === "timeclock") assert.ok(have.has("recent-accounts"), "timeclock-menu.html is missing data-slot=\"recent-accounts\"");
     for (const f of ["from", "to", "account", "project"]) assert.match(menu, new RegExp(`data-form="filters"[\\s\\S]*name="${f}"`));
     assert.equal(/name="sort" value="date-desc"/.test(menu) && /name="sort" value="duration-desc"/.test(menu), true);
   });
@@ -47,11 +48,13 @@ for (const kind of ["timeclock", "timedot"]) {
   });
 }
 
-test("timeclock menu: status filter and the Running sessions report exist only for timeclock", () => {
+test("timeclock menu: status filter exists only for timeclock; both menus use hledger reports", () => {
   assert.match(read("special/timeclock-menu.html"), /name="status"/);
-  assert.match(read("special/timeclock-menu.html"), /data-report="running"/);
   assert.equal(/name="status"/.test(read("special/timedot-menu.html")), false);
-  assert.match(read("special/timedot-menu.html"), /data-report="by-type"/);
+  for (const kind of ["timeclock", "timedot"]) {
+    const m = read(`special/${kind}-menu.html`);
+    for (const r of ["accounts", "tags", "balance", "register", "printtext"]) assert.match(m, new RegExp(`data-report="${r}"`));
+  }
 });
 
 /* ---------------------------------------------------------------- dialogs */

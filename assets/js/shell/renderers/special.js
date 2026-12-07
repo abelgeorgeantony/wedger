@@ -44,9 +44,16 @@ export default {
     });
 
     let api;
-    if (contrib.controller) {
-      const mod = await assets.module(contrib.controller);
-      api = await mod.mount?.({ root, view, host, assets, params: view.params, contrib, menubar: menuHtml ? view.menubar : null });
+    try {
+      if (contrib.controller) {
+        const mod = await assets.module(contrib.controller);
+        api = await mod.mount?.({ root, view, host, assets, params: view.params, contrib, menubar: menuHtml ? view.menubar : null });
+      }
+    } catch (err) {
+      offAuth();
+      root.remove();
+      view.menubar.replaceChildren();
+      throw err;
     }
     return { ...(api ?? {}), dispose() { offAuth(); api?.dispose?.(); } };
   },

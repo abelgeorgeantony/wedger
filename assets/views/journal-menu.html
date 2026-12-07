@@ -74,23 +74,23 @@
       data-needs="rendered">Filters<span class="menubar__badge" data-slot="filter-count" hidden></span></button>
     <form class="menubar__panel" data-form="filters" aria-label="Filters" autocomplete="off" novalidate hidden>
       <div class="menubar__group">
-        <div class="field">
-          <label class="field__label" for="jm-account">Account contains</label>
-          <input class="input" id="jm-account" name="account" placeholder="e.g. expenses:food" autocomplete="off">
-        </div>
-        <div class="field menubar__gap">
-          <label class="field__label" for="jm-desc">Description contains</label>
-          <input class="input" id="jm-desc" name="desc" placeholder="e.g. amazon" autocomplete="off">
-        </div>
+        <label class="field">
+          <span class="field__label">Account contains</span>
+          <input class="input" name="account" placeholder="e.g. expenses:food" autocomplete="off">
+        </label>
+        <label class="field menubar__gap">
+          <span class="field__label">Description contains</span>
+          <input class="input" name="desc" placeholder="e.g. amazon" autocomplete="off">
+        </label>
         <div class="menubar__grid menubar__gap">
-          <div class="field"><label class="field__label" for="jm-from">From date</label><input class="input"
-              id="jm-from" name="from" type="date"></div>
-          <div class="field"><label class="field__label" for="jm-to">To date</label><input class="input" id="jm-to"
-              name="to" type="date"></div>
-          <div class="field"><label class="field__label" for="jm-min">Min posting amount</label><input class="input"
-              id="jm-min" name="min" type="number" min="0" step="any" inputmode="decimal" placeholder="e.g. 100"></div>
-          <div class="field"><label class="field__label" for="jm-max">Max posting amount</label><input class="input"
-              id="jm-max" name="max" type="number" min="0" step="any" inputmode="decimal" placeholder="e.g. 5000"></div>
+          <label class="field"><span class="field__label">From date</span><input class="input"
+              name="from" type="date"></label>
+          <label class="field"><span class="field__label">To date</span><input class="input"
+              name="to" type="date"></label>
+          <label class="field"><span class="field__label">Min posting amount</span><input class="input"
+              name="min" type="number" min="0" step="any" inputmode="decimal" placeholder="e.g. 100"></label>
+          <label class="field"><span class="field__label">Max posting amount</span><input class="input"
+              name="max" type="number" min="0" step="any" inputmode="decimal" placeholder="e.g. 5000"></label>
         </div>
         <p class="menubar__hint">Amounts compare each transaction's largest posting as a plain number. Commodities are
           not converted.</p>

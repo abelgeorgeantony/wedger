@@ -41,7 +41,12 @@ export function mount({ root, params, close }) {
       h("input", { class: "input", name: "amount", placeholder, "aria-label": "Amount", inputmode: "decimal", autocomplete: "off", value: amountText }),
       h("button", { class: "btn btn--ghost atx__remove", type: "button", "aria-label": "Remove posting", dataset: { act: "remove-posting" } }, "✕")));
   }
-  (txn?.postings.length ? txn.postings.map((p) => [p.account, p.amount]) : [["", ""], ["", ""]]).forEach(([a, m]) => addRow(a, m));
+  const initialPostings = parsed?.postings?.length
+    ? parsed.postings.map((p) => [p.account, p.amountText])
+    : txn?.postings.length
+      ? txn.postings.map((p) => [p.account, p.amount])
+      : [["", ""], ["", ""]];
+  initialPostings.forEach(([a, m]) => addRow(a, m));
 
   const readPostings = () => [...rows.children].map((r) => ({
     account: r.querySelector('[name="account"]').value.trim(),
@@ -61,17 +66,21 @@ export function mount({ root, params, close }) {
     for (const a of amounts) byCommodity.set(a.commodity, (byCommodity.get(a.commodity) ?? 0) + a.value);
     if (byCommodity.size > 1) return;                       // multi-commodity: let hledger decide
     const [commodity, sum] = [...byCommodity.entries()][0];
-    if (Math.abs(sum) > 0.005) {
-      el.textContent = `These postings differ by ${formatMoney(Math.abs(sum), { commodity, side: amounts[0].side, spaced: amounts[0].spaced, places: 2 })}.`;
+    const places = Math.max(2, ...amounts.map((a) => a.places ?? 0));
+    const eps = 0.5 * 10 ** -places;
+    if (Math.abs(sum) > eps) {
+      el.textContent = `These postings differ by ${formatMoney(Math.abs(sum), { commodity, side: amounts[0].side, spaced: amounts[0].spaced, places })}.`;
       el.hidden = false;
     }
   }
 
-  function showError(msg) {
+  function showError(msg, { fromEngine = false } = {}) {
     const el = slot("error");
     el.replaceChildren();
     el.hidden = !msg;
-    if (msg) el.append(h("strong", {}, "hledger said:"), h("pre", { class: "banner__pre" }, msg));
+    if (!msg) return;
+    if (fromEngine) el.append(h("strong", {}, "hledger said:"), h("pre", { class: "banner__pre" }, msg));
+    else el.append(h("span", {}, msg));
   }
 
   function setMode(next) {
@@ -85,13 +94,20 @@ export function mount({ root, params, close }) {
       }
     } else {
       const p = parseTxnText(raw.value);
-      if (p) {
-        form.elements.date.value = p.date;
-        form.elements.description.value = p.description;
-        rows.replaceChildren();
-        p.postings.forEach((x) => addRow(x.account, x.amountText));
-        if (!p.postings.length) { addRow(); addRow(); }
+      if (!p) {
+        for (const r of form.querySelectorAll('[name="mode"]')) r.checked = r.value === mode;
+        return showError("Start with a valid date before switching to Form mode (or stay in Raw text).");
       }
+      if (needsRawEditing(raw.value)) {
+        for (const r of form.querySelectorAll('[name="mode"]')) r.checked = r.value === mode;
+        return showError("This transaction has comments, tags, a status mark, a code, or a secondary date that Form mode can't keep. Stay in Raw text to keep them.");
+      }
+      form.elements.date.value = p.date;
+      form.elements.description.value = p.description;
+      rows.replaceChildren();
+      p.postings.forEach((x) => addRow(x.account, x.amountText));
+      if (!p.postings.length) { addRow(); addRow(); }
+      slot("notice").hidden = true;
     }
     mode = next;
     slot("pane-form").hidden = mode !== "form";
@@ -142,7 +158,7 @@ export function mount({ root, params, close }) {
     let error;
     try { error = await submit(text); } catch (err) { error = err?.message ?? String(err); }
     busy = false; submitBtn.disabled = false; submitBtn.textContent = label;
-    if (error) showError(error); else close(true);
+    if (error) showError(error, { fromEngine: true }); else close(true);
   });
 
   (mode === "raw" ? raw : form.elements.description).focus();

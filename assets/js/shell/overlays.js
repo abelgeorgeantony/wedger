@@ -17,7 +17,7 @@ export function toast(message, type = "info", ms = type === "error" ? 6000 : 350
   const root = overlayRoot();
   let stack = root.querySelector(".toast-stack");
   if (!stack) { stack = h("div", { class: "toast-stack", role: "status" }); root.append(stack); }
-  for (const old of stack.children) if (old.textContent === message) old.remove();   // no stacks of duplicates
+  for (const old of [...stack.children]) if (old.textContent === message) old.remove();   // no stacks of duplicates
   const el = h("div", { class: `toast toast--${type}` }, message);
   stack.append(el);
   setTimeout(() => el.remove(), ms);
@@ -147,9 +147,14 @@ export async function openTemplate(template, { controller, params = {}, label = 
   root.innerHTML = html;
   const d = showDialog(root, { label, wide });
   let api;
-  if (controller) {
-    const mod = await assets.module(controller);
-    api = await mod.mount?.({ root, params, close: d.close, assets });
+  try {
+    if (controller) {
+      const mod = await assets.module(controller);
+      api = await mod.mount?.({ root, params, close: d.close, assets });
+    }
+  } catch (err) {
+    d.close(null);
+    throw err;
   }
   const result = await d.done;
   api?.dispose?.();

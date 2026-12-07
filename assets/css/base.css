@@ -261,21 +261,6 @@ h4 {
   mask-image: url("../icons/close.svg");
 }
 
-.icon--search {
-  -webkit-mask-image: url("../icons/search.svg");
-  mask-image: url("../icons/search.svg");
-}
-
-.icon--filter {
-  -webkit-mask-image: url("../icons/filter.svg");
-  mask-image: url("../icons/filter.svg");
-}
-
-.icon--sort {
-  -webkit-mask-image: url("../icons/sort.svg");
-  mask-image: url("../icons/sort.svg");
-}
-
 .icon--plus {
   -webkit-mask-image: url("../icons/plus.svg");
   mask-image: url("../icons/plus.svg");
@@ -284,11 +269,6 @@ h4 {
 .icon--refresh {
   -webkit-mask-image: url("../icons/refresh.svg");
   mask-image: url("../icons/refresh.svg");
-}
-
-.icon--check {
-  -webkit-mask-image: url("../icons/check.svg");
-  mask-image: url("../icons/check.svg");
 }
 
 /* Icons added with this redesign are drawn inline (no extra files to ship). */
@@ -322,7 +302,8 @@ h4 {
   mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3 2.5 20h19z'/%3E%3Cpath d='M12 10v4m0 3v.01'/%3E%3C/svg%3E");
 }
 
-/* File-type icons are monochrome SVG masks. currentColor keeps them legible in both themes. */
+/* File-type icons are monochrome SVG masks. currentColor keeps them legible in both themes.
+ * The mask URL is supplied via --file-icon by assets/js/shell/file-icons.js (single source of truth). */
 .file-icon {
   display: inline-block;
   flex: none;
@@ -330,37 +311,14 @@ h4 {
   height: 1.15em;
   vertical-align: -0.2em;
   background-color: currentColor;
+  -webkit-mask-image: var(--file-icon);
+  mask-image: var(--file-icon);
   -webkit-mask-repeat: no-repeat;
   mask-repeat: no-repeat;
   -webkit-mask-position: center;
   mask-position: center;
   -webkit-mask-size: contain;
   mask-size: contain;
-}
-
-.file-icon--journal {
-  -webkit-mask-image: url("../icons/journal.svg");
-  mask-image: url("../icons/journal.svg");
-}
-
-.file-icon--csv {
-  -webkit-mask-image: url("../icons/csv.svg");
-  mask-image: url("../icons/csv.svg");
-}
-
-.file-icon--rules {
-  -webkit-mask-image: url("../icons/rules.svg");
-  mask-image: url("../icons/rules.svg");
-}
-
-.file-icon--timeclock {
-  -webkit-mask-image: url("../icons/timeclock.svg");
-  mask-image: url("../icons/timeclock.svg");
-}
-
-.file-icon--timedot {
-  -webkit-mask-image: url("../icons/timedot.svg");
-  mask-image: url("../icons/timedot.svg");
 }
 
 .tab__icon {
@@ -371,9 +329,11 @@ h4 {
 }
 
 .icon-google {
+  display: inline-block;
   width: 1.1rem;
   height: 1.1rem;
   flex: none;
+  background: url("../icons/google.svg") center / contain no-repeat;
 }
 
 .icon-btn {

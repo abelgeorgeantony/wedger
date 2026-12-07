@@ -99,8 +99,8 @@ test("bindReports runs hledger reports on the viewer's text, by file name, with 
   for (const format of ["timeclock", "timedot"]) {
     w.document.body.innerHTML = html(MENUS[format]);
     const bar = w.document.querySelector(".menubar");
-    const runs = [], exports = []; let closed = 0;
-    const host = { reports: { run: (type, o) => runs.push([type, o]) }, actions: { export: (n) => exports.push(n) } };
+    const runs = [], downloads = []; let closed = 0;
+    const host = { reports: { run: (type, o) => runs.push([type, o]) }, download: (n, t) => downloads.push([n, t]) };
     bindReports(bar, { menu: { close: () => closed++ }, host, getText: () => "THE CURRENT TEXT", getName: () => `log.${format}` });
     bar.querySelector("[name=query]").value = "  date:thismonth acct:work ";
     bar.querySelector('[data-report="balance"]').dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
@@ -110,6 +110,6 @@ test("bindReports runs hledger reports on the viewer's text, by file name, with 
     assert.deepEqual(runs[0][1], { file: `log.${format}`, text: "THE CURRENT TEXT", query: "date:thismonth acct:work", label: "Balance" });
     assert.equal(runs[1][1].label, "Print", "the Print entry keeps its own label");
     bar.querySelector("[data-file-action=download]").dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
-    assert.deepEqual(exports, [`log.${format}`], "Download this file still exports the original file");
+    assert.deepEqual(downloads, [[`log.${format}`, "THE CURRENT TEXT"]], "Download this file exports the viewer's current text");
   }
 });

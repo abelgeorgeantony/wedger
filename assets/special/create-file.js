@@ -38,7 +38,12 @@ export async function mount({ root, view, host, assets }) {
   templates = await assets.json("special/templates.json");
   renderTemplates();
 
-  grid.addEventListener("change", (e) => { selected = e.target.value; renderTemplates(); });
+  grid.addEventListener("change", (e) => {
+    selected = e.target.value;
+    for (const card of grid.querySelectorAll(".template-card")) {
+      card.classList.toggle("is-selected", card.querySelector("input")?.value === selected);
+    }
+  });
   form.elements.ext.addEventListener("change", () => { paintInfo(); renderTemplates(); });
   form.elements.name.addEventListener("input", () => showError(null));
 

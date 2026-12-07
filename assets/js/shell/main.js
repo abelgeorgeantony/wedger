@@ -6,7 +6,7 @@ import { engine } from "./engine.js";
 import { editors } from "./editor-service.js";
 import { initSidebar } from "./sidebar.js";
 import { shortcuts } from "./keyboard-shortcuts.js";
-import { fileUri, parseUri } from "./core.js";
+import { fileUri, parseUri, extOf } from "./core.js";
 
 const $ = (id) => document.getElementById(id);
 const TABS_KEY = "wedger_open_tabs";
@@ -58,11 +58,12 @@ async function restoreTabs() {
     const { scheme, path } = parseUri(uri);
     return scheme === "wedger" ? !!registry.resolve(uri) : scheme === "file" && host.files.exists(path);
   };
-  const uris = host.settings.get("restoreTabs") ? (saved?.open ?? []).filter((u) => typeof u === "string" && valid(u)) : [];
+  const rawOpen = Array.isArray(saved?.open) ? saved.open : [];
+  const uris = host.settings.get("restoreTabs") ? rawOpen.filter((u) => typeof u === "string" && valid(u)) : [];
   if (!uris.length) { await editors.open("wedger:welcome"); return; }
   // Tabs are added synchronously (so their order is kept) and mount in parallel.
   await Promise.all(uris.map((uri) => editors.open(uri, { focus: false })));
-  await editors.open(valid(saved.active) ? saved.active : uris[0]);
+  await editors.open(typeof saved?.active === "string" && valid(saved.active) ? saved.active : uris[0]);
 }
 
 async function boot() {
@@ -85,9 +86,10 @@ async function boot() {
         const [oldUri, newUri] = [fileUri(ev.oldName), fileUri(ev.name)];
         const tab = editors.tabs.find((t) => t.uri === oldUri);
         editors.retarget(oldUri, newUri, ev.name);
-        // Renaming across kinds (e.g. work.journal -> work.timeclock) needs a different viewer: save, close, reopen.
+        // Renaming across kinds (e.g. work.journal -> work.timeclock, or bank.csv <-> bank.journal) needs a fresh viewer: save, close, reopen.
         const wanted = registry.resolve(newUri);
-        if (tab && wanted && tab.contrib?.viewType !== wanted.viewType) {
+        const crossedJournal = (extOf(ev.oldName) === ".journal") !== (extOf(ev.name) === ".journal");
+        if (tab && wanted && (tab.contrib?.viewType !== wanted.viewType || crossedJournal)) {
           const focus = editors.activeId === tab.id;
           Promise.resolve(tab.instance?.save?.()).catch(() => { }).then(() => editors.close(tab.id, { force: true })).then(() => editors.open(newUri, { focus }));
         }
@@ -106,6 +108,7 @@ async function boot() {
     $("editor-empty").querySelectorAll("[data-open]").forEach((b) => b.addEventListener("click", () => host.open(b.dataset.open)));
 
     await restoreTabs();
+    editors.on("opened", saveTabs);
     editors.on("activechange", saveTabs);
     editors.on("closed", saveTabs);
     editors.on("reordered", saveTabs);

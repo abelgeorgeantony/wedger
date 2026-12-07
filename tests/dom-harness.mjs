@@ -14,7 +14,7 @@ async function create() {
   try { ({ JSDOM } = await import("jsdom")); } catch { return null; }
   const dom = new JSDOM("<!doctype html><body></body>", { url: "http://localhost/", pretendToBeVisual: true });
   const w = dom.window;
-  for (const k of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "CustomEvent", "KeyboardEvent", "MouseEvent", "MutationObserver", "getComputedStyle", "DOMRect", "Range", "Selection", "HTMLInputElement", "HTMLTextAreaElement", "requestAnimationFrame", "cancelAnimationFrame"]) {
+  for (const k of ["window", "Window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "CustomEvent", "KeyboardEvent", "MouseEvent", "MutationObserver", "getComputedStyle", "DOMRect", "Range", "Selection", "HTMLInputElement", "HTMLTextAreaElement", "requestAnimationFrame", "cancelAnimationFrame"]) {
     try { Object.defineProperty(globalThis, k, { value: w[k], configurable: true, writable: true }); } catch { /* read-only on this node version */ }
   }
   globalThis.CSS = w.CSS = { escape: (v) => String(v).replace(/[^\w-]/g, "\\$&"), supports: () => false };   // jsdom has no CSS namespace

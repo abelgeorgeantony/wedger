@@ -174,6 +174,9 @@ export function createTimeShell({ root, view, host, kind, menubar, render, onMen
   }
   slot("status-issues").addEventListener("click", () => { issuesOpen = !issuesOpen; renderStatus(); });
 
+  const syncHeading = () => { const h1 = slot("heading"); if (h1) h1.textContent = name(); };
+  syncHeading();
+
   /* ----- modes ----- */
   function setMode(next) {
     mode = next === "raw" ? "raw" : "rendered";
@@ -183,7 +186,7 @@ export function createTimeShell({ root, view, host, kind, menubar, render, onMen
     for (const el of menubar.querySelectorAll("[data-needs=rendered]")) el.disabled = mode !== "rendered";
     menu.close();
     if (mode === "rendered") { if (stale) renderNow(); }
-    else { ta.value = session.text; requestAnimationFrame(() => editor.refresh()); updatePos(); }
+    else { ta.value = session.text; requestAnimationFrame(() => { if (!disposed) editor.refresh(); }); updatePos(); }
     renderStatus();
     shell.emit("mode", mode);
   }
@@ -194,7 +197,7 @@ export function createTimeShell({ root, view, host, kind, menubar, render, onMen
     setMode("raw");
     const line = session.model.lines[n - 1];
     if (!line) return;
-    requestAnimationFrame(() => { editor.refresh(); editor.setSelection(line.start, line.end); editor.focus(); updatePos(); });
+    requestAnimationFrame(() => { if (disposed) return; editor.refresh(); editor.setSelection(line.start, line.end); editor.focus(); updatePos(); });
   }
 
   /* ----- housekeeping ----- */
@@ -207,6 +210,7 @@ export function createTimeShell({ root, view, host, kind, menubar, render, onMen
     host.settings.on("autoSave", renderStatus),
     host.sync.on("changed", renderStatus),
     host.auth.on("changed", renderStatus),
+    host.files.on("changed", (ev) => { if (ev.kind === "rename") syncHeading(); }),
     () => { window.removeEventListener("pagehide", flushNow); document.removeEventListener("visibilitychange", onHidden); },
   ];
 
@@ -219,7 +223,7 @@ export function createTimeShell({ root, view, host, kind, menubar, render, onMen
       if (!res.ok) { host.notify(res.error, "error"); return false; }
       return true;
     },
-    onShow() { editor.refresh(); setMode(mode); if (mode === "raw") { editor.focus(); updatePos(); } shell.emit("show"); },
+    onShow() { syncHeading(); editor.refresh(); setMode(mode); if (mode === "raw") { editor.focus(); updatePos(); } shell.emit("show"); },
     onHide() { session.flush(); shell.emit("hide"); },
     save: () => session.save(),
     dispose() {

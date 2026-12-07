@@ -47,10 +47,16 @@ export async function startApp() {
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://localhost:${server.address().port}`;
-  const browser = await chromium.launch({
-    executablePath: process.env.WEDGER_CHROMIUM_PATH || undefined,
-    args: (process.env.WEDGER_CHROMIUM_ARGS ?? "").split(" ").filter(Boolean),
-  });
+  let browser;
+  try {
+    browser = await chromium.launch({
+      executablePath: process.env.WEDGER_CHROMIUM_PATH || undefined,
+      args: (process.env.WEDGER_CHROMIUM_ARGS ?? "").split(" ").filter(Boolean),
+    });
+  } catch (err) {
+    server.close();
+    throw err;
+  }
 
   /** files: { name: text }.  opts: { width, height, fontPx, theme, reducedMotion }. Resolves { page, close }. */
   async function open(files, opts = {}) {

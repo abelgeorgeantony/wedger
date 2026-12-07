@@ -72,7 +72,11 @@ class Settings extends Emitter {
   set(name, value) {
     const def = SCHEMA[name];
     if (!def) throw new Error(`Unknown setting "${name}".`);
-    if (def.type === "number") value = Math.min(def.max ?? Infinity, Math.max(def.min ?? -Infinity, Math.round(Number(value))));
+    if (def.type === "bool") value = Boolean(value);
+    if (def.type === "number") {
+      const n = Number(value);
+      value = Number.isFinite(n) ? Math.min(def.max ?? Infinity, Math.max(def.min ?? -Infinity, Math.round(n))) : defaultOf(def);
+    }
     if (def.type === "string" && def.options && !def.options.includes(value)) value = defaultOf(def);
     if (this.#values[name] === value) return;
     this.#values[name] = value;
@@ -88,6 +92,20 @@ class Settings extends Emitter {
 
 /* --------------------------------------------------------------------- files */
 const KNOWN_EXTS = [".journal", ".timeclock", ".timedot", ".csv", ".rules"];
+const MAX_FILENAME = 100;
+
+/** Builds `<base><suffix><ext>` truncated to MAX_FILENAME so duplicate/import names never exceed the length cap. */
+function suffixedName(name, suffix, exists) {
+  const ext = extOf(name);
+  const rawBase = name.slice(0, name.length - ext.length);
+  const fit = (tag) => {
+    const maxBase = Math.max(1, MAX_FILENAME - ext.length - tag.length);
+    return `${rawBase.slice(0, maxBase)}${tag}${ext}`;
+  };
+  let candidate = fit(suffix), n = 2;
+  while (exists(candidate)) candidate = fit(`${suffix}-${n++}`);
+  return candidate;
+}
 
 /** Files live in localStorage (per signed-in user, see storage.js) and are mirrored into the engine. */
 class Files extends Emitter {
@@ -99,7 +117,12 @@ class Files extends Emitter {
     for (const name of StorageManager.listLocalFiles()) {
       const meta = StorageManager.getLocalFileMetadata(name);
       if (!meta) continue;
-      this.#items.set(name, { name, content: meta.content ?? "", modified: Date.parse(meta.modifiedTime) || 0, driveId: null });
+      this.#items.set(name, {
+        name,
+        content: meta.content ?? "",
+        modified: Date.parse(meta.modifiedTime) || 0,
+        driveId: meta.driveId ?? null,
+      });
     }
     if (!silent) this.emit("changed", { kind: "reload" });
   }
@@ -123,24 +146,25 @@ class Files extends Emitter {
   validateName(name, { ignore = null } = {}) {
     if (!name) return "Filename cannot be empty.";
     if (/[\\/]/.test(name)) return "Filename cannot contain slashes.";
-    if (/['"<>|?*]/.test(name)) return "Filename cannot contain quotes or any of < > | ? *.";
+    if (/['":<>|?*]/.test(name)) return "Filename cannot contain quotes, colons, or any of < > | ? *.";
     if (name.startsWith(".")) return "Filename cannot start with a dot.";
-    if (name.length > 100) return "Filename is too long.";
+    if (name.length > MAX_FILENAME) return "Filename is too long.";
     if (!KNOWN_EXTS.includes(extOf(name))) return `Use one of: ${KNOWN_EXTS.join(", ")}`;
     if (name !== ignore && this.#items.has(name)) return `A file named "${name}" already exists.`;
     return null;
   }
 
-  #persist(name, content) {
-    try { StorageManager.saveLocalFile(name, content); }
+  #persist(name, content, forcedTime = null, meta = null) {
+    try { StorageManager.saveLocalFile(name, content, forcedTime, meta); }
     catch (err) { throw new Error(err?.name === "QuotaExceededError" ? "This device's browser storage is full, so the file couldn't be saved." : `Couldn't save "${name}": ${err?.message ?? err}`); }
   }
 
   create(name, content = "") {
     const err = this.validateName(name);
     if (err) throw new Error(err);
-    this.#persist(name, content);
-    this.#items.set(name, { name, content, modified: Date.now(), driveId: null });
+    const now = Date.now();
+    this.#persist(name, content, new Date(now).toISOString(), { driveId: null, syncedModifiedTime: null, dirty: true });
+    this.#items.set(name, { name, content, modified: now, driveId: null });
     this.emit("changed", { kind: "create", name });
     return this.get(name);
   }
@@ -148,8 +172,9 @@ class Files extends Emitter {
     const f = this.#items.get(name);
     if (!f) throw new Error(`"${name}" was not found.`);
     if (f.content === content) return;
-    this.#persist(name, content);
-    f.content = content; f.modified = Date.now();
+    const now = Date.now();
+    this.#persist(name, content, new Date(now).toISOString());
+    f.content = content; f.modified = now;
     this.emit("changed", { kind: "write", name });
   }
   rename(oldName, newName) {
@@ -158,10 +183,16 @@ class Files extends Emitter {
     const err = this.validateName(newName, { ignore: oldName });
     if (err) throw new Error(err);
     if (newName === oldName) return;
-    this.#persist(newName, f.content);
+    const prevMeta = StorageManager.getLocalFileMetadata(oldName);
+    const keepTime = prevMeta?.modifiedTime || (f.modified ? new Date(f.modified).toISOString() : new Date().toISOString());
+    this.#persist(newName, f.content, keepTime, {
+      driveId: f.driveId ?? prevMeta?.driveId ?? null,
+      syncedModifiedTime: prevMeta?.syncedModifiedTime ?? null,
+      dirty: prevMeta?.dirty ?? false,
+    });
     StorageManager.deleteLocalFile(oldName);
     this.#items.delete(oldName);
-    this.#items.set(newName, { ...f, name: newName });
+    this.#items.set(newName, { ...f, name: newName, modified: Date.parse(keepTime) || f.modified });
     this.emit("changed", { kind: "rename", name: newName, oldName, driveId: f.driveId });
   }
   remove(name) {
@@ -173,9 +204,8 @@ class Files extends Emitter {
   }
   duplicate(name) {
     const f = this.#items.get(name);
-    const ext = extOf(name), base = name.slice(0, name.length - ext.length);
-    let copy = `${base}-copy${ext}`, n = 2;
-    while (this.#items.has(copy)) copy = `${base}-copy-${n++}${ext}`;
+    if (!f) throw new Error(`"${name}" was not found.`);
+    const copy = suffixedName(name, "-copy", (c) => this.#items.has(c));
     return this.create(copy, f.content);
   }
 
@@ -240,13 +270,31 @@ class Auth extends Emitter {
   }
 
   async signOut() {
-    await sync.flush().catch(() => { });
+    if (!this.#user) return true;
+    const savedAll = editors?.saveAllFiles ? await editors.saveAllFiles() : true;
+    const res = await sync.flush();
+    if (!savedAll || !res.ok || sync.pending > 0) {
+      const n = sync.pending;
+      const discard = await overlays.confirm({
+        title: "Some changes haven't synced to Drive",
+        message: `${!savedAll ? "Some open tabs couldn't be saved. " : ""}${n ? `${n} ${n === 1 ? "change still hasn't" : "changes still haven't"} uploaded to Google Drive. ` : ""}Signing out removes the copies on this device, so unsynced changes will be permanently lost. Cancel to stay signed in and download a backup first.`,
+        confirmLabel: "Sign out and discard", danger: true,
+      });
+      if (!discard) return false;
+    }
     this.#becomeGuest("Logged out. Your files are still in Google Drive.");
+    return true;
   }
 
-  /** The token couldn't be renewed. Same local cleanup as sign-out: the sidebar must not keep that account's files. */
+  /** The token couldn't be renewed. Keep local copies safe if unsynced changes exist; otherwise clear local account data. */
   expire() {
     if (!this.#user) return;
+    if (sync.pending > 0) {
+      StorageManager.clearTokenOnly();
+      overlays.toast("Your Google session expired, but you have unsynced local changes. Sign in again to upload them (nothing was deleted).", "error");
+      sync.emit("changed");
+      return;
+    }
     this.#becomeGuest("Your Google session expired. Copies on this device were removed. Sign in again to bring them back from Drive.", "error");
   }
 
@@ -259,13 +307,7 @@ class Auth extends Emitter {
     for (const name of names) {
       const g = this.guestFiles().find((f) => f.name === name);
       if (!g) continue;
-      let target = name;
-      if (files.exists(target)) {                       // don't overwrite what's already in the account
-        const ext = extOf(name), base = name.slice(0, name.length - ext.length);
-        let n = 1;
-        target = `${base}-guest${ext}`;
-        while (files.exists(target)) target = `${base}-guest-${++n}${ext}`;
-      }
+      const target = files.exists(name) ? suffixedName(name, "-guest", (c) => files.exists(c)) : name;
       try {
         files.create(target, g.content);                // the normal sync queue uploads it to Drive
         StorageManager.deleteGuestFile(name);           // only removed after the copy is saved
@@ -294,17 +336,22 @@ const is401 = (e) => /401/.test(e?.message ?? "");
 class Sync extends Emitter {
   lastSync = null;
   syncing = false;
-  #queue = new Set();               // names with changes Drive hasn't seen yet
+  #queue = new Set();               // names with content changes Drive hasn't seen yet
+  #renames = new Map();             // name -> driveId needing a Drive rename
+  #deletes = new Set();             // driveIds needing a Drive delete
+  #inflightRenames = new Map();     // oldName -> newName for files renamed while saveToDrive is in flight
+  #inflightDeleted = new Set();     // names deleted while saveToDrive is in flight
   #errors = new Map();              // name -> message
   #timer = null;
   #running = null;
   #reconciling = false;             // a full Drive sync is in flight (Drive ids aren't known yet)
+  #reconcilePromise = null;
   loadError = null;                   // set when the full Drive load fails, cleared when it starts again
   get loading() { return this.#reconciling; }
 
   attach() {
     files.on("changed", (ev) => this.#onFile(ev));
-    settings.onChange("syncAuto", (on) => { if (on && this.#queue.size) this.#schedule(); this.emit("changed"); });
+    settings.onChange("syncAuto", (on) => { if (on && this.pending) this.#schedule(); this.emit("changed"); });
   }
 
   /** "local" (not signed in) | "pending" | "synced" | "error" */
@@ -313,38 +360,56 @@ class Sync extends Emitter {
     if (this.#errors.has(name)) return "error";
     const f = files.get(name);
     if (!f) return "local";
-    return this.#queue.has(name) || !f.driveId ? "pending" : "synced";
+    return this.#queue.has(name) || this.#renames.has(name) || !f.driveId ? "pending" : "synced";
   }
   errorOf(name) { return this.#errors.get(name) ?? null; }
-  get pending() { return this.#queue.size; }
+  get pending() { return new Set([...this.#queue, ...this.#renames.keys()]).size + this.#deletes.size; }
 
   reset() {
     clearTimeout(this.#timer);
-    this.#queue.clear(); this.#errors.clear(); this.lastSync = null; this.loadError = null;
+    this.#queue.clear(); this.#renames.clear(); this.#deletes.clear();
+    this.#inflightRenames.clear(); this.#inflightDeleted.clear();
+    this.#errors.clear(); this.lastSync = null; this.loadError = null;
     this.emit("changed");
   }
 
   #onFile(ev) {
     if (!auth.user) return;
     if (ev.kind === "create" || ev.kind === "write") {
+      this.#inflightDeleted.delete(ev.name);
       this.#queue.add(ev.name);
       this.#errors.delete(ev.name);
       this.#schedule();
     } else if (ev.kind === "rename") {
       const wasQueued = this.#queue.delete(ev.oldName);
+      const pendingDriveId = this.#renames.get(ev.oldName) ?? ev.driveId;
+      this.#renames.delete(ev.oldName);
       this.#errors.delete(ev.oldName);
-      if (ev.driveId) {
-        this.#withAuth(() => StorageManager.renameInDrive(ev.driveId, ev.name))
-          .catch((e) => { this.#errors.set(ev.name, `Couldn't rename it in Drive (${e.message}).`); this.emit("changed"); });
+      if (this.#running) {
+        // Track chained renames while an upload for the old name may be in flight.
+        let tracked = false;
+        for (const [orig, cur] of this.#inflightRenames) {
+          if (cur === ev.oldName) { this.#inflightRenames.set(orig, ev.name); tracked = true; }
+        }
+        if (!tracked) this.#inflightRenames.set(ev.oldName, ev.name);
       }
-      if (!ev.driveId || wasQueued) this.#queue.add(ev.name);       // still has changes Drive hasn't seen
+      if (pendingDriveId) this.#renames.set(ev.name, pendingDriveId);
+      if (!pendingDriveId || wasQueued) this.#queue.add(ev.name);
       this.#schedule();
     } else if (ev.kind === "remove") {
       this.#queue.delete(ev.name);
+      const pendingDriveId = this.#renames.get(ev.name) ?? ev.driveId;
+      this.#renames.delete(ev.name);
       this.#errors.delete(ev.name);
-      if (ev.driveId) {
-        this.#withAuth(() => StorageManager.deleteFromDrive(ev.driveId))
-          .catch((e) => overlays.toast(`"${ev.name}" was removed here but couldn't be removed from Drive (${e.message}).`, "error"));
+      if (this.#running) {
+        this.#inflightDeleted.add(ev.name);
+        for (const [orig, cur] of this.#inflightRenames) {
+          if (cur === ev.name) { this.#inflightRenames.delete(orig); this.#inflightDeleted.add(orig); }
+        }
+      }
+      if (pendingDriveId) {
+        this.#deletes.add(pendingDriveId);
+        this.#schedule();
       }
     }
     this.emit("changed");
@@ -367,35 +432,93 @@ class Sync extends Emitter {
     }
   }
 
-  /** Uploads everything queued. Safe to call any time. */
-  flush() {
+  /** Runs all queued Drive mutations (deletes, renames, uploads). Returns { ok, failedCount }. */
+  async flush() {
+    if (this.#reconcilePromise) await this.#reconcilePromise.catch(() => { });
     if (this.#running) return this.#running;
-    if (!auth.user || !this.#queue.size) return Promise.resolve();
-    if (this.#reconciling) return Promise.resolve();                // syncAll() flushes when it's done; uploading now could duplicate files
+    if (!auth.user || !this.pending) return { ok: true, failedCount: 0 };
+    clearTimeout(this.#timer);
     this.#running = (async () => {
       this.syncing = true; this.emit("changed");
-      let failed = false;
+      let failedCount = 0;
+
+      // 1. Deletes first (frees names / avoids recreating removed files)
+      for (const driveId of [...this.#deletes]) {
+        try {
+          await this.#withAuth(() => StorageManager.deleteFromDrive(driveId));
+          this.#deletes.delete(driveId);
+        } catch (e) {
+          failedCount++;
+          if (!auth.user) break;
+          console.error("Drive delete failed for", driveId, e);
+        }
+      }
+
+      // 2. Renames before content uploads (so uploads patch the renamed Drive file)
+      for (const [name, driveId] of [...this.#renames]) {
+        if (!files.exists(name)) { this.#renames.delete(name); continue; }
+        try {
+          const res = await this.#withAuth(() => StorageManager.renameInDrive(driveId, name));
+          this.#renames.delete(name);
+          this.#errors.delete(name);
+          if (!this.#queue.has(name)) StorageManager.markLocalSynced(name, res?.id ?? driveId, res?.modifiedTime ?? null);
+        } catch (e) {
+          failedCount++;
+          if (!auth.user) break;
+          console.error("Drive rename failed for", name, e);
+          this.#errors.set(name, `Couldn't rename it in Drive (${e.message}).`);
+        }
+      }
+
+      // 3. Content uploads (handling mid-upload deletes or renames safely)
       for (const name of [...this.#queue]) {
         const f = files.get(name);
         if (!f) { this.#queue.delete(name); continue; }
         try {
           const res = await this.#withAuth(() => StorageManager.saveToDrive(name, f.content, f.driveId));
-          files.setMeta(name, { driveId: res.id });
-          if (files.get(name)?.modified === f.modified) this.#queue.delete(name);   // edited again meanwhile? stays queued
+          if (this.#inflightDeleted.has(name)) {
+            this.#inflightDeleted.delete(name);
+            this.#queue.delete(name);
+            if (res?.id) this.#deletes.add(res.id);
+            continue;
+          }
+          const renamedTo = this.#inflightRenames.get(name);
+          if (renamedTo) {
+            this.#inflightRenames.delete(name);
+            this.#queue.delete(name);
+            if (files.exists(renamedTo)) {
+              files.setMeta(renamedTo, { driveId: res.id });
+              this.#renames.set(renamedTo, res.id);
+            } else if (res?.id) {
+              this.#deletes.add(res.id);
+            }
+            continue;
+          }
+          const stillSame = files.get(name)?.content === f.content;
+          const syncedTime = res?.modifiedTime ? Date.parse(res.modifiedTime) : f.modified;
+          files.setMeta(name, { driveId: res.id, ...(stillSame && Number.isFinite(syncedTime) ? { modified: syncedTime } : {}) });
+          if (stillSame) {
+            StorageManager.markLocalSynced(name, res.id, res?.modifiedTime ?? null);
+            this.#queue.delete(name);
+          }
           this.#errors.delete(name);
         } catch (e) {
-          failed = true;
+          failedCount++;
           if (!auth.user) break;                                        // session expired
           console.error("Drive upload failed for", name, e);
           this.#errors.set(name, `Couldn't upload to Drive (${e.message}).`);
         }
       }
-      if (!failed) this.lastSync = Date.now();
+
+      this.#inflightRenames.clear();
+      this.#inflightDeleted.clear();
+      if (!failedCount) this.lastSync = Date.now();
       this.syncing = false;
       this.#running = null;
       this.emit("changed");
-      if (failed && auth.user) this.#timer = setTimeout(() => this.flush(), 30000);   // try again later
-      else if (this.#queue.size) this.#schedule();
+      if (failedCount && auth.user && settings.get("syncAuto")) this.#timer = setTimeout(() => this.flush(), 30000);
+      else if (this.pending && settings.get("syncAuto")) this.#schedule();
+      return { ok: failedCount === 0, failedCount };
     })();
     return this.#running;
   }
@@ -403,27 +526,37 @@ class Sync extends Emitter {
   /** Full two-way reconcile with Drive (on sign-in, and from the "Sync now" button). */
   async syncAll() {
     if (!auth.user || this.syncing || this.#reconciling) return;
+    const syncEmail = auth.user.email;
     this.syncing = true; this.#reconciling = true; this.loadError = null; this.emit("changed");
-    try {
-      const results = await this.#withAuth(() => StorageManager.syncAllDriveFiles());
-      files.reconcile(results);
-      for (const r of results) {
-        if (r.status === "error") this.#errors.set(r.name, r.error ?? "Couldn't download it from Drive.");
-        else this.#errors.delete(r.name);
-        if (r.status === "synced_local_newer") this.#queue.add(r.name);
+    this.#reconcilePromise = (async () => {
+      try {
+        const results = await this.#withAuth(() => StorageManager.syncAllDriveFiles());
+        if (!auth.user || auth.user.email !== syncEmail || !results) return;
+        files.reconcile(results);
+        let dupNames = [];
+        for (const r of results) {
+          if (r.status === "error") this.#errors.set(r.name, r.error ?? "Couldn't download it from Drive.");
+          else this.#errors.delete(r.name);
+          if (r.status === "synced_local_newer") this.#queue.add(r.name);
+          if (r.duplicates > 0) dupNames.push(r.name);
+        }
+        if (dupNames.length) {
+          overlays.toast(`Duplicate files with the same name in Google Drive (${dupNames.join(", ")}). Keeping the newest copy.`, "info");
+        }
+        this.lastSync = Date.now();
+      } catch (e) {
+        console.error("Drive sync failed", e);
+        if (auth.user) {
+          this.loadError = "Couldn't load your files from Drive.";
+          overlays.toast("Couldn't reach Google Drive. Working offline; changes will sync later.", "error");
+        }
+      } finally {
+        this.syncing = false; this.#reconciling = false; this.#reconcilePromise = null;
+        this.emit("changed");
       }
-      this.lastSync = Date.now();
-    } catch (e) {
-      console.error("Drive sync failed", e);
-      if (auth.user) {
-        this.loadError = "Couldn't load your files from Drive.";
-        overlays.toast("Couldn't reach Google Drive. Working offline; changes will sync later.", "error");
-      }
-    } finally {
-      this.syncing = false; this.#reconciling = false;
-      this.emit("changed");
-    }
-    if (this.#queue.size) this.flush();
+      if (this.pending && auth.user && settings.get("syncAuto")) this.flush();
+    })();
+    return this.#reconcilePromise;
   }
   refresh() { return this.syncAll(); }
 }
@@ -563,7 +696,15 @@ export const host = {
     files.on("changed", (ev) => {
       if (ev.kind === "reload") engine.replaceAllFiles(files.contents());
       else if (ev.kind === "create" || ev.kind === "write") engine.setFile(ev.name, files.get(ev.name).content);
-      else if (ev.kind === "rename") { engine.removeFile(ev.oldName); engine.setFile(ev.name, files.get(ev.name).content); }
+      else if (ev.kind === "rename") {
+        engine.removeFile(ev.oldName);
+        engine.setFile(ev.name, files.get(ev.name).content);
+        let moved = false;
+        for (const e of reports.entries) {
+          if (e.file === ev.oldName) { e.file = ev.name; moved = true; }
+        }
+        if (moved) reports.emit("changed");
+      }
       else if (ev.kind === "remove") engine.removeFile(ev.name);
     });
     sync.attach();

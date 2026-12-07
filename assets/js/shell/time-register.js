@@ -141,7 +141,8 @@ export function postingHaystack(p, day) {
 export function dotView(model, { filters = {}, compiled = null, query = "", sort = DEFAULT_DOT_SORT }) {
   const { f, issues } = effectiveFilters(filters);
   const q = String(query ?? "").trim();
-  const grouped = !!DOT_SORTS[sort]?.grouped;
+  const key = DOT_SORTS[sort] ? sort : DEFAULT_DOT_SORT;
+  const grouped = !!DOT_SORTS[key]?.grouped;
   if (q && compiled && !compiled.ok) return { days: grouped ? [] : null, rows: [], grouped, issues, invalidSearch: true };
 
   const narrowing = !!(f.account || f.project || q);          // an empty day only shows while nothing but dates narrows the list
@@ -171,7 +172,7 @@ export function dotView(model, { filters = {}, compiled = null, query = "", sort
       "duration-asc": (a, b) => durKey(a).cmp(durKey(b)) || dateOf(b).localeCompare(dateOf(a)) || a.line - b.line,
       "account-asc": (a, b) => a.account.localeCompare(b.account) || dateOf(b).localeCompare(dateOf(a)) || a.line - b.line,
       "account-desc": (a, b) => b.account.localeCompare(a.account) || dateOf(b).localeCompare(dateOf(a)) || a.line - b.line,
-    }[sort];
+    }[key];
     return { days: null, rows: [...shown].sort(cmp), grouped, issues, invalidSearch: false };
   }
 
@@ -192,7 +193,7 @@ export function dotView(model, { filters = {}, compiled = null, query = "", sort
   });
   for (const day of days) day.seconds = secondsOf(day.postings);
   const dated = days.filter((d) => d.date), undated = days.filter((d) => !d.date);
-  dated.sort((a, b) => (sort === "date-desc" ? b.date.localeCompare(a.date) : a.date.localeCompare(b.date)));
+  dated.sort((a, b) => (key === "date-desc" ? b.date.localeCompare(a.date) : a.date.localeCompare(b.date)));
   days = [...dated, ...undated];
   return { days, rows: days.flatMap((d) => d.postings), grouped, issues, invalidSearch: false };
 }

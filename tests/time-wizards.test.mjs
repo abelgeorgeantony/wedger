@@ -12,29 +12,27 @@ const templates = JSON.parse(readFileSync(new URL("../assets/special/templates.j
 const ev = (t) => new window.Event(t, { bubbles: true, cancelable: true });
 const names = (m) => [...m.root.querySelectorAll(".template-card__name")].map((e) => e.textContent);
 
-test("create file: .timeclock and .timedot offer their own templates, never the journal ones", { skip }, async () => {
+test("create file: .timeclock and .timedot only offer Blank, never the journal templates", { skip }, async () => {
   const m = await mountSpecial("create-file", { assetsJson: { "special/templates.json": templates } });
   const setExt = (v) => { m.form.elements.ext.value = v; m.form.elements.ext.dispatchEvent(ev("change")); };
   setExt(".timeclock");
-  assert.ok(names(m).includes("Timeclock starter") && names(m).includes("Blank"));
-  assert.ok(!names(m).some((n) => ["Personal finances", "Household budget", "Timedot starter"].includes(n)), names(m).join());
+  assert.deepEqual(names(m), ["Blank"]);
   setExt(".timedot");
-  assert.ok(names(m).includes("Timedot starter") && names(m).includes("Project tracker") && names(m).includes("Time by type"));
-  assert.ok(!names(m).includes("Timeclock starter"));
+  assert.deepEqual(names(m), ["Blank"]);
   setExt(".journal");
-  assert.ok(!names(m).some((n) => /Timeclock|Timedot|Project tracker/.test(n)));
+  assert.ok(names(m).includes("Blank") && names(m).includes("Personal finance") && names(m).includes("Household budget"));
 });
 
-test("create file: choosing a time template writes a valid file, opens it and closes the wizard", { skip }, async () => {
-  for (const [ext, id] of [[".timeclock", "timeclock-starter"], [".timedot", "timedot-starter"]]) {
+test("create file: creating a .timeclock or .timedot file writes it, opens it and closes the wizard", { skip }, async () => {
+  for (const ext of [".timeclock", ".timedot"]) {
     const m = await mountSpecial("create-file", { assetsJson: { "special/templates.json": templates } });
     m.form.elements.ext.value = ext; m.form.elements.ext.dispatchEvent(ev("change"));
-    const radio = m.root.querySelector(`input[name=template][value=${id}]`);
+    const radio = m.root.querySelector("input[name=template][value=blank]");
     radio.checked = true; radio.dispatchEvent(ev("change"));
     m.form.elements.name.value = "log";
     m.form.dispatchEvent(ev("submit"));
     await wait(10);
-    const expected = resolveTemplate(templates.find((t) => t.id === id), new Date().getFullYear());
+    const expected = resolveTemplate(templates.find((t) => t.id === "blank"), new Date().getFullYear());
     assert.deepEqual(m.raw.files.creates, [[`log${ext}`, expected]]);
     assert.deepEqual(m.raw.opened, [`file:log${ext}`]);
     assert.equal(m.closed.length, 1);

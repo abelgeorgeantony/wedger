@@ -27,7 +27,7 @@ export function initMenubar(bar, { onOpen } = {}) {
     if (getComputedStyle(panel).position === "fixed") return;       // phones: full-width sheet
     const r = panel.getBoundingClientRect();
     const overflow = r.right - (window.innerWidth - 8);
-    if (overflow > 0) panel.style.left = `${-overflow}px`;
+    if (overflow > 0) panel.style.left = `${-Math.min(overflow, Math.max(0, r.left - 8))}px`;
   }
 
   function close({ restoreFocus = false } = {}) {

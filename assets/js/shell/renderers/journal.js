@@ -97,7 +97,7 @@ export default {
       const { line, col } = editor.getCursor();
       el.textContent = `Ln ${line}, Col ${col}`;
     }
-    const showEditor = () => requestAnimationFrame(() => editor.refresh());      // CodeMirror measures 0 inside a hidden pane
+    const showEditor = () => requestAnimationFrame(() => { if (!disposed) editor.refresh(); });      // CodeMirror measures 0 inside a hidden pane
     ta.value = text;
     ta.addEventListener("input", () => {
       text = ta.value;
@@ -282,8 +282,9 @@ export default {
 
     function drawChips() {
       const chips = slot("chips");
+      const { f: eff } = effectiveFilters();
       const items = [];
-      for (const [k, label] of Object.entries(FILTER_LABELS)) if (filters[k]) items.push([label, k === "from" || k === "to" ? fmtDate(filters[k]) : filters[k], `Remove the ${label} filter`, () => { filters[k] = ""; syncFilterForm(); drawFilterIssues(); drawList(); }]);
+      for (const [k, label] of Object.entries(FILTER_LABELS)) if (eff[k]) items.push([label, k === "from" || k === "to" ? fmtDate(eff[k]) : eff[k], `Remove the ${label} filter`, () => { filters[k] = ""; syncFilterForm(); drawFilterIssues(); drawList(); }]);
       if (query.trim()) items.push(["Search", query.trim(), "Clear the search", () => { clearSearch(); }]);
       if (sort !== DEFAULT_SORT) items.push(["Sort", SORT_LABELS[sort], "Reset the sort order", () => { setSort(DEFAULT_SORT); }]);
       chips.hidden = !items.length;
@@ -292,7 +293,7 @@ export default {
         ...(items.length > 1 ? [h("button", { class: "jv__chips-clear", type: "button", title: "Clear all filters, the search and the sort order", onclick: resetAll }, "Reset all")] : []));
       // The Filters badge counts the filter fields in force. Search and sort have their own chips and are never counted here.
       const badge = $("[data-slot=filter-count]", bar);
-      const n = Object.values(effectiveFilters().f).filter(hasValue).length;
+      const n = Object.values(eff).filter(hasValue).length;
       badge.hidden = !n; badge.textContent = n;
       badge.title = n ? `${n} ${n === 1 ? "filter" : "filters"} on` : "";
     }
@@ -493,9 +494,13 @@ export default {
 
     /* --------------------------------------------------------- mutations */
     async function commit(newText) {
-      text = newText;
+      if (!host.files.exists(name())) { host.notify(`"${name()}" no longer exists.`, "error"); return false; }
+      try { host.files.write(name(), newText); }
+      catch (err) { host.notify(err.message, "error"); return false; }
+      savedText = text = newText;
       ta.value = text;
-      if (!save()) return false;       // saves immediately: these are deliberate actions, not typing
+      markDirty();
+      renderStatus();
       await refreshData();             // re-reads once; clears the selection
       return true;
     }
@@ -508,14 +513,16 @@ export default {
 
     async function addTxn() {
       if (!(await guardFresh())) return;
+      const snap = text;
       await host.dialogs.openTemplate("dialogs/add-transaction.html", {
         controller: "dialogs/add-transaction.js", wide: true, label: "Add transaction",
         params: {
           accounts: host.engine.accounts(text, { forecast }), defaultCommodity: host.settings.get("defaultCommodity"),
           submit: async (txnText) => {
+            if (text !== snap || txnsText !== snap) return "The journal changed while the dialog was open. Close it and try again.";
             const res = await host.engine.addTransaction(text, txnText, { forecast });
             if (!res.ok) return res.error;
-            await commit(res.text);
+            if (!(await commit(res.text))) return "Couldn't save the file.";
             host.notify("Transaction added", "ok");
             return null;
           },
@@ -525,14 +532,16 @@ export default {
 
     async function editTxn(t) {
       if (!(await guardFresh())) return;
+      const snap = text;
       await host.dialogs.openTemplate("dialogs/add-transaction.html", {
         controller: "dialogs/add-transaction.js", wide: true, label: "Edit transaction",
         params: {
           txn: t, accounts: host.engine.accounts(text, { forecast }), defaultCommodity: host.settings.get("defaultCommodity"),
           submit: async (txnText) => {
+            if (text !== snap || txnsText !== snap) return "The journal changed while you were editing. Close this dialog and open the transaction again.";
             const res = await host.engine.updateTransaction(text, t.id, txnText, { forecast });
             if (!res.ok) return res.error;
-            await commit(res.text);
+            if (!(await commit(res.text))) return "Couldn't save the file.";
             host.notify("Transaction updated", "ok");
             return null;
           },
@@ -542,14 +551,16 @@ export default {
 
     async function deleteTxn(t) {
       if (!(await guardFresh())) return;
+      const snap = text;
       const ok = await host.dialogs.confirm({
         title: "Delete this transaction?", message: `“${t.description || "(no description)"}” on ${fmtDate(t.date)} will be removed from the file.`,
         confirmLabel: "Delete", danger: true,
       });
       if (!ok) return;
+      if (text !== snap || txnsText !== snap) { host.notify("The journal changed while you were deciding. Try again.", "error"); return; }
       const res = await host.engine.deleteTransaction(text, t.id, { forecast });
       if (!res.ok) { host.notify(`Couldn't delete it: ${res.error}`, "error"); return; }
-      await commit(res.text);
+      if (!(await commit(res.text))) return;
       host.notify("Transaction deleted", "ok");
     }
 
@@ -698,7 +709,7 @@ export default {
     bar.addEventListener("click", (e) => {
       const rep = e.target.closest("[data-report]");
       if (rep) { runReport(rep.dataset.report); return; }
-      if (e.target.closest("[data-file-action=download]")) { menu.close(); host.actions.export(name()); return; }
+      if (e.target.closest("[data-file-action=download]")) { menu.close(); host.download(name(), text); return; }
       const act = e.target.closest("[data-act]")?.dataset.act;
       if (!act || e.target.closest("button")?.disabled) return;
       if (act === "add-txn") { menu.close(); addTxn(); return; }
@@ -720,7 +731,7 @@ export default {
       for (const el of bar.querySelectorAll("[data-needs=rendered]")) el.disabled = mode !== "rendered" || !isJournal();
       $("[data-slot=search-help]", bar).textContent = mode === "raw" ? "Enter for the next match, Shift+Enter for the previous." : "Filters the transactions below as you type.";
       if (mode === "raw") setSelectMode(false);                 // the list is hidden: selection mode would be invisible
-      searchInput.dispatchEvent(new Event("input"));
+      if (searchInput.value) searchInput.dispatchEvent(new Event("input"));
       menu.close();
       if (mode === "rendered") { if (txnsText !== text || loadState !== "ok") refreshData(); drawList(); }
       else { ta.value = text; showEditor(); updatePos(); }
@@ -774,8 +785,8 @@ export default {
       }
       runSearch.flush();                                                 // mounting scheduled a debounced redraw: take it now, so no second render replaces the rows once one is revealed
       let t = byId.get(String(loc.id));
-      if (!t || journalMatchKey(t) !== loc.match.key) {                  // ids belong to one engine read (e.g. forecasts shift them): re-find by content
-        const same = txns.filter((x) => (!x.source || x.source === "input") && journalMatchKey(x) === loc.match.key);
+      if (!t || !t.editable || journalMatchKey(t) !== loc.match.key) {   // ids belong to one engine read (e.g. forecasts shift them): re-find by content
+        const same = txns.filter((x) => (!x.source || x.source === "input") && x.editable !== false && !/forecast/i.test(x.blockedReason ?? "") && journalMatchKey(x) === loc.match.key);
         if (same.length !== loc.match.total) return { ok: false, reason: same.length ? "ambiguous" : "missing", message: "This view can't tell which transaction you meant (turn off forecast transactions, or open the file in Raw view)." };
         t = same[Math.min(loc.match.ordinal, same.length - 1)];
       }
@@ -793,6 +804,7 @@ export default {
     /* --------------------------------------------------------------- wiring */
     const offs = [
       host.files.on("changed", (ev) => {
+        if (ev.kind === "rename" && ev.name === name()) drawHeading();
         if (ev.kind === "meta" || ev.name === name() || ev.kind === "reload") {
           const f = host.files.get(name());
           if (f && f.content !== savedText && !isDirty()) {      // changed elsewhere (sync, another tab): adopt it
@@ -823,7 +835,6 @@ export default {
     setMode(mode);
     renderStatus();
     updateSelectionUI();
-    if (mode === "rendered") refreshData();
 
     /** Small, explicit surface for the keyboard-shortcut service (see keyboard-shortcuts.js). */
     return {

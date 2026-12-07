@@ -391,6 +391,15 @@ export function editPosting(text, postingId, patch) {
     else if (p.ranges.comment) {
       const wsStart = p.ranges.line.start + lineText.slice(0, rel(p.ranges.comment.start)).replace(/[ \t]+$/, "").length;
       edits.push({ start: wsStart, end: p.ranges.comment.end, text: "" });
+    } else if (p.commentLines.length) {
+      // The first comment line came from an indented continuation `;` line; update or remove it in place.
+      const cl = lineOf(model, p.commentLines[0]);
+      if (c) {
+        const semi = cl.text.indexOf(";");
+        edits.push({ start: cl.start + semi, end: cl.end, text: `; ${c}` });
+      } else {
+        edits.push({ start: cl.start, end: cl.end + cl.eol.length, text: "" });
+      }
     } else if (c) edits.push({ start: p.ranges.line.end, end: p.ranges.line.end, text: `  ; ${c}` });
   }
   if (!edits.length) return { ok: true, text, model, unchanged: true };
@@ -504,13 +513,17 @@ export function editDay(text, dayId, patch) {
   return accept(model, applyEdits(text, edits));
 }
 
-/** Removes a day heading with all of its entries (and their comment lines). Blank lines and comments between groups stay. */
+/** Removes a day heading with all of its entries (and their comment lines). Standalone comments and blank lines stay. */
 export function deleteDay(text, dayId) {
   const model = parseTimedot(text);
   const d = findDay(model, dayId);
   if (!d) return refuse("That day no longer exists.");
   const loss = d.valid ? d.seconds : ZERO;
-  return accept(model, applyEdits(text, [{ start: d.range.start, end: d.insertAt, text: "" }]), model.totalSeconds.sub(loss));
+  const edits = [
+    { start: d.range.start, end: d.range.end, text: "" },
+    ...d.postings.map((p) => ({ start: p.range.start, end: p.range.end, text: "" })),
+  ];
+  return accept(model, applyEdits(text, edits), model.totalSeconds.sub(loss));
 }
 
 /* ================================================================ summaries */

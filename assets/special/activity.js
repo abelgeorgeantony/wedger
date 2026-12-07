@@ -49,7 +49,7 @@ export function mount({ root, view, host, menubar }) {
   const cache = new Map();              // file name -> { rev, ctx, format, records, skipped, error, pending }
   const inflight = new Map();           // "name rev ctx" -> Promise<entry>, so a file is never read twice at once
   const excluded = { formats: new Set(), files: new Set() };
-  let token = 0, loaded = false, disposed = false, visible = false, ticker = null;
+  let token = 0, loaded = false, landed = false, disposed = false, visible = false, ticker = null;
   let sort = "date-desc", shownDays = PAGE_DAYS;
   let year = +todayLocal().slice(0, 4), month = +todayLocal().slice(5, 7), focusIso = null, userMoved = false;
   let anchor = null;                    // where a Shift-extension starts: the day the last selection began at (view state only)
@@ -98,7 +98,7 @@ export function mount({ root, view, host, menubar }) {
     const retryable = hit?.error?.kind === "engine" && host.engine.ready;
     if (!force && hit && !hit.pending && hit.rev === rev && hit.ctx === ctx && !retryable) return hit;
     const id = `${name}\u0000${rev}\u0000${ctx}`;
-    if (!force && inflight.has(id)) return inflight.get(id);
+    if (inflight.has(id)) return inflight.get(id);
     const job = (async () => {
       const entry = { rev, ctx, format, records: [], skipped: 0, error: null, pending: false };
       try {
@@ -145,19 +145,10 @@ export function mount({ root, view, host, menubar }) {
     }
     if (mine !== token) return;
     loaded = true;
-    if (!userMoved) landOnBusyMonth();
+    if (!userMoved && !landed) { landed = true; landOnBusyMonth(); }
     render();
   }
   const refreshSoon = debounce(() => refresh(), 150);
-
-  /** First time only: the current month if it has records, else the month of the newest record. */
-  function landOnBusyMonth() {
-    computeCurrent();
-    const dates = [...cur.counts.keys()];
-    if (dates.some((d) => d.startsWith(todayLocal().slice(0, 7)))) return;
-    const newest = dates.sort().pop();
-    if (newest) { year = +newest.slice(0, 4); month = +newest.slice(5, 7); }
-  }
 
   /* ------------------------------------------------------------------ the filtered view of the data */
   function computeCurrent() {
@@ -222,8 +213,7 @@ export function mount({ root, view, host, menubar }) {
     search.paintCount(`${cur.filtered.length} of ${cur.all.length} ${plural(cur.all.length, "record")} match`);
   }
 
-  // Capture phase: bindFilters' own change handler re-renders (and re-syncs the checkboxes from `excluded`), so this
-  // must read the checkbox the user just toggled before that happens.
+  // Format and file checkboxes live in the Filters form alongside From / To (which bindFilters owns).
   filter.form.addEventListener("change", (e) => {
     const t = e.target;
     if (t.name === "format") (t.checked ? excluded.formats.delete(t.value) : excluded.formats.add(t.value));
@@ -395,6 +385,7 @@ export function mount({ root, view, host, menubar }) {
   }
   function stepMonth(delta) {
     const n = M.shiftMonth(year, month, delta);
+    if (n.year < M.MIN_YEAR || n.year > M.MAX_YEAR) return;
     year = n.year; month = n.month; userMoved = true; focusIso = null;
     drawCalendar();
   }
@@ -403,7 +394,11 @@ export function mount({ root, view, host, menubar }) {
   const isStacked = () => getComputedStyle(root.querySelector(".ax__layout")).gridTemplateColumns.trim().split(/\s+/).length === 1;
   // Stacked layout: bring the records into view, but only when the selection left some to show (cur is already the result of
   // the new range under the current filters and search). With nothing to show the page stays where the user is.
-  const showFeed = () => { if (cur.filtered.length && isStacked()) $s("meta").scrollIntoView?.({ block: "start", behavior: "smooth" }); };
+  const showFeed = () => {
+    if (!cur.filtered.length || !isStacked()) return;
+    const behavior = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+    $s("meta").scrollIntoView?.({ block: "start", behavior });
+  };
 
   /**
    * What one click, tap or Enter on a day does. Every outcome is ONE contiguous From..To, because that is all the filter can hold:
@@ -488,6 +483,15 @@ export function mount({ root, view, host, menubar }) {
     e.preventDefault();
   });
 
+  let suppressClick = false;
+  root.addEventListener("pointerdown", () => { suppressClick = false; }, true);
+  root.addEventListener("click", (e) => {
+    if (!suppressClick || e.detail === 0) return;
+    suppressClick = false;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+
   gridEl.addEventListener("pointerup", (e) => {
     const g = gesture;
     if (!g || e.pointerId !== g.id) return;
@@ -498,6 +502,7 @@ export function mount({ root, view, host, menubar }) {
     endGesture();
     if (dead) return;
     if (active) {                                                    // a drag: both ends inclusive, everything between
+      suppressClick = true;
       const next = M.rangeBetween(startIso, preview);
       focusIso = preview; userMoved = true;
       setRange(next.from, next.to, { anchorIso: startIso });
@@ -505,7 +510,7 @@ export function mount({ root, view, host, menubar }) {
       showFeed();
       return;
     }
-    if (endIso === startIso) selectDay(startIso, mods);              // a tap
+    if (endIso === startIso) { suppressClick = true; selectDay(startIso, mods); }   // a tap (suppress follow-up click in case showFeed scrolled a record under the pointer)
   });
 
   // Every other way a gesture can end discards it: the browser took the pointer (scroll, system gesture), capture was
@@ -541,6 +546,8 @@ export function mount({ root, view, host, menubar }) {
     if (!target) return;
     e.preventDefault();
     const to = target();
+    const ty = Number(to.slice(0, 4));
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(to) || ty < M.MIN_YEAR || ty > M.MAX_YEAR) return;
     const extend = e.shiftKey && !e.key.startsWith("Page");          // Shift+Arrow / Home / End extends; Shift+PageUp/Down means a year
     if (!extend) { goTo(to); return; }
     const from = anchor ?? effectiveRange().from ?? iso;
@@ -786,7 +793,17 @@ export function mount({ root, view, host, menubar }) {
     if (!visible) return;
     const now = localNow();
     const live = root.querySelectorAll("[data-live-wall]");
-    for (const el of live) el.textContent = formatDuration(liveElapsed({ status: "open", start: { wall: Number(el.dataset.liveWall) } }, now) ?? 0);
+    for (const el of live) {
+      const delta = now.wall - Number(el.dataset.liveWall);
+      const small = el.nextElementSibling;
+      if (delta < 0) {
+        el.textContent = formatDuration(-delta);
+        if (small) small.textContent = "until start";
+      } else {
+        el.textContent = formatDuration(liveElapsed({ status: "open", start: { wall: Number(el.dataset.liveWall) } }, now) ?? 0);
+        if (small) small.textContent = "so far";
+      }
+    }
     if (live.length && !ticker) ticker = setInterval(tick, 1000);
     else if (!live.length && ticker) { clearInterval(ticker); ticker = null; }
   }

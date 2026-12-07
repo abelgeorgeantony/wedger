@@ -6,7 +6,7 @@
  *              The viewer closes exactly THIS session (by id), never "the most recent open one".
  */
 import { bindDialog } from "../js/shell/time-dialog.js";
-import { validateDescription } from "../js/shell/timeclock.js";
+import { validateComment } from "../js/shell/timeclock.js";
 import { parseSimpleDate, parseClockTime, wallSeconds, formatDuration, formatHours, localNow, formatDateLabel, shortClock } from "../js/shell/time-format.js";
 
 export function mount({ root, params, close }) {
@@ -43,7 +43,7 @@ export function mount({ root, params, close }) {
     run: async () => {
       const r = read();
       if (r.error) return r.error;
-      const bad = validateDescription(f.comment.value.trim());
+      const bad = validateComment(f.comment.value.trim());
       if (bad) return { field: "comment", message: bad };
       return submit({ ...r.value, comment: f.comment.value.trim() });
     },

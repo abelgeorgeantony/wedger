@@ -70,12 +70,12 @@ class EditorService extends Emitter {
 
   async open(uri, { viewType, params = {}, focus = true } = {}) {
     const existing = this.tabs.find((t) => t.uri === uri && (!viewType || t.contrib?.viewType === viewType));
-    if (existing) { if (focus) this.activate(existing.id); return existing; }
+    if (existing) { if (focus) this.activate(existing.id); await existing.ready; return existing; }
 
     const contrib = viewType ? registry.byViewType(viewType) : registry.resolve(uri);
     const id = `t${++seq}`;
     const tab = {
-      id, uri, contrib, params, dirty: false, closed: false, instance: null, ready: null,
+      id, uri, contrib, params, dirty: false, closed: false, closing: false, instance: null, ready: null,
       title: contrib?.title ?? parseUri(uri).path,
       panel: h("div", { class: "view", role: "tabpanel", id: `panel-${id}`, "aria-labelledby": `tab-${id}`, hidden: true }),
       menu: h("div", { class: "view-menu", hidden: true }),
@@ -85,6 +85,7 @@ class EditorService extends Emitter {
     this.#dom.menuBar.append(tab.menu);
     if (focus || !this.active) this.activate(id); else this.#sync();
     this.#revealActive();
+    this.emit("opened", tab);
     tab.ready = this.#mount(tab);                      // reveal() waits on this: a tab found while it is still mounting is not usable yet
     await tab.ready;
     return tab;
@@ -105,7 +106,8 @@ class EditorService extends Emitter {
   }
 
   async #mount(tab) {
-    tab.panel.querySelector(".view__error")?.remove();
+    tab.panel.replaceChildren();
+    tab.menu.replaceChildren();
     const loading = h("div", { class: "view__loading", role: "status" }, h("div", { class: "spinner" }), h("p", {}, "Loading…"));
     tab.panel.append(loading);
     try {
@@ -132,7 +134,7 @@ class EditorService extends Emitter {
       h("pre", {}, err?.message ?? String(err)),
       h("div", { class: "view__error-actions" },
         h("button", { class: "btn", type: "button", onclick: () => this.close(tab.id, { force: true }) }, "Close tab"),
-        h("button", { class: "btn btn--primary", type: "button", onclick: () => this.#mount(tab) }, "Retry"))));
+        h("button", { class: "btn btn--primary", type: "button", onclick: () => { tab.ready = this.#mount(tab); } }, "Retry"))));
   }
 
   #makeView(tab) {
@@ -165,28 +167,34 @@ class EditorService extends Emitter {
   }
 
   async close(id, { force = false } = {}) {
-    const idx = this.tabs.findIndex((t) => t.id === id);
-    if (idx < 0) return false;
-    const tab = this.tabs[idx];
-    if (tab.dirty && !force) {
-      const ok = await overlays.confirm({
-        title: `Close ${tab.title}?`, message: "It has unsaved changes that will be lost.",
-        confirmLabel: "Discard changes", danger: true,
-      });
-      if (!ok) return false;
+    const tab = this.tabs.find((t) => t.id === id);
+    if (!tab || tab.closed || tab.closing) return false;
+    tab.closing = true;
+    try {
+      if (tab.dirty && !force) {
+        const ok = await overlays.confirm({
+          title: `Close ${tab.title}?`, message: "It has unsaved changes that will be lost.",
+          confirmLabel: "Discard changes", danger: true,
+        });
+        if (!ok) return false;
+      }
+      const curIdx = this.tabs.indexOf(tab);
+      if (curIdx < 0 || tab.closed) return false;
+      tab.closed = true;
+      try { tab.instance?.dispose?.(); } catch (err) { console.error(err); }
+      tab.panel.remove(); tab.menu.remove();
+      this.tabs.splice(curIdx, 1);
+      if (this.activeId === id) {
+        this.activeId = null;
+        const next = this.tabs[curIdx] ?? this.tabs[curIdx - 1] ?? null;
+        if (next) this.activate(next.id);
+        else { this.#sync(); this.emit("activechange", null); }
+      } else this.#sync();
+      this.emit("closed", { tab });
+      return true;
+    } finally {
+      tab.closing = false;
     }
-    tab.closed = true;
-    try { tab.instance?.dispose?.(); } catch (err) { console.error(err); }
-    tab.panel.remove(); tab.menu.remove();
-    this.tabs.splice(idx, 1);
-    if (this.activeId === id) {
-      this.activeId = null;
-      const next = this.tabs[idx] ?? this.tabs[idx - 1] ?? null;
-      if (next) this.activate(next.id);
-      else { this.#sync(); this.emit("activechange", null); }
-    } else this.#sync();
-    this.emit("closed", { tab });
-    return true;
   }
 
   async closeByUri(uri) {
@@ -234,6 +242,19 @@ class EditorService extends Emitter {
     if (tab?.instance?.save) await tab.instance.save();
   }
 
+  /** Saves every open file tab with unsaved changes (including debounced auto-saves). Returns false if any failed. */
+  async saveAllFiles() {
+    let ok = true;
+    for (const tab of [...this.tabs]) {
+      if (parseUri(tab.uri).scheme !== "file" || !tab.instance?.save) continue;
+      try {
+        const res = await tab.instance.save();
+        if (res === false) ok = false;
+      } catch { ok = false; }
+    }
+    return ok;
+  }
+
   /** Scrolls the active tab into view. Only on open/activate, never on incidental re-renders. */
   #revealActive() {
     this.#dom?.tabs.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
@@ -264,8 +285,16 @@ class EditorService extends Emitter {
   }
 
   #renderStrip() {
-    this.#dom.tabs.replaceChildren(...this.tabs.map((t) => this.#tabEl(t)));
+    const strip = this.#dom.tabs;
+    const focused = document.activeElement;
+    const focusedTabId = focused && strip.contains(focused) ? focused.closest(".tab")?.id ?? null : null;
+    const focusedClose = focusedTabId ? !!focused.closest(".tab__close") : false;
+    strip.replaceChildren(...this.tabs.map((t) => this.#tabEl(t)));
     this.#paintReorder();
+    if (focusedTabId) {
+      const el = strip.querySelector(`#${CSS.escape(focusedTabId)}`);
+      (focusedClose ? el?.querySelector(".tab__close") : el)?.focus({ preventScroll: true });
+    }
   }
 
   /* ---------- reordering by dragging ----------

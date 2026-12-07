@@ -137,8 +137,14 @@ export function mount({ root, view, host }) {
   });
 
   /* ---------- rules ---------- */
+  function rulesNameFor(src) {
+    const raw = src && st.src === "file" ? src.name : "imported.csv";
+    const clean = raw.replace(/[<>:"/\\|?*'&\x00-\x1f]/g, "_").replace(/^\.+/, "") || "imported.csv";
+    const suffix = ".rules";
+    return `${clean.slice(0, 100 - suffix.length)}${suffix}`;
+  }
   function renderSavedRules() {
-    const rules = host.files.list().filter((f) => f.name.endsWith(".rules"));
+    const rules = host.files.list().filter((f) => extOf(f.name) === ".rules");
     el.savedRules.replaceChildren(h("option", { value: "" }, rules.length ? "Use a saved rules file…" : "No saved rules files yet"),
       ...rules.map((f) => h("option", { value: f.name }, f.name)));
     el.savedRules.disabled = !rules.length;
@@ -151,7 +157,10 @@ export function mount({ root, view, host }) {
   });
   el.rulesFile.addEventListener("change", async () => {
     const f = el.rulesFile.files[0];
-    if (f) { el.rules.value = await f.text(); el.saveRules.checked = false; replan(); }
+    if (f) {
+      try { el.rules.value = await f.text(); el.saveRules.checked = false; replan(); }
+      catch { host.notify("That rules file couldn't be read.", "error"); }
+    }
     el.rulesFile.value = "";
   });
   el.rules.addEventListener("input", () => replan());
@@ -204,8 +213,8 @@ export function mount({ root, view, host }) {
       if (st2.skipped) facts.push(`${st2.skipped} can't be counted`);
     }
     if (st2.firstDate) facts.push(st2.firstDate === st2.lastDate ? formatDateLabel(st2.firstDate) : `${formatDateLabel(st2.firstDate)} – ${formatDateLabel(st2.lastDate)}`);
-    out.push(h("div", { class: "imp-preview__label" }, "What's in it"), h("div", { class: "tv-filters", style: "margin-bottom:.4rem" }, ...facts.map((f) => h("span", { class: "chip" }, f))));
-    if (plan.kind === "timedot" && st2.types.length) out.push(h("div", { class: "tv-filters" }, "By type:", ...st2.types.map((t) => h("span", { class: "tv-chip" }, h("b", {}, t.type), formatDuration(t.seconds)))));
+    out.push(h("div", { class: "imp-preview__label" }, "What's in it"), h("div", { class: "imp-cols", style: "margin-bottom:.4rem" }, ...facts.map((f) => h("span", { class: "chip" }, f))));
+    if (plan.kind === "timedot" && st2.types.length) out.push(h("div", { class: "tv-types", style: "margin-top:.3rem" }, "By type:", ...st2.types.map((t) => h("span", { class: "tv-type" }, h("b", {}, t.type), formatDuration(t.seconds)))));
     for (const n of plan.notes) out.push(h("div", { class: "banner banner--warn", style: "margin-top:.6rem" }, n));
     if (plan.issues.length) {
       const where = (d) => { const l = d.line - plan.lineOffset; return plan.mode === "append" && l > 0 ? `line ${l} of this text` : `line ${d.line}${plan.mode === "append" ? " of the file" : ""}`; };
@@ -241,7 +250,7 @@ export function mount({ root, view, host }) {
     const box = slot("preview");
     box.replaceChildren();
     if (p.state === "empty") box.append(h("p", { class: "imp-preview__empty" }, "Choose a file or paste some text and a preview will appear here."));
-    if (p.table) box.append(h("div", { class: "imp-preview__label" }, `Your CSV · ${p.table.totalLines - 1} rows`), tableBlock(p.table));
+    if (p.table) box.append(h("div", { class: "imp-preview__label" }, `Your CSV · ${Math.max(0, p.table.totalLines - 1)} rows`), tableBlock(p.table));
     if (p.state === "needs-rules") box.append(h("div", { class: "banner banner--warn", style: "margin-top:.9rem" }, "Add rules to see how this CSV turns into transactions. “Suggest from columns” gives you a starting point."));
     if (p.state === "loading") box.append(h("div", { class: "imp-preview__empty" }, h("div", { class: "spinner", style: "margin:0 auto .5rem" }), host.engine.ready ? "Converting with hledger…" : "Loading the accounting engine…"));
     if (p.state === "error") box.append(h("div", { class: "banner banner--error", role: "alert", style: "margin-top:.9rem" }, h("strong", {}, "hledger said:"), h("pre", { class: "banner__pre" }, p.message)));
@@ -302,8 +311,7 @@ export function mount({ root, view, host }) {
     refreshEditors();
     slot("dest-num").textContent = isCsv() ? "3" : "2";
     if (src && !el.newName.value.trim()) el.newName.placeholder = (isCsv() ? src.name.replace(/\.csv$/i, ".journal") : src.name).replace(/^pasted/, "imported");
-    const rulesName = src && st.src === "file" ? `${src.name}.rules` : "imported.csv.rules";
-    slot("rules-name").textContent = rulesName;
+    slot("rules-name").textContent = rulesNameFor(src);
     renderTargets();
     if (!src) return setPreview({ state: "empty" });
     replan();
@@ -328,6 +336,8 @@ export function mount({ root, view, host }) {
     e.preventDefault();
     if (st.busy) return;
     destError(null);
+    planSoon.flush();
+    planSoonTime.flush();
     await planned;                                           // never import from a stale preview
     const p = st.preview, src = source();
     const kind = timeKind();
@@ -364,17 +374,24 @@ export function mount({ root, view, host }) {
       else if (dest === "replace") host.files.write(name, text);
       else if (timePlan) host.files.write(name, timePlan.finalText);       // the imported text verbatim, added after the existing text
       else {
-        const current = host.files.get(name).content.replace(/\s*$/, "");
+        const existingFile = host.files.get(name);
+        if (!existingFile) throw new Error(`“${name}” no longer exists.`);
+        const current = existingFile.content.replace(/\s*$/, "");
         const merged = current ? `${current}\n\n${text.replace(/^\s+/, "")}` : text;
-        if (name.endsWith(".journal") && host.engine.ready) {              // don't let an import break a working journal
+        if (extOf(name) === ".journal" && host.engine.ready) {              // don't let an import break a working journal
           const [before, after] = [await host.engine.inspectJournal(current), await host.engine.inspectJournal(merged)];
           if (before.ok && !after.ok) throw new Error(`Adding this would make ${name} invalid:\n${after.error}`);
         }
         host.files.write(name, merged);
       }
-      if (isCsv() && el.saveRules.checked && el.rules.value.trim() && st.src === "file") {
-        const rulesName = `${src.name}.rules`;
-        if (!host.files.exists(rulesName)) host.files.create(rulesName, el.rules.value);
+      if (isCsv() && el.saveRules.checked && el.rules.value.trim()) {
+        const rulesName = rulesNameFor(src);
+        try {
+          if (!host.files.exists(rulesName)) host.files.create(rulesName, el.rules.value);
+          else host.notify(`Kept existing ${rulesName} (not overwritten).`, "info");
+        } catch (rulesErr) {
+          host.notify(`Imported ${name}, but couldn't save ${rulesName}: ${rulesErr.message}`, "warn");
+        }
       }
       host.notify(dest === "new" ? `Imported as ${name}` : dest === "append" ? `Added to ${name}` : `Replaced ${name}`, "ok");
       await host.open(fileUri(name));

@@ -56,16 +56,16 @@
     <form class="menubar__panel" data-form="filters" aria-label="Filters" autocomplete="off" novalidate hidden>
       <div class="menubar__group">
         <div class="menubar__grid">
-          <div class="field"><label class="field__label" for="tdf-from">From date</label><input class="input"
-              id="tdf-from" name="from" type="date"></div>
-          <div class="field"><label class="field__label" for="tdf-to">To date</label><input class="input" id="tdf-to"
-              name="to" type="date"></div>
+          <label class="field"><span class="field__label">From date</span><input class="input"
+              name="from" type="date"></label>
+          <label class="field"><span class="field__label">To date</span><input class="input"
+              name="to" type="date"></label>
         </div>
-        <div class="field menubar__gap"><label class="field__label" for="tdf-account">Account (and its
-            sub-accounts)</label><input class="input" id="tdf-account" name="account"
-            placeholder="e.g. work:programming" spellcheck="false"></div>
-        <div class="field menubar__gap"><label class="field__label" for="tdf-project">Project (first part of the
-            account)</label><select class="select" id="tdf-project" name="project"></select></div>
+        <label class="field menubar__gap"><span class="field__label">Account (and its
+            sub-accounts)</span><input class="input" name="account"
+            placeholder="e.g. work:programming" spellcheck="false"></label>
+        <label class="field menubar__gap"><span class="field__label">Project (first part of the
+            account)</span><select class="select" name="project"></select></label>
         <p class="field__error menubar__gap" data-slot="filter-error" role="alert" hidden></p>
       </div>
       <div class="menubar__row"><button class="btn" type="button" data-act="clear-filters">Clear filters</button></div>

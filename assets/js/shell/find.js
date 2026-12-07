@@ -58,7 +58,8 @@ export function compileQuery(query, { caseSensitive = false, wholeWord = false, 
  */
 export function stepRange(ranges, sel, dir = 1) {
   if (!ranges.length) return null;
-  if (dir >= 0) return ranges.find((r) => r.from >= sel.to) ?? ranges[0];
-  for (let i = ranges.length - 1; i >= 0; i--) if (ranges[i].to <= sel.from) return ranges[i];
+  const same = (r) => r.from === sel.from && r.to === sel.to;
+  if (dir >= 0) return ranges.find((r) => r.from >= sel.to && !same(r)) ?? ranges[0];
+  for (let i = ranges.length - 1; i >= 0; i--) if (ranges[i].to <= sel.from && !same(ranges[i])) return ranges[i];
   return ranges[ranges.length - 1];
 }

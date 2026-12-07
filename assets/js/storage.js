@@ -10,6 +10,36 @@ const SYNCED_EXTENSIONS = [".journal", ".timeclock", ".timedot", ".csv", ".rules
 const CLIENT_ID = "711223624758-9vp7unh4huct33aq38rpi5sbiov78a6f.apps.googleusercontent.com";
 const SCOPES = "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email";
 
+/* Safe localStorage accessors for reads/removals so blocked storage never crashes boot. */
+function lsGet(key) {
+    try { return localStorage.getItem(key); } catch { return null; }
+}
+function lsSetSilent(key, value) {
+    try { localStorage.setItem(key, value); return true; } catch { return false; }
+}
+function lsRemove(key) {
+    try { localStorage.removeItem(key); } catch { /* ignore */ }
+}
+function lsKeys() {
+    try {
+        const out = [];
+        for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (k != null) out.push(k);
+        }
+        return out;
+    } catch { return []; }
+}
+
+function makeBoundary(content) {
+    let boundary;
+    do {
+        const rand = (globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
+        boundary = `wedger-boundary-${rand}`;
+    } while (content.includes(boundary));
+    return boundary;
+}
+
 export const StorageManager = {
     // --- Google Auth State ---
     accessToken: null,
@@ -17,14 +47,28 @@ export const StorageManager = {
     tokenClient: null,
     refreshTimer: null,
     SESSION_KEY: "wedger_google_session",
+    _refreshPromise: null,
     _refreshResolve: null,
     _refreshReject: null,
+    _refreshTimer: null,
 
     // Set by the host so the UI can react to sign-in problems.
     onError: null,
 
     // --- Local Storage State ---
     currentUserEmail: "guest",
+
+    _settleRefresh(fn, arg) {
+        clearTimeout(this._refreshTimer);
+        this._refreshTimer = null;
+        const resolve = this._refreshResolve;
+        const reject = this._refreshReject;
+        this._refreshResolve = null;
+        this._refreshReject = null;
+        this._refreshPromise = null;
+        if (fn === "resolve" && resolve) resolve(arg);
+        if (fn === "reject" && reject) reject(arg);
+    },
 
     init(onSuccess) {
         this.restoreSession(onSuccess);
@@ -36,40 +80,56 @@ export const StorageManager = {
                 // Fired when the popup is blocked or closed before finishing.
                 error_callback: (err) => {
                     if (this._refreshReject) {
-                        this._refreshReject(new Error(err?.type || "Token acquisition failed"));
-                        this._refreshResolve = null;
-                        this._refreshReject = null;
+                        this._settleRefresh("reject", new Error(err?.type || "Token acquisition failed"));
                     } else if (this.onError) {
                         this.onError(err);
                     }
                 },
                 callback: async (tokenResponse) => {
+                    const isBackgroundRefresh = !!this._refreshResolve;
                     if (tokenResponse && tokenResponse.access_token) {
+                        const prevEmail = this.currentUserEmail;
+                        const prevUser = this.user;
+                        const prevToken = this.accessToken;
                         this.accessToken = tokenResponse.access_token;
 
                         try {
                             await this.fetchUserProfile();
                         } catch (e) {
                             console.warn("Could not fetch user profile details:", e);
+                            if (isBackgroundRefresh) {
+                                this.accessToken = prevToken;
+                                this.user = prevUser;
+                                this._settleRefresh("reject", e);
+                                return;
+                            }
+                            this.user = null;
                         }
 
                         // Without a profile there is no email to key the local store by.
                         if (!this.user || !this.user.email) {
-                            this.accessToken = null;
-                            if (this._refreshReject) {
-                                this._refreshReject(new Error("Could not read the Google profile"));
-                                this._refreshResolve = null;
-                                this._refreshReject = null;
+                            this.accessToken = isBackgroundRefresh ? prevToken : null;
+                            if (isBackgroundRefresh) {
+                                this.user = prevUser;
+                                this._settleRefresh("reject", new Error("Could not read the Google profile"));
                             } else if (this.onError) {
                                 this.onError({ type: "profile_unavailable" });
                             }
                             return;
                         }
 
+                        // Never silently switch accounts during a background token refresh (would wipe the active user's files).
+                        if (isBackgroundRefresh && prevEmail !== "guest" && this.user.email !== prevEmail) {
+                            this.accessToken = null;
+                            this.user = prevUser;
+                            this._settleRefresh("reject", new Error("Active Google account changed"));
+                            return;
+                        }
+
                         const expiresIn = tokenResponse.expires_in || 3600;
                         const expiryTime = Date.now() + (expiresIn * 1000);
 
-                        localStorage.setItem(this.SESSION_KEY, JSON.stringify({
+                        lsSetSilent(this.SESSION_KEY, JSON.stringify({
                             accessToken: this.accessToken,
                             user: this.user,
                             expiryTime: expiryTime
@@ -81,20 +141,13 @@ export const StorageManager = {
                         // Setup the live background reset timer
                         this.scheduleRefresh(expiresIn);
 
-                        // If resolving a background token refresh request
-                        if (this._refreshResolve) {
-                            this._refreshResolve(this.accessToken);
-                            this._refreshResolve = null;
-                            this._refreshReject = null;
+                        if (isBackgroundRefresh) {
+                            this._settleRefresh("resolve", this.accessToken);
                         } else if (onSuccess) {
                             onSuccess(this.user);
                         }
-                    } else {
-                        if (this._refreshReject) {
-                            this._refreshReject(new Error("Token acquisition failed"));
-                            this._refreshResolve = null;
-                            this._refreshReject = null;
-                        }
+                    } else if (isBackgroundRefresh) {
+                        this._settleRefresh("reject", new Error("Token acquisition failed"));
                     }
                 }
             });
@@ -102,11 +155,11 @@ export const StorageManager = {
     },
 
     restoreSession(onSuccess) {
-        const stored = localStorage.getItem(this.SESSION_KEY);
+        const stored = lsGet(this.SESSION_KEY);
         if (stored) {
             try {
                 const session = JSON.parse(stored);
-                if (session.expiryTime && Date.now() < session.expiryTime) {
+                if (session?.expiryTime && Date.now() < session.expiryTime && session?.user?.email) {
                     this.accessToken = session.accessToken;
                     this.user = session.user;
                     this.setUser(this.user.email);
@@ -117,12 +170,12 @@ export const StorageManager = {
 
                     if (onSuccess) onSuccess(this.user);
                 } else {
-                    localStorage.removeItem(this.SESSION_KEY);
+                    lsRemove(this.SESSION_KEY);
                     this.setUser("guest");
                     this.cleanupDanglingFiles();
                 }
             } catch (e) {
-                localStorage.removeItem(this.SESSION_KEY);
+                lsRemove(this.SESSION_KEY);
                 this.setUser("guest");
                 this.cleanupDanglingFiles();
             }
@@ -155,8 +208,12 @@ export const StorageManager = {
     },
 
     refreshToken() {
-        return new Promise((resolve, reject) => {
-            if (!this.tokenClient) return reject(new Error("Token client not initialized"));
+        if (this._refreshPromise) return this._refreshPromise;
+        this._refreshPromise = new Promise((resolve, reject) => {
+            if (!this.tokenClient) {
+                this._refreshPromise = null;
+                return reject(new Error("Token client not initialized"));
+            }
 
             this._refreshResolve = resolve;
             this._refreshReject = reject;
@@ -164,21 +221,20 @@ export const StorageManager = {
             // Trigger invisible refresh (works natively with GIS if valid browser session)
             this.tokenClient.requestAccessToken({ prompt: 'none' });
 
-            // Safety timeout fallback
-            setTimeout(() => {
+            // Safety timeout fallback (cleared on settle so it can never abort a later refresh)
+            this._refreshTimer = setTimeout(() => {
                 if (this._refreshReject) {
-                    this._refreshReject(new Error("Refresh timeout"));
-                    this._refreshResolve = null;
-                    this._refreshReject = null;
+                    this._settleRefresh("reject", new Error("Refresh timeout"));
                 }
             }, 10000);
         });
+        return this._refreshPromise;
     },
 
     scheduleRefresh(expiresInSeconds) {
         if (this.refreshTimer) clearTimeout(this.refreshTimer);
-        // Refresh token proactively 5 minutes before expiry, or at least 1 minute if timeframe is tiny.
-        const refreshTimeMs = Math.max((expiresInSeconds - 300) * 1000, 60000);
+        // Refresh proactively 5 minutes before expiry; if under 5 minutes remain, refresh immediately.
+        const refreshTimeMs = Math.max((expiresInSeconds - 300) * 1000, 0);
 
         this.refreshTimer = setTimeout(() => {
             if (this.accessToken) {
@@ -187,14 +243,23 @@ export const StorageManager = {
         }, refreshTimeMs);
     },
 
+    clearTokenOnly() {
+        if (this.refreshTimer) clearTimeout(this.refreshTimer);
+        this.refreshTimer = null;
+        this.accessToken = null;
+        lsRemove(this.SESSION_KEY);
+    },
+
     logout() {
         if (this.accessToken && typeof google !== 'undefined' && google.accounts) {
             google.accounts.oauth2.revoke(this.accessToken, () => { });
         }
         if (this.refreshTimer) clearTimeout(this.refreshTimer);
+        this.refreshTimer = null;
+        if (this._refreshReject) this._settleRefresh("reject", new Error("Signed out"));
 
         const email = this.currentUserEmail;
-        localStorage.removeItem(this.SESSION_KEY);
+        lsRemove(this.SESSION_KEY);
         this.clearUserFiles(email);
 
         this.accessToken = null;
@@ -209,10 +274,9 @@ export const StorageManager = {
         });
         if (!res.ok) {
             if (res.status === 401) throw new Error("401");
+            throw new Error(`Profile API error: ${res.status}`);
         }
-        if (res.ok) {
-            this.user = await res.json();
-        }
+        this.user = await res.json();
     },
 
     async listDriveFiles() {
@@ -252,45 +316,87 @@ export const StorageManager = {
     },
 
     /**
-     * Batch Sync: Fetches metadata and securely resolves cloud vs local conflicts 
-     * by comparing timestamps before persisting to local memory.
+     * Batch Sync: Fetches metadata and resolves cloud vs local changes without resurrecting
+     * remotely deleted files, re-downloading unchanged files, or leaking across sign-out.
      */
     async syncAllDriveFiles() {
         if (!this.accessToken) throw new Error("Not authorized for Google Drive.");
-        const driveFiles = await this.listDriveFiles();
-        const driveNames = driveFiles.map(f => f.name);
+        const syncEmail = this.currentUserEmail;
+        const rawDriveFiles = await this.listDriveFiles();
+        if (this.currentUserEmail !== syncEmail) return null;
 
-        const syncPromises = driveFiles.map(async (file) => {
+        // Deduplicate duplicate Drive filenames deterministically: keep the newest modifiedTime.
+        const byName = new Map();
+        for (const f of rawDriveFiles) {
+            const prev = byName.get(f.name);
+            const t = Date.parse(f.modifiedTime) || 0;
+            const pt = prev ? (Date.parse(prev.file.modifiedTime) || 0) : -1;
+            if (!prev) byName.set(f.name, { file: f, duplicates: 0 });
+            else if (t > pt) byName.set(f.name, { file: f, duplicates: prev.duplicates + 1 });
+            else prev.duplicates++;
+        }
+        const driveFiles = [...byName.values()];
+        const driveNames = new Set(byName.keys());
+
+        const syncPromises = driveFiles.map(async ({ file, duplicates }) => {
             try {
                 const localMeta = this.getLocalFileMetadata(file.name);
                 const driveTime = new Date(file.modifiedTime).getTime();
                 const localTime = localMeta ? new Date(localMeta.modifiedTime).getTime() : 0;
 
-                // Protect local edits if local changes have occurred since the last sync
-                if (localMeta && localTime > driveTime) {
+                // Protect unsynced local edits (or legacy local copies newer than Drive).
+                const localIsNewer = localMeta && (localMeta.dirty === true || (localMeta.dirty === undefined && localTime > driveTime));
+                if (localIsNewer) {
                     return {
                         id: file.id,
                         name: file.name,
                         modifiedTime: localMeta.modifiedTime,
                         size: localMeta.content.length,
                         status: "synced_local_newer",
-                        content: localMeta.content
+                        content: localMeta.content,
+                        duplicates,
                     };
                 }
 
-                // Download safely (cloud is newer or equal)
+                // Skip re-downloading completely unchanged files.
+                const unchanged = localMeta && localMeta.dirty !== true
+                    && ((localMeta.syncedModifiedTime && localMeta.syncedModifiedTime === file.modifiedTime)
+                        || localMeta.modifiedTime === file.modifiedTime);
+                if (unchanged) {
+                    if (localMeta.driveId !== file.id || localMeta.syncedModifiedTime !== file.modifiedTime) {
+                        this.saveLocalFile(file.name, localMeta.content, file.modifiedTime, {
+                            driveId: file.id, syncedModifiedTime: file.modifiedTime, dirty: false
+                        });
+                    }
+                    return {
+                        id: file.id,
+                        name: file.name,
+                        modifiedTime: file.modifiedTime,
+                        size: localMeta.content.length,
+                        status: "synced",
+                        content: localMeta.content,
+                        duplicates,
+                    };
+                }
+
+                // Cloud is newer (or file doesn't exist locally yet): download.
                 const content = await this.getFileFromDrive(file.id);
-                // Save locally but lock the modification timestamp back to Drive's time
-                this.saveLocalFile(file.name, content, file.modifiedTime);
+                if (this.currentUserEmail !== syncEmail) return null;
+                this.saveLocalFile(file.name, content, file.modifiedTime, {
+                    driveId: file.id, syncedModifiedTime: file.modifiedTime, dirty: false
+                });
                 return {
                     id: file.id,
                     name: file.name,
                     modifiedTime: file.modifiedTime,
                     size: content.length,
                     status: "synced",
-                    content: content
+                    content: content,
+                    duplicates,
                 };
             } catch (err) {
+                // Re-throw 401 so host.js's #withAuth can refresh the token and retry cleanly.
+                if (err?.message === "401") throw err;
                 console.error(`Failed to sync file ${file.name}:`, err);
                 return {
                     id: file.id,
@@ -302,30 +408,43 @@ export const StorageManager = {
             }
         });
 
-        // Ensure purely offline-created local files are properly queued up
+        const results = (await Promise.all(syncPromises)).filter(Boolean);
+        if (this.currentUserEmail !== syncEmail) return null;
+
+        // Handle local files absent from Drive: distinguish offline-created files from remotely deleted ones.
         const localNames = this.listLocalFiles();
-        const unpushedLocal = localNames.filter(name => !driveNames.includes(name));
-        for (const name of unpushedLocal) {
+        for (const name of localNames) {
+            if (driveNames.has(name)) continue;
             const localMeta = this.getLocalFileMetadata(name);
-            if (localMeta) {
-                syncPromises.push(Promise.resolve({
-                    id: null,
-                    name: name,
-                    modifiedTime: localMeta.modifiedTime,
-                    size: localMeta.content.length,
-                    status: "synced_local_newer",
-                    content: localMeta.content
-                }));
+            if (!localMeta) continue;
+            if (localMeta.driveId && localMeta.dirty !== true) {
+                // Previously synced to Drive and unmodified locally -> deleted on another device.
+                this.deleteLocalFile(name);
+                continue;
             }
+            // Created offline (no driveId), or has unsaved local edits after remote delete -> upload as new.
+            if (localMeta.driveId) {
+                this.saveLocalFile(name, localMeta.content, localMeta.modifiedTime, {
+                    driveId: null, syncedModifiedTime: null, dirty: true
+                });
+            }
+            results.push({
+                id: null,
+                name: name,
+                modifiedTime: localMeta.modifiedTime,
+                size: localMeta.content.length,
+                status: "synced_local_newer",
+                content: localMeta.content
+            });
         }
 
-        return await Promise.all(syncPromises);
+        return results;
     },
 
     async saveToDrive(filename, content, existingFileId = null) {
         if (!this.accessToken) throw new Error("Not authorized for Google Drive.");
 
-        const boundary = '-------314159265358979323846';
+        const boundary = makeBoundary(content);
         const metadata = {
             'name': filename,
             'mimeType': 'text/plain'
@@ -341,8 +460,8 @@ export const StorageManager = {
             `--${boundary}--`;
 
         const url = existingFileId
-            ? `https://www.googleapis.com/upload/drive/v3/files/${existingFileId}?uploadType=multipart`
-            : `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart`;
+            ? `https://www.googleapis.com/upload/drive/v3/files/${existingFileId}?uploadType=multipart&fields=id,modifiedTime`
+            : `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,modifiedTime`;
 
         const method = existingFileId ? 'PATCH' : 'POST';
 
@@ -369,7 +488,7 @@ export const StorageManager = {
             headers: { 'Authorization': `Bearer ${this.accessToken}` }
         });
 
-        if (!response.ok && response.status !== 204) {
+        if (!response.ok && response.status !== 204 && response.status !== 404) {
             if (response.status === 401) throw new Error("401");
             throw new Error(`Drive API delete error: ${response.status}`);
         }
@@ -377,7 +496,7 @@ export const StorageManager = {
 
     async renameInDrive(fileId, newName) {
         if (!this.accessToken) throw new Error("Not authorized for Google Drive.");
-        const response = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}`, {
+        const response = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}?fields=id,modifiedTime`, {
             method: 'PATCH',
             headers: {
                 'Authorization': `Bearer ${this.accessToken}`,
@@ -393,16 +512,6 @@ export const StorageManager = {
         return await response.json();
     },
 
-    renameLocalFile(oldName, newName) {
-        const content = this.getLocalFile(oldName);
-        if (content !== null) {
-            this.saveLocalFile(newName, content);
-            this.deleteLocalFile(oldName);
-            return true;
-        }
-        return false;
-    },
-
     // --- Local File / State Management ---
     setUser(email) {
         this.currentUserEmail = email || "guest";
@@ -415,36 +524,49 @@ export const StorageManager = {
     cleanupDanglingFiles() {
         const prefix = this._getPrefix();
         const guestPrefix = this._getPrefix("guest");
-        for (let i = localStorage.length - 1; i >= 0; i--) {
-            const k = localStorage.key(i);
-            if (k && k.startsWith("hledger_vfs_") && !k.startsWith(prefix) && !k.startsWith(guestPrefix)) {
-                localStorage.removeItem(k);
+        for (const k of lsKeys()) {
+            if (k.startsWith("hledger_vfs_") && !k.startsWith(prefix) && !k.startsWith(guestPrefix)) {
+                lsRemove(k);
             }
         }
     },
 
     clearUserFiles(email) {
         const prefix = this._getPrefix(email);
-        for (let i = localStorage.length - 1; i >= 0; i--) {
-            const k = localStorage.key(i);
-            if (k.startsWith(prefix)) {
-                localStorage.removeItem(k);
-            }
+        for (const k of lsKeys()) {
+            if (k.startsWith(prefix)) lsRemove(k);
         }
     },
 
-    saveLocalFile(filename, content, forcedTime = null) {
+    saveLocalFile(filename, content, forcedTime = null, meta = null) {
         const key = this._getPrefix() + filename;
+        const prev = meta ? null : this.getLocalFileMetadata(filename);
         const data = {
             content: content,
-            modifiedTime: forcedTime || new Date().toISOString()
+            modifiedTime: forcedTime || new Date().toISOString(),
+            driveId: meta && "driveId" in meta ? meta.driveId : (prev?.driveId ?? null),
+            syncedModifiedTime: meta && "syncedModifiedTime" in meta ? meta.syncedModifiedTime : (prev?.syncedModifiedTime ?? null),
+            dirty: meta && "dirty" in meta ? meta.dirty : true,
         };
         localStorage.setItem(key, JSON.stringify(data));
     },
 
+    markLocalSynced(filename, driveId, driveModifiedTime = null) {
+        const meta = this.getLocalFileMetadata(filename);
+        if (!meta) return;
+        const syncedTime = driveModifiedTime || meta.modifiedTime;
+        lsSetSilent(this._getPrefix() + filename, JSON.stringify({
+            content: meta.content,
+            modifiedTime: syncedTime,
+            driveId: driveId ?? meta.driveId ?? null,
+            syncedModifiedTime: syncedTime,
+            dirty: false,
+        }));
+    },
+
     getLocalFileMetadata(filename) {
         const key = this._getPrefix() + filename;
-        const val = localStorage.getItem(key);
+        const val = lsGet(key);
         if (!val) return null;
         try {
             const parsed = JSON.parse(val);
@@ -452,9 +574,9 @@ export const StorageManager = {
                 return parsed;
             }
             // Backwards compatibility for plain text entries
-            return { content: val, modifiedTime: new Date(0).toISOString() };
+            return { content: val, modifiedTime: new Date(0).toISOString(), driveId: null, syncedModifiedTime: null };
         } catch (e) {
-            return { content: val, modifiedTime: new Date(0).toISOString() };
+            return { content: val, modifiedTime: new Date(0).toISOString(), driveId: null, syncedModifiedTime: null };
         }
     },
 
@@ -464,18 +586,14 @@ export const StorageManager = {
     },
 
     deleteLocalFile(filename) {
-        const key = this._getPrefix() + filename;
-        localStorage.removeItem(key);
+        lsRemove(this._getPrefix() + filename);
     },
 
     listLocalFiles() {
         const prefix = this._getPrefix();
         const files = [];
-        for (let i = 0; i < localStorage.length; i++) {
-            const k = localStorage.key(i);
-            if (k.startsWith(prefix)) {
-                files.push(k.substring(prefix.length));
-            }
+        for (const k of lsKeys()) {
+            if (k.startsWith(prefix)) files.push(k.substring(prefix.length));
         }
         return files.sort();
     },
@@ -483,10 +601,10 @@ export const StorageManager = {
     listGuestFiles() {
         const prefix = this._getPrefix("guest");
         const out = [];
-        for (let i = 0; i < localStorage.length; i++) {
-            const k = localStorage.key(i);
-            if (!k || !k.startsWith(prefix)) continue;
-            const raw = localStorage.getItem(k);
+        for (const k of lsKeys()) {
+            if (!k.startsWith(prefix)) continue;
+            const raw = lsGet(k);
+            if (raw == null) continue;
             let meta;
             try {
                 const p = JSON.parse(raw);
@@ -498,6 +616,6 @@ export const StorageManager = {
     },
 
     deleteGuestFile(name) {
-        localStorage.removeItem(this._getPrefix("guest") + name);
+        lsRemove(this._getPrefix("guest") + name);
     },
 };

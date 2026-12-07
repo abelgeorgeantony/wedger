@@ -18,13 +18,13 @@ export const STORAGE_KEY = "wedger_shortcuts_v1";
 /** id, label, what it does, default binding, whether it may be unassigned, whether it still fires while typing. */
 export const COMMANDS = [
   { id: "save", label: "Save active file", hint: "Saves the file in the current tab.", default: "Mod+KeyS", clearable: false, inEditable: true },
-  { id: "focusSearch", label: "Search the file", hint: "Opens Search in the current file.", default: "Mod+KeyK", clearable: true },
+  { id: "focusSearch", label: "Search the file", hint: "Opens Search in the current file.", default: "Mod+KeyK", clearable: true, inEditable: true },
   { id: "addTransaction", label: "Add transaction", hint: "Rendered journals only.", default: "Mod+Alt+KeyA", clearable: true },
-  { id: "newFile", label: "New file", hint: "Opens the Create file page.", default: "Mod+Alt+KeyN", clearable: true },
-  { id: "nextTab", label: "Next tab", hint: "Wraps from the last tab to the first.", default: "Mod+Alt+PageDown", clearable: true },
-  { id: "prevTab", label: "Previous tab", hint: "Wraps from the first tab to the last.", default: "Mod+Alt+PageUp", clearable: true },
-  { id: "closeTab", label: "Close tab", hint: "Asks first if the tab has unsaved changes.", default: "Alt+Shift+KeyW", clearable: true },
-  { id: "openSettings", label: "Open Settings", hint: "", default: "Mod+Comma", clearable: true },
+  { id: "newFile", label: "New file", hint: "Opens the Create file page.", default: "Mod+Alt+KeyN", clearable: true, inEditable: true },
+  { id: "nextTab", label: "Next tab", hint: "Wraps from the last tab to the first.", default: "Mod+Alt+PageDown", clearable: true, inEditable: true },
+  { id: "prevTab", label: "Previous tab", hint: "Wraps from the first tab to the last.", default: "Mod+Alt+PageUp", clearable: true, inEditable: true },
+  { id: "closeTab", label: "Close tab", hint: "Asks first if the tab has unsaved changes.", default: "Alt+Shift+KeyW", clearable: true, inEditable: true },
+  { id: "openSettings", label: "Open Settings", hint: "", default: "Mod+Comma", clearable: true, inEditable: true },
   { id: "toggleView", label: "Toggle rendered / raw", hint: "Journals, timeclock and timedot files. Does nothing on other pages.", default: "Mod+Alt+KeyV", clearable: true, inEditable: true },
 ];
 const BY_ID = new Map(COMMANDS.map((c) => [c.id, c]));
@@ -161,6 +161,10 @@ export function isEditableTarget(el) {
   return !!el.closest?.(".cm-editor, [contenteditable=''], [contenteditable='true']");
 }
 
+function safeLocalStorage() {
+  try { return globalThis.localStorage ?? null; } catch { return null; }
+}
+
 /* ---------------------------------------------------------------- the service */
 export class KeyboardShortcuts extends Emitter {
   #bindings = defaults();
@@ -172,7 +176,7 @@ export class KeyboardShortcuts extends Emitter {
   #initialised = false;
   #onKey = (e) => this.#handleKey(e);
 
-  constructor({ storage = globalThis.localStorage, mac = isMacPlatform() } = {}) {
+  constructor({ storage = safeLocalStorage(), mac = isMacPlatform() } = {}) {
     super();
     this.#storage = storage;
     this.#mac = mac;

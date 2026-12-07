@@ -14,7 +14,7 @@ function timeclockSpans(text) {
   const spans = [{ from: 0, to: 1, cls: a.code === "i" ? "in" : a.code === "o" ? "out" : "ignored" }];
   const put = (t, cls) => { if (t) spans.push({ from: t.start, to: t.end, cls }); };
   if (a.code === "b" || a.code === "h" || a.code === "O") {
-    put(a.date, "date"); put(a.time && { start: a.time.start, end: a.tz ? a.tz.start : a.time.end }, "time"); put(a.extra, "comment"); put(a.comment, "comment");
+    put(a.date, "date"); put(a.time && { start: a.time.start, end: a.tz ? a.tz.start : a.time.end }, "time"); put(a.tz, "tz"); put(a.extra, "comment"); put(a.comment, "comment");
     return spans.sort((x, y) => x.from - y.from);
   }
   put(a.date, a.date?.parsed?.valid ? "date" : "invalid");

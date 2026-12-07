@@ -1,8 +1,8 @@
-# `doc.md`
-
 # CodeMirror 6 Integration
 
-Wedger uses CodeMirror 6 to replace plain textareas for journal input and text output.
+> **Current layout note:** Wedger now bundles CodeMirror 6 from `assets/js/codemirror/entry.js` into `assets/js/codemirror/bundle.js` (`npm run build:codemirror`), exporting `createBoundEditor(textarea, options)`. It powers the Raw text panes of the journal, `.timeclock`, and `.timedot` viewers (with syntax highlighting for `.timeclock`/`.timedot` via `assets/js/shell/time-highlight.js`), the Import file wizard text/rules editors, the Add/Edit transaction Raw tab, and Reports output Raw entries. Callers refresh editors after unhiding panes (`requestAnimationFrame(() => editor.refresh())`) and call `editor.destroy()` on tab/dialog teardown.
+
+Wedger uses CodeMirror 6 to replace plain textareas for journal, time-log, rules, and raw report editors.
 
 This document explains:
 
@@ -702,24 +702,22 @@ npm ls codemirror @codemirror/view @codemirror/state @codemirror/commands @codem
 
 ## 19. Known limitations
 
-- The current setup does not provide hledger syntax highlighting.
-- The main journal editor resets undo history on programmatic replacement.
-- The raw transaction editor is read-only unless explicitly changed.
-- CodeMirror is self-hosted, but `hledger-lib-wasm` may still be loaded from a CDN depending on `assets/js/init.js`.
+- `.timeclock` and `.timedot` editors have syntax highlighting (`assets/js/shell/time-highlight.js`); `.journal` files currently use plain monospace text without custom token highlighting.
+- Callers that mount editors inside initially hidden panes or `<dialog>` elements should call `requestAnimationFrame(() => editor.refresh())` when revealing them so CodeMirror re-measures layout.
+- `hledger-lib-wasm` is loaded from `http://<local-host>:5001/` in local/LAN dev and from jsDelivr CDN in production (`assets/js/shell/engine.js`).
 
 ---
 
 ## 20. Related files
 
 ```txt
-assets/js/cm/entry.js
-assets/js/cm-init.js
-assets/js/vendor/codemirror.bundle.js
+assets/js/codemirror/entry.js
+assets/js/codemirror/bundle.js
+assets/js/shell/time-highlight.js
 assets/css/base.css
-new_index.html
+index.html
 package.json
 package-lock.json
-```
 ```
 
 ---

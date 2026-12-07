@@ -15,7 +15,7 @@ import {
 } from "../js/shell/timeclock.js";
 import { localNow, formatDuration, formatHours, formatDateLong, shortClock } from "../js/shell/time-format.js";
 import { createSelection } from "../js/shell/time-select.js";
-import { clockView, groupClockRows, CLOCK_SORTS, DEFAULT_CLOCK_SORT, activeFilterCount } from "../js/shell/time-register.js";
+import { clockView, groupClockRows, CLOCK_SORTS, DEFAULT_CLOCK_SORT, activeFilterCount, effectiveFilters } from "../js/shell/time-register.js";
 import {
   bindSearch, bindFilters, bindSort, bindReports, paintChips, paintSelection, bindRowSelection, bindSelectionActions, syncRow, shortDate,
 } from "../js/shell/time-controls.js";
@@ -98,7 +98,7 @@ export function mount({ root, view, host, menubar }) {
     for (const s of [...model.sessions].sort((a, b) => b.start.wall - a.start.wall)) {
       if (recent.length < 4 && s.account && !recent.includes(s.account) && !open.some((o) => o.account === s.account) && s.status !== "invalid") recent.push(s.account);
     }
-    const box = $b("[data-slot=recent]");
+    const box = $b("[data-slot=recent-accounts]");
     box.hidden = !recent.length;
     box.replaceChildren(...(recent.length ? [h("div", { class: "menubar__sep", role: "separator" }), ...recent.map((a) => h("button", { class: "menubar__entry", type: "button", "data-act": "start-now", "data-account": a, title: `Clock in to ${a} now` }, `Clock in to ${a}`))] : []));
   }
@@ -136,6 +136,7 @@ export function mount({ root, view, host, menubar }) {
     const range = open ? `${shortClock(s.start.secondsOfDay)} – now` : s.end ? `${shortClock(s.start.secondsOfDay)} – ${shortClock(s.end.secondsOfDay)}` : shortClock(s.start.secondsOfDay);
     const full = `${s.account || "No account"}, ${formatDateLong(s.start.date)}, ${range}${crosses ? `, ends ${formatDateLong(s.end.date)}` : ""}, ${open ? "running" : bad ? "problem" : formatDuration(s.durationSeconds)}`;
     const selected = selection.has(s.id);
+    const uneditable = s.problems.includes("overlapping-session") || (!s.outEvent && bad);
     return h("article", { class: `tv-row tv-row--clock${bad ? " is-problem" : ""}${selected ? " is-selected" : ""}`, "data-id": s.id, "aria-label": full },
       h("label", { class: "tv-row__select", title: `Select ${s.account}` },
         h("input", { type: "checkbox", checked: selected, "aria-label": `Select ${full}` })),
@@ -154,14 +155,15 @@ export function mount({ root, view, host, menubar }) {
         h("span", { class: "tv-row__sub" }, open ? "so far (estimate)" : bad ? "no valid duration" : `${formatHours(s.durationSeconds)} h`)),
       h("div", { class: `tv-row__actions${open ? " has-primary" : ""}` },
         open ? h("button", { class: "btn btn--small", type: "button", title: `Clock out of ${s.account}`, "aria-label": `Clock out of ${full}`, onclick: () => stop(s) }, "Clock out") : null,
-        h("button", { class: "icon-btn", type: "button", title: "Edit session", "aria-label": `Edit ${full}`, onclick: () => editDialog(s) }, icon("edit")),
+        h("button", { class: "icon-btn", type: "button", disabled: uneditable, title: uneditable ? "Fix this overlapping session in Raw view" : "Edit session", "aria-label": `Edit ${full}`, onclick: () => editDialog(s) }, icon("edit")),
         h("button", { class: "icon-btn", type: "button", title: "More actions", "aria-label": `More actions for ${full}`, "aria-haspopup": "menu", onclick: (e) => rowMenu(e.currentTarget, s) }, icon("dots")),
         h("button", { class: "icon-btn icon-btn--danger", type: "button", title: "Delete session", "aria-label": `Delete ${full}`, onclick: () => removeSession(s) }, icon("trash"))));
   }
 
   /* ----- what is narrowing the list ----- */
   function paintChipsRow() {
-    const f = filter.values, items = [];
+    const { f } = effectiveFilters(filter.values, { status: true });
+    const items = [];
     const clearField = (k, dflt = "") => () => { filter.values[k] = dflt; filter.sync(); shell.renderNow(); };
     if (f.from) items.push(["From", f.from, "Remove the From date", clearField("from")]);
     if (f.to) items.push(["To", f.to, "Remove the To date", clearField("to")]);
@@ -183,9 +185,10 @@ export function mount({ root, view, host, menubar }) {
     sel.value = filter.values.project;
     accountDatalist.replaceChildren(...model.accounts.map((a) => h("option", { value: a })));
     const n = activeFilterCount(filter.values, { status: true });
+    const hasRawFilter = Object.entries(filter.values).some(([k, val]) => val && !(k === "status" && val === "all"));
     const badge = $b("[data-slot=filter-count]");
     badge.hidden = !n; badge.textContent = String(n);
-    $b("[data-form=filters] [data-act=clear-filters]").disabled = !n;
+    $b("[data-form=filters] [data-act=clear-filters]").disabled = !n && !hasRawFilter;
     const err = $b("[data-slot=filter-error]");
     err.hidden = !v.issues.length; err.textContent = v.issues.join(" ");
     const total = model.sessions.length;
@@ -227,12 +230,11 @@ export function mount({ root, view, host, menubar }) {
     const res = session.apply((t) => deleteSessions(t, targets.map((s) => s.id)));      // ONE edit: one reparse, one refresh
     busy = false;
     if (!res.ok) { pendingExit = false; paintSelectionUI(); host.notify(res.error, "error"); return; }
-    session.save();                                                // a deliberate deletion is saved at once, like the journal's
-    host.notify(`${res.deleted} ${res.deleted === 1 ? "session" : "sessions"} deleted`, "ok");
+    if (session.save()) host.notify(`${res.deleted} ${res.deleted === 1 ? "session" : "sessions"} deleted`, "ok");
   }
 
   bindRowSelection({ list: $s("list"), selection, find: (rid) => shown.find((s) => s.id === rid), shown: () => shown, paint: paintSelectionUI });
-  bindSelectionActions({ root, bar, menu: shell.menu, actions: { toggle: toggleMode, selectAll: selectAllVisible, clear: clearSelection, deleteSelected, exit: exitSelect } });
+  const selActions = bindSelectionActions({ root, bar, menu: shell.menu, actions: { toggle: toggleMode, selectAll: selectAllVisible, clear: clearSelection, deleteSelected, exit: exitSelect } });
 
   /* ============================================================== actions */
   const accounts = () => session.model.accounts;
@@ -281,11 +283,17 @@ export function mount({ root, view, host, menubar }) {
   }
 
   function editDialog(s) {
+    if (s.problems.includes("overlapping-session") || (!s.outEvent && s.status === "invalid")) {
+      host.notify("This session overlaps another one with the same account. Fix it in Raw view first.", "info");
+      return;
+    }
+    const snap = session.text;
     return host.dialogs.openTemplate(DIALOG, {
       controller: DIALOG_JS, label: "Edit session",
       params: {
         mode: "edit", session: s, accounts: accounts(), openRaw: (line) => shell.gotoLine(line),
         submit: async (v) => {
+          if (session.text !== snap) return "This file changed while you were editing. Close this dialog and try again.";
           // Only what changed is sent. A running session has no end, so editing it can never complete it.
           const patch = {};
           if (v.account !== s.account) patch.account = v.account;
@@ -302,11 +310,13 @@ export function mount({ root, view, host, menubar }) {
   }
 
   function clockOutDialog(s) {
+    const snap = session.text;
     return host.dialogs.openTemplate("dialogs/timeclock-clock-out.html", {
       controller: "dialogs/timeclock-clock-out.js", label: "Clock out",
       params: {
         session: s,
         submit: async (v) => {
+          if (session.text !== snap) return "This file changed while you were clocking out. Close this dialog and try again.";
           const err = attempt((t) => clockOut(t, s.id, { date: v.date, time: v.time, comment: v.comment }));
           if (!err) host.notify(`Clocked out of ${s.account}.`, "ok");
           return err;
@@ -316,25 +326,30 @@ export function mount({ root, view, host, menubar }) {
   }
 
   async function removeSession(s) {
+    const snap = session.text;
     const ok = await host.dialogs.confirm({
       title: "Delete this session?", confirmLabel: "Delete session", danger: true,
       message: `“${s.account}” on ${shortDate(s.start.date)} ${shortClock(s.start.secondsOfDay)}${s.end ? ` – ${shortClock(s.end.secondsOfDay)}` : ""} will be removed from the file: its clock-in${s.outEvent ? " and its clock-out" : ""} together. Nothing else changes.`,
     });
     if (!ok) return;
+    if (session.text !== snap) { host.notify("This file changed while you were deciding. Nothing was deleted.", "error"); return; }
     const res = session.apply((t) => deleteSessions(t, [s.id]));
     if (!res.ok) { host.notify(res.error, "error"); return; }
-    session.save();
-    host.notify("Session deleted", "ok");
+    if (session.save()) host.notify("Session deleted", "ok");
   }
 
   async function removeEvent(ev, what) {
+    const snap = session.text;
     const ok = await host.dialogs.confirm({ title: `Delete only the ${what}?`, message: describeEventDeletion(session.model, ev.id) ?? "", confirmLabel: `Delete ${what}`, danger: true });
-    if (ok) shell.run((t) => deleteEvent(t, ev.id));
+    if (!ok) return;
+    if (session.text !== snap) { host.notify("This file changed while you were deciding. Nothing was deleted.", "error"); return; }
+    shell.run((t) => deleteEvent(t, ev.id));
   }
 
   function rowMenu(anchor, s) {
+    const uneditable = s.problems.includes("overlapping-session") || (!s.outEvent && s.status === "invalid");
     host.dialogs.menu(anchor, [
-      { label: "Edit…", onSelect: () => editDialog(s) },
+      ...(!uneditable ? [{ label: "Edit…", onSelect: () => editDialog(s) }] : []),
       ...(s.status === "open" ? [{ label: "Clock out now", onSelect: () => stop(s) }, { label: "Clock out at a different time…", onSelect: () => clockOutDialog(s) }] : []),
       { label: "Show in Raw view", onSelect: () => shell.gotoLine(s.line) },
       { separator: true },
@@ -371,7 +386,17 @@ export function mount({ root, view, host, menubar }) {
   function tick() {
     if (!visible || shell.mode !== "rendered") return;
     const n = localNow();
-    for (const el of root.querySelectorAll("[data-live-wall]")) el.textContent = formatDuration(Math.max(0, n.wall - Number(el.dataset.liveWall)));
+    for (const el of root.querySelectorAll("[data-live-wall]")) {
+      const delta = n.wall - Number(el.dataset.liveWall);
+      const sub = el.nextElementSibling;
+      if (delta < 0) {
+        el.textContent = formatDuration(-delta);
+        if (sub) sub.textContent = "until start";
+      } else {
+        el.textContent = formatDuration(delta);
+        if (sub) sub.textContent = "so far (estimate)";
+      }
+    }
   }
   function startTicker() { if (!ticker && visible) ticker = setInterval(tick, 1000); }
   function stopTicker() { if (ticker) { clearInterval(ticker); ticker = null; } }
@@ -394,7 +419,7 @@ export function mount({ root, view, host, menubar }) {
     focusSearch() { shell.menu.open("search", { focusFirst: true }); search.input.focus({ preventScroll: true }); search.input.select(); },
     canToggleView: () => true,
     toggleView() { shell.setMode(shell.mode === "rendered" ? "raw" : "rendered"); },
-    dispose() { stopTicker(); search.dispose(); filter.dispose(); offHints?.(); shell.dispose(); },
+    dispose() { stopTicker(); selActions?.dispose(); search.dispose(); filter.dispose(); offHints?.(); shell.dispose(); },
   };
 }
 

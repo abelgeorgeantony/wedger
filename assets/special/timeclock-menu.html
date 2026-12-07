@@ -9,7 +9,7 @@
             class="icon icon--plus" aria-hidden="true"></span>Clock in…</span></button>
       <button class="menubar__entry" type="button" data-act="add-session"><span class="menubar__entry-main"><span
             class="icon icon--calendar" aria-hidden="true"></span>Add past session…</span></button>
-      <div data-slot="recent" hidden></div>
+      <div data-slot="recent-accounts" hidden></div>
       <div class="menubar__sep" role="separator"></div>
       <button class="menubar__entry" type="button" data-act="toggle-select" aria-pressed="false">Select
         sessions</button>
@@ -58,24 +58,24 @@
     <form class="menubar__panel" data-form="filters" aria-label="Filters" autocomplete="off" novalidate hidden>
       <div class="menubar__group">
         <div class="menubar__grid">
-          <div class="field"><label class="field__label" for="tcf-from">From date</label><input class="input"
-              id="tcf-from" name="from" type="date"></div>
-          <div class="field"><label class="field__label" for="tcf-to">To date</label><input class="input" id="tcf-to"
-              name="to" type="date"></div>
+          <label class="field"><span class="field__label">From date</span><input class="input"
+              name="from" type="date"></label>
+          <label class="field"><span class="field__label">To date</span><input class="input"
+              name="to" type="date"></label>
         </div>
-        <div class="field menubar__gap"><label class="field__label" for="tcf-account">Account (and its
-            sub-accounts)</label><input class="input" id="tcf-account" name="account"
-            placeholder="e.g. work:programming" spellcheck="false"></div>
-        <div class="field menubar__gap"><label class="field__label" for="tcf-project">Project (first part of the
-            account)</label><select class="select" id="tcf-project" name="project"></select></div>
-        <div class="field menubar__gap"><label class="field__label" for="tcf-status">Status</label>
-          <select class="select" id="tcf-status" name="status">
+        <label class="field menubar__gap"><span class="field__label">Account (and its
+            sub-accounts)</span><input class="input" name="account"
+            placeholder="e.g. work:programming" spellcheck="false"></label>
+        <label class="field menubar__gap"><span class="field__label">Project (first part of the
+            account)</span><select class="select" name="project"></select></label>
+        <label class="field menubar__gap"><span class="field__label">Status</span>
+          <select class="select" name="status">
             <option value="all">All sessions</option>
             <option value="running">Running</option>
             <option value="completed">Completed</option>
             <option value="problems">With problems</option>
           </select>
-        </div>
+        </label>
         <p class="field__error menubar__gap" data-slot="filter-error" role="alert" hidden></p>
       </div>
       <div class="menubar__row"><button class="btn" type="button" data-act="clear-filters">Clear filters</button></div>

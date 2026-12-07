@@ -30,7 +30,13 @@ export function planTimeImport({ kind, fragment, mode = "new", existing = "" }) 
 
   // What the person is importing: problems on the imported lines, plus any error the merge introduces elsewhere.
   const issues = model.diagnostics.filter((d) => d.severity !== "info" && (!append || startOf(d) >= fragStart));
-  if (append) for (const d of newErrors(before, model)) if (!issues.includes(d)) issues.push(d);
+  if (append) {
+    const prevErrs = new Set(before.diagnostics.filter((d) => d.severity === "error").map((d) => `${d.line}\u0000${d.code}\u0000${d.message}`));
+    for (const d of newErrors(before, model)) {
+      if (startOf(d) < fragStart && prevErrs.has(`${d.line}\u0000${d.code}\u0000${d.message}`)) continue;
+      if (!issues.includes(d)) issues.push(d);
+    }
+  }
   issues.sort((a, b) => a.line - b.line);
   const counts = countDiagnostics(issues);
   const status = counts.error ? "error" : counts.warning ? "warning" : "ok";
@@ -45,13 +51,15 @@ export function planTimeImport({ kind, fragment, mode = "new", existing = "" }) 
 
 function clockStats(model, fragStart) {
   const mine = model.sessions.filter((s) => s.inEvent.range.start >= fragStart);
-  const closed = mine.filter((s) => s.status === "closed");
+  const closedExisting = model.sessions.filter((s) => s.status === "closed" && s.inEvent.range.start < fragStart && s.outEvent && s.outEvent.range.start >= fragStart);
+  const closed = [...mine.filter((s) => s.status === "closed"), ...closedExisting];
   const dates = closed.flatMap((s) => s.segments.map((g) => g.date)).sort();
   return {
-    sessions: mine.length, completed: closed.length, running: mine.filter((s) => s.status === "open").length,
+    sessions: mine.length, completed: closed.length, closedExisting: closedExisting.length,
+    running: mine.filter((s) => s.status === "open").length,
     invalid: mine.filter((s) => s.status === "invalid").length,
     completedSeconds: closed.reduce((n, s) => n + s.durationSeconds, 0),
-    accounts: [...new Set(mine.map((s) => s.account))].sort(),
+    accounts: [...new Set([...mine, ...closedExisting].map((s) => s.account))].sort(),
     firstDate: dates[0] ?? null, lastDate: dates.at(-1) ?? null,
     entries: model.events.filter((e) => e.range.start >= fragStart && e.type !== "ignored").length,
   };
@@ -61,10 +69,14 @@ function dotStats(model, fragStart) {
   const days = model.days.filter((d) => d.range.start >= fragStart);
   const postings = model.postings.filter((p) => p.range.start >= fragStart);
   const ok = new Set(model.days.filter((d) => d.valid).map((d) => d.id));
+  const dayById = new Map(model.days.map((d) => [d.id, d]));
   const good = countable(model).filter((p) => p.range.start >= fragStart);
   const types = new Map();
   for (const p of good) for (const t of p.types) types.set(t.type, (types.get(t.type) ?? ZERO).add(t.seconds));
-  const dates = [...new Set(days.filter((d) => ok.has(d.id)).map((d) => d.date))].sort();
+  const dates = [...new Set([
+    ...days.filter((d) => ok.has(d.id)).map((d) => d.date),
+    ...postings.map((p) => dayById.get(p.dayId)).filter((d) => d && ok.has(d.id)).map((d) => d.date),
+  ])].sort();
   return {
     groups: days.length, days: dates.length, postings: postings.length, skipped: postings.length - good.length,
     totalSeconds: sumRats(good.map((p) => p.seconds)),

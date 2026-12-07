@@ -60,7 +60,11 @@ export function mount({ root, host }) {
 
   root.addEventListener("click", async (e) => {
     const act = e.target.closest("[data-act]")?.dataset.act;
-    if (act === "sync-now") { await host.sync.flush(); await host.sync.refresh(); }
+    if (act === "sync-now") {
+      await host.sync.flush();
+      await host.sync.refresh();
+      if (host.sync.pending) await host.sync.flush();
+    }
     if (act === "import-guest") {
       const names = host.auth.guestFiles().map((f) => f.name);
       const ok = await host.dialogs.confirm({

@@ -31,7 +31,7 @@ export function mount({ root, params, close }) {
   const f = form.elements;
   const copy = COPY[mode];
   const open = mode === "edit" && session.status === "open";        // a running session has no end to edit
-  const hasEnd = mode === "add" || (mode === "edit" && !open);
+  const hasEnd = mode === "add" || (mode === "edit" && !!session.end);
 
   slot("title").textContent = copy.title;
   slot("subtitle").textContent = copy.subtitle;

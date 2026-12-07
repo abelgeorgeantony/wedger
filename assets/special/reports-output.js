@@ -5,6 +5,7 @@
  */
 import { h, icon, relativeTime } from "../js/shell/core.js";
 import { initMenubar } from "../js/shell/menubar.js";
+import { bindShortcutHints } from "../js/shell/keyboard-shortcuts.js";
 import { buildModel, rawText, modelToCsv } from "../js/shell/report-model.js";
 import { renderModel, setAllOpen } from "../js/shell/report-view.js";
 import { createBoundEditor } from "../js/codemirror/bundle.js";
@@ -16,11 +17,14 @@ export function mount({ root, host, menubar }) {
 
   const view = { mode: "rendered", order: "newest", types: new Set(), file: "", search: "" };
   const collapsed = new Set();
-  const modelCache = new WeakMap();           // entry.result -> model (rebuilt only when the result changes)
+  let cachedGrouping = grouping();
+  let modelCache = new WeakMap();             // entry.result -> model (cleared whenever numberGrouping changes)
 
   const modelOf = (entry) => {
     if (!entry.result) return null;
-    if (!modelCache.has(entry.result)) modelCache.set(entry.result, buildModel(entry.type, entry.result, { format: entry.format }));
+    const g = grouping();
+    if (g !== cachedGrouping) { cachedGrouping = g; modelCache = new WeakMap(); }
+    if (!modelCache.has(entry.result)) modelCache.set(entry.result, buildModel(entry.type, entry.result, { format: entry.format, grouping: g }));
     return modelCache.get(entry.result);
   };
   // Raw view: one read-only CodeMirror editor per VISIBLE raw entry. They are destroyed whenever the list is redrawn.
@@ -46,7 +50,7 @@ export function mount({ root, host, menubar }) {
       const ta = h("textarea", { class: "ro-raw__text", readonly: "", spellcheck: "false", wrap: "off", "aria-label": `${entry.label} output` });
       ta.value = raw(entry);
       const box = h("div", { class: "ro-raw" }, ta);
-      rawEditors.push(createBoundEditor(ta, { editable: false, lineWrapping: false, lineNumbers: true }));
+      rawEditors.push(createBoundEditor(ta, { editable: false, lineWrapping: false, lineNumbers: !!host.settings.get("lineNumbers") }));
       return box;
     }
     return renderModel(modelOf(entry), { grouping: grouping() });
@@ -76,7 +80,18 @@ export function mount({ root, host, menubar }) {
 
   /* -------------------------------------------------------------- export helpers */
   const stamp = (e) => `${e.label}${e.query ? ` — ${e.query}` : ""} (${e.file})`;
-  const textFor = (e) => raw(e);
+  function textFor(e) {
+    if (view.mode === "rendered" && e.status === "ok") {
+      const model = modelOf(e);
+      if (model) {
+        const csv = modelToCsv(model, grouping());
+        if (csv != null) return csv;
+        if (model.kind === "text") return model.text;
+        if (model.kind === "empty") return model.message ?? "";
+      }
+    }
+    return raw(e);
+  }
   async function copy(text, what = "Copied to clipboard") {
     try { await navigator.clipboard.writeText(text); host.notify(what, "ok"); }
     catch { host.notify("Your browser wouldn't allow copying. Use Download instead.", "error"); }
@@ -129,7 +144,8 @@ export function mount({ root, host, menubar }) {
     slot("status-count").textContent = filtered ? `${list.length} of ${all.length} reports` : `${all.length} ${all.length === 1 ? "report" : "reports"}`;
     slot("status-mode").textContent = view.mode === "rendered" ? "Rendered" : "Raw";
     slot("status-engine").textContent = host.engine.status === "ready" ? "" : host.engine.status === "error" ? "Engine unavailable" : "Engine loading…";
-    for (const id of ["expand-all", "collapse-all", "rerun-all", "copy-all", "download-all", "clear"]) menubar.querySelector(`[data-act="${id}"]`).disabled = !list.length;
+    for (const id of ["expand-all", "collapse-all", "rerun-all", "copy-all", "download-all"]) menubar.querySelector(`[data-act="${id}"]`).disabled = !list.length;
+    menubar.querySelector('[data-act="clear"]').disabled = !all.length;
   }
 
   function resetFilters() {
@@ -169,7 +185,16 @@ export function mount({ root, host, menubar }) {
   });
 
   paint();
-  const offs = [host.reports.on("changed", paint), host.engine.on("status", paint), host.settings.on("numberGrouping", paint)];
+  const offs = [
+    host.reports.on("changed", paint),
+    host.engine.on("status", paint),
+    host.settings.on("numberGrouping", paint),
+    host.settings.on("lineNumbers", () => {
+      const on = !!host.settings.get("lineNumbers");
+      rawEditors.forEach((ed) => ed.setLineNumbers(on));
+    }),
+    bindShortcutHints(menubar),
+  ];
 
   /** The View menu's radios show what the state says — never what the DOM remembers. */
   function syncMenuUI() {
@@ -177,5 +202,15 @@ export function mount({ root, host, menubar }) {
     for (const r of menubar.querySelectorAll("[name=order]")) r.checked = r.value === view.order;
   }
 
-  return { onShow: syncMenuUI, dispose() { offs.forEach((o) => o()); menu.dispose(); destroyRawEditors(); } };
+  return {
+    onShow: syncMenuUI,
+    canFocusSearch: () => true,
+    focusSearch: () => {
+      menu.open("search");
+      const input = menubar.querySelector("[name=search]");
+      input?.focus();
+      input?.select();
+    },
+    dispose() { offs.forEach((o) => o()); menu.dispose(); destroyRawEditors(); },
+  };
 }

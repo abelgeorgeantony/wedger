@@ -2,7 +2,7 @@
   "name": "wedger",
   "version": "1.0.0",
   "description": "",
-  "main": "index.js",
+  "type": "module",
   "directories": {
     "doc": "docs"
   },
@@ -31,6 +31,7 @@
   },
   "devDependencies": {
     "esbuild": "0.28.2",
+    "jsdom": "^26.1.0",
     "playwright": "1.63.0"
   }
 }

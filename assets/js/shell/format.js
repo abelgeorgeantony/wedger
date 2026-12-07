@@ -14,27 +14,45 @@ export const todayIso = () => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 };
 
+function parseCalendarDate(iso) {
+  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(String(iso ?? "").trim());
+  if (!m) return null;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  const dt = new Date(0);
+  dt.setFullYear(y, mo - 1, d);
+  dt.setHours(0, 0, 0, 0);
+  if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return null;
+  return { y, m: mo, d, dt };
+}
+
 export function fmtDate(iso) {
-  const [y, m, d] = String(iso).split("-").map(Number);
-  if (!y || !m || !d) return String(iso);
-  return new Date(y, m - 1, d).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+  const p = parseCalendarDate(iso);
+  if (!p) return String(iso ?? "");
+  return p.dt.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
 }
 
 export function fmtDateLong(iso) {
-  const [y, m, d] = String(iso).split("-").map(Number);
-  return new Date(y, m - 1, d).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  const p = parseCalendarDate(iso);
+  if (!p) return String(iso ?? "");
+  return p.dt.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 }
 
 /** { day: "02", weekday: "Fri" } for the date rail on a transaction row. Falls back to the raw text for odd dates. */
 export function fmtDayParts(iso) {
-  const [y, m, d] = String(iso).split("-").map(Number);
-  if (!y || !m || !d) return { day: String(iso), weekday: "" };
-  return { day: pad(d), weekday: new Date(y, m - 1, d).toLocaleDateString("en-GB", { weekday: "short" }) };
+  const p = parseCalendarDate(iso);
+  if (!p) return { day: String(iso ?? ""), weekday: "" };
+  return { day: pad(p.d), weekday: p.dt.toLocaleDateString("en-GB", { weekday: "short" }) };
 }
 
 export function monthLabel(iso, { short = false } = {}) {
-  const [y, m] = String(iso).split("-").map(Number);
-  return new Date(y, m - 1, 1).toLocaleDateString("en-GB", { month: short ? "short" : "long", year: "numeric" });
+  const m = /^(\d{4})-(\d{1,2})(?:-\d{1,2})?$/.exec(String(iso ?? "").trim());
+  if (!m) return String(iso ?? "");
+  const [y, mo] = [Number(m[1]), Number(m[2])];
+  if (mo < 1 || mo > 12) return String(iso ?? "");
+  const dt = new Date(0);
+  dt.setFullYear(y, mo - 1, 1);
+  return dt.toLocaleDateString("en-GB", { month: short ? "short" : "long", year: "numeric" });
 }
 
 /* ---------------------------------------------------------------- amounts */
@@ -47,9 +65,19 @@ const AMOUNT_RE = new RegExp(String.raw`^([-+])?\s*${COMMODITY}?\s*([-+])?\s*(\d
  */
 export function parseAmountText(raw) {
   if (raw == null) return null;
-  const s = String(raw).split(/\s@@?\s/)[0].trim().replace(/\s+/g, " ");
+  // Strip balance assertions (= / ==), cost (@ / @@), and lot prices ({...}) before parsing the posting amount.
+  const s = String(raw)
+    .split(/\s+==?\*?\s+/)[0]
+    .split(/\s+@@?\s+/)[0]
+    .replace(/\s*\{\{?[^}]*\}\}?\s*/g, " ")
+    .trim()
+    .replace(/\s+/g, " ");
   if (!s) return null;
-  const m = AMOUNT_RE.exec(s);
+  // Allow space thousands separators ("1 000.00") and European decimal commas ("1.234,56", "10,50").
+  let norm = s.replace(/(\d) (?=\d{3}(?:[ .,\s]|$))/g, "$1,");
+  norm = norm.replace(/\b(\d{1,3}(?:\.\d{3})+),(\d+)\b/g, (_, intPart, dec) => `${intPart.replaceAll(".", ",")}.${dec}`);
+  norm = norm.replace(/\b(\d+),(\d{1,2})\b(?![\d,.])/g, "$1.$2");
+  const m = AMOUNT_RE.exec(norm);
   if (!m) return null;
   const neg = m[1] === "-" || m[3] === "-";
   const numText = m[4];
@@ -59,19 +87,23 @@ export function parseAmountText(raw) {
   const commodity = (left || right || "").replace(/^"|"$/g, "");
   const dot = numText.indexOf(".");
   const places = dot < 0 ? 0 : numText.length - dot - 1;
-  const spaced = left ? /^[-+]?\s*\S+\s+\S/.test(s) && /\s/.test(s.slice(s.indexOf(left) + left.length, s.indexOf(left) + left.length + 1)) : /\s/.test(s.slice(s.indexOf(numText) + numText.length, s.indexOf(numText) + numText.length + 1));
+  const spaced = left
+    ? /^[-+]?\s*(?:"[^"]+"|\S+)\s+\S/.test(norm) && /\s/.test(norm.slice(norm.indexOf(left) + left.length, norm.indexOf(left) + left.length + 1))
+    : /\s/.test(norm.slice(norm.indexOf(numText) + numText.length, norm.indexOf(numText) + numText.length + 1));
   return { value, commodity, side: left ? "L" : "R", spaced: !!spaced && !!commodity, places };
 }
 
-/** True for "-5", "-$5", "$-5", "₹ -5.00" ... (hledger puts the sign after the symbol: "$-250"). */
-export const isNegativeText = (s) => /^[^\d.]*-/.test(String(s ?? ""));
+/** True for "-5", "-$5", "$-5", "₹ -5.00", '"US-DOLLAR" -5' (ignores hyphens inside quoted commodities). */
+export const isNegativeText = (s) => /^(?:"[^"]*"\s*|[^\d."'-]*)*-\s*(?:"[^"]*"\s*|[^\d."'-]*)*[\d.]/.test(String(s ?? "").trim());
 
 /** Largest absolute amount in a transaction (engine strings), used for sorting and filtering. */
 export function txnMaxAbs(txn) {
   let max = 0;
   for (const p of txn.postings ?? []) {
-    const a = parseAmountText(p.amount);
-    if (a) max = Math.max(max, Math.abs(a.value));
+    for (const part of String(p.amount ?? "").split(/,\s+/)) {
+      const a = parseAmountText(part);
+      if (a) max = Math.max(max, Math.abs(a.value));
+    }
   }
   return max;
 }
@@ -80,10 +112,13 @@ export function txnMaxAbs(txn) {
 export function txnHeadline(txn) {
   let best = null, bestAbs = -1;
   for (const p of txn.postings ?? []) {
-    const a = parseAmountText(p.amount);
-    if (a && Math.abs(a.value) > bestAbs) { best = p.amount; bestAbs = Math.abs(a.value); }
+    for (const part of String(p.amount ?? "").split(/,\s+/)) {
+      const a = parseAmountText(part);
+      if (a && Math.abs(a.value) > bestAbs) { best = part; bestAbs = Math.abs(a.value); }
+    }
   }
-  return best ? String(best).replace(/^-\s*/, "").replace(/^([^\d\s]*)-/, "$1") : "";
+  if (!best) return "";
+  return String(best).trim().replace(/^-\s*/, "").replace(/^("[^"]*"\s*|[^\d\s"-]+)-\s*/, "$1");
 }
 
 /**
@@ -127,7 +162,7 @@ export function formatMoney(value, style = {}, grouping = "auto") {
 
 /** hledger's JSON amount -> { value, commodity, side, spaced, places } (exact: built from the mantissa). */
 export function amountFromHledger(a) {
-  if (!a || typeof a !== "object") return null;
+  if (!a || typeof a !== "object" || Array.isArray(a) || !("aquantity" in a)) return null;
   const q = a.aquantity ?? {};
   const places = Number.isInteger(q.decimalPlaces) ? q.decimalPlaces : 0;
   let value;
@@ -172,11 +207,13 @@ export function parseTxnText(text) {
   return { date, description: m[3].split(/\s;/)[0].trim(), postings };
 }
 
-/** True when the text carries things the form can't show (comments, tags, status, code). */
+/** True when the text carries things the form can't show (comments, tags, status, code, secondary date). */
 export function needsRawEditing(text) {
   const lines = String(text ?? "").split(/\r?\n/);
-  if (lines.some((l) => /;/.test(l))) return true;
-  return /^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:=\S+)?\s+(?:[*!]|\()/.test(lines[0] ?? "");
+  if (lines.some((l) => /;/.test(l) || /^\s*#/.test(l))) return true;
+  const head = (lines.find((l) => l.trim()) ?? "").trim();
+  if (/^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}=\S+/.test(head)) return true;
+  return /^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:=\S+)?\s+(?:[*!]|\()/.test(head);
 }
 
 /** A bare number gets `defaultCommodity` in front (if one is configured); anything else is kept as typed. */
@@ -211,12 +248,14 @@ export function buildTransactionText({ date, description, postings }, defaultCom
   const column = Math.max(PREFERRED_AMOUNT_COLUMN, widest + MIN_POSTING_SEPARATOR);
   const rows = entries.map(({ account, amount }) =>
     amount ? `    ${account}${" ".repeat(Math.max(MIN_POSTING_SEPARATOR, column - account.length))}${amount}` : `    ${account}`);
-  const text = [`${date} ${description}`.trimEnd(), ...rows].join("\n");
+  const cleanDesc = String(description ?? "").trim();
+  if (/[\r\n]/.test(cleanDesc)) throw new Error("The description must be on one line.");
+  const text = [`${date} ${cleanDesc}`.trimEnd(), ...rows].join("\n");
 
   const back = parseTxnText(text);
-  const ok = back && back.postings.length === entries.length
+  const ok = back && back.description === cleanDesc && back.postings.length === entries.length
     && entries.every((e, i) => back.postings[i].account === e.account && back.postings[i].amountText === e.amount);
-  if (!ok) throw new Error("This transaction's text would not round-trip (check the accounts and amounts for stray ';' or blank accounts), so it was not sent to hledger.");
+  if (!ok) throw new Error("This transaction's text would not round-trip (check the description, accounts and amounts for stray ';' or blank accounts), so it was not sent to hledger.");
   return text;
 }
 

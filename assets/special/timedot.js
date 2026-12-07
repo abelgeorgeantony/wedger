@@ -14,7 +14,7 @@ import { postingMatchKey } from "../js/shell/record-identity.js";
 import { addPosting, movePosting, deletePostings, addDay, editDay, deleteDay, projectsOf } from "../js/shell/timedot.js";
 import { formatDuration, formatHours, formatDateLong, todayLocal } from "../js/shell/time-format.js";
 import { createSelection } from "../js/shell/time-select.js";
-import { dotView, DOT_SORTS, DEFAULT_DOT_SORT, activeFilterCount, dayTotalText } from "../js/shell/time-register.js";
+import { dotView, DOT_SORTS, DEFAULT_DOT_SORT, activeFilterCount, effectiveFilters, dayTotalText } from "../js/shell/time-register.js";
 import {
   bindSearch, bindFilters, bindSort, bindReports, paintChips, paintSelection, bindRowSelection, bindSelectionActions, syncRow, shortDate,
 } from "../js/shell/time-controls.js";
@@ -137,7 +137,8 @@ export function mount({ root, view, host, menubar }) {
 
   /* ----- what is narrowing the list ----- */
   function paintChipsRow() {
-    const f = filter.values, items = [];
+    const { f } = effectiveFilters(filter.values);
+    const items = [];
     const clearField = (k) => () => { filter.values[k] = ""; filter.sync(); shell.renderNow(); };
     if (f.from) items.push(["From", f.from, "Remove the From date", clearField("from")]);
     if (f.to) items.push(["To", f.to, "Remove the To date", clearField("to")]);
@@ -158,9 +159,10 @@ export function mount({ root, view, host, menubar }) {
     sel.value = filter.values.project;
     accountDatalist.replaceChildren(...model.accounts.map((a) => h("option", { value: a })));
     const n = activeFilterCount(filter.values);
+    const hasRawFilter = Object.values(filter.values).some(Boolean);
     const badge = $b("[data-slot=filter-count]");
     badge.hidden = !n; badge.textContent = String(n);
-    $b("[data-form=filters] [data-act=clear-filters]").disabled = !n;
+    $b("[data-form=filters] [data-act=clear-filters]").disabled = !n && !hasRawFilter;
     const err = $b("[data-slot=filter-error]");
     err.hidden = !v.issues.length; err.textContent = v.issues.join(" ");
     const total = model.postings.length;
@@ -202,12 +204,11 @@ export function mount({ root, view, host, menubar }) {
     const res = session.apply((t) => deletePostings(t, targets.map((p) => p.id)));        // ONE edit: one reparse, one refresh
     busy = false;
     if (!res.ok) { pendingExit = false; paintSelectionUI(); host.notify(res.error, "error"); return; }
-    session.save();                                                // a deliberate deletion is saved at once, like the journal's
-    host.notify(`${res.deleted} ${entriesWord(res.deleted)} deleted`, "ok");
+    if (session.save()) host.notify(`${res.deleted} ${entriesWord(res.deleted)} deleted`, "ok");
   }
 
   bindRowSelection({ list: $s("list"), selection, find: (rid) => shown.find((p) => p.id === rid), shown: () => shown, paint: paintSelectionUI });
-  bindSelectionActions({ root, bar, menu: shell.menu, actions: { toggle: toggleMode, selectAll: selectAllVisible, clear: clearSelection, deleteSelected, exit: exitSelect } });
+  const selActions = bindSelectionActions({ root, bar, menu: shell.menu, actions: { toggle: toggleMode, selectAll: selectAllVisible, clear: clearSelection, deleteSelected, exit: exitSelect } });
 
   /* ============================================================== actions */
   const accounts = () => session.model.accounts;
@@ -229,11 +230,13 @@ export function mount({ root, view, host, menubar }) {
 
   function editEntryDialog(p) {
     const day = dayById.get(p.dayId);
+    const snap = session.text;
     return host.dialogs.openTemplate("dialogs/timedot-entry.html", {
       controller: "dialogs/timedot-entry.js", label: "Edit entry",
       params: {
         mode: "edit", posting: { ...p, date: day?.date ?? null }, accounts: accounts(),
         submit: async (v) => {
+          if (session.text !== snap) return "This file changed while you were editing. Close this dialog and try again.";
           // Only what changed is rewritten; the notation stays exactly as written unless it was deliberately changed.
           const patch = {};
           if (v.account !== p.account) patch.account = v.account;
@@ -249,15 +252,16 @@ export function mount({ root, view, host, menubar }) {
 
   async function removeEntry(p) {
     const day = dayById.get(p.dayId);
+    const snap = session.text;
     const ok = await host.dialogs.confirm({
       title: "Delete this entry?", confirmLabel: "Delete entry", danger: true,
       message: `“${p.account}”${p.raw ? ` (${p.raw})` : ""} will be removed from ${day?.date ? formatDateLong(day.date) : "the file"}, together with any comment lines under it. Nothing else changes.`,
     });
     if (!ok) return;
+    if (session.text !== snap) { host.notify("This file changed while you were deciding. Nothing was deleted.", "error"); return; }
     const res = session.apply((t) => deletePostings(t, [p.id]));
     if (!res.ok) { host.notify(res.error, "error"); return; }
-    session.save();
-    host.notify("Entry deleted", "ok");
+    if (session.save()) host.notify("Entry deleted", "ok");
   }
 
   function addDayDialog(date = todayLocal()) {
@@ -276,11 +280,13 @@ export function mount({ root, view, host, menubar }) {
   }
 
   function editDayDialog(g) {
+    const snap = session.text;
     return host.dialogs.openTemplate("dialogs/timedot-day.html", {
       controller: "dialogs/timedot-day.js", label: "Edit day",
       params: {
         mode: "edit", day: g,
         submit: async (v) => {
+          if (session.text !== snap) return "This file changed while you were editing. Close this dialog and try again.";
           const err = attempt((t) => editDay(t, g.id, { date: v.date, description: v.description }));
           if (!err) host.notify("Day updated", "ok");
           return err;
@@ -291,15 +297,16 @@ export function mount({ root, view, host, menubar }) {
 
   async function removeDay(g) {
     const n = g.postings.length;
+    const snap = session.text;
     const ok = await host.dialogs.confirm({
       title: "Delete this day?", confirmLabel: "Delete day", danger: true,
       message: `The heading for ${g.dateText} and its ${n} ${entriesWord(n)} (with their comments) will be removed. Blank lines and comments between days stay.`,
     });
     if (!ok) return;
+    if (session.text !== snap) { host.notify("This file changed while you were deciding. Nothing was deleted.", "error"); return; }
     const res = session.apply((t) => deleteDay(t, g.id));
     if (!res.ok) { host.notify(res.error, "error"); return; }
-    session.save();
-    host.notify("Day deleted", "ok");
+    if (session.save()) host.notify("Day deleted", "ok");
   }
 
   function dayMenu(anchor, day) {
@@ -357,7 +364,7 @@ export function mount({ root, view, host, menubar }) {
     focusSearch() { shell.menu.open("search", { focusFirst: true }); search.input.focus({ preventScroll: true }); search.input.select(); },
     canToggleView: () => true,
     toggleView() { shell.setMode(shell.mode === "rendered" ? "raw" : "rendered"); },
-    dispose() { search.dispose(); filter.dispose(); offHints?.(); shell.dispose(); },
+    dispose() { selActions?.dispose(); search.dispose(); filter.dispose(); offHints?.(); shell.dispose(); },
   };
 }
 

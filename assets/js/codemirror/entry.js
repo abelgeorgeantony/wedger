@@ -268,6 +268,8 @@ export function createBoundEditor(textarea, options = {}) {
 
   // If a visible <label for="..."> points at the hidden textarea, make it
   // focus the CodeMirror editor instead.
+  let boundLabel = null;
+  let onLabelClick = null;
   if (textarea.id) {
     const label = document.querySelector(
       `label[for="${CSS.escape(textarea.id)}"]`
@@ -275,10 +277,12 @@ export function createBoundEditor(textarea, options = {}) {
 
     if (label) {
       view.contentDOM.setAttribute("aria-label", label.textContent.trim());
-      label.addEventListener("click", (event) => {
+      boundLabel = label;
+      onLabelClick = (event) => {
         event.preventDefault();
         view.focus();
-      });
+      };
+      label.addEventListener("click", onLabelClick);
     }
   } else if (textarea.placeholder) {
     view.contentDOM.setAttribute("aria-label", textarea.placeholder);
@@ -401,6 +405,11 @@ export function createBoundEditor(textarea, options = {}) {
 
     destroy() {
       displayObserver.disconnect();
+      if (boundLabel && onLabelClick) {
+        boundLabel.removeEventListener("click", onLabelClick);
+        boundLabel = null;
+        onLabelClick = null;
+      }
       const last = view.state.doc.toString();
       view.destroy();
       wrapper.remove();
@@ -448,12 +457,4 @@ export function createBoundEditor(textarea, options = {}) {
   });
 
   return controller;
-}
-
-/**
- * Kept so old imports don't break. It used to look up element ids that no longer exist in the shell and did nothing.
- * Views mount their own editors with createBoundEditor() and destroy() them when they close.
- */
-export function initWedgerEditors() {
-  return {};
 }

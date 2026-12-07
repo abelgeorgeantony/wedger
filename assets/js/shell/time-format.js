@@ -108,7 +108,9 @@ export function parseSimpleDate(text) {
 /** Integer day number of an ISO date (days since 1970-01-01). Calendar arithmetic only: no time zone is involved. */
 export function daysFromIso(iso) {
   const [y, m, d] = iso.split("-").map(Number);
-  return Math.round(Date.UTC(y, m - 1, d) / DAY_MS);
+  const dt = new Date(0);
+  dt.setUTCFullYear(y, m - 1, d);
+  return Math.round(dt.getTime() / DAY_MS);
 }
 export function isoFromDays(n) {
   const dt = new Date(n * DAY_MS);

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  Rat, timeKindOf, isNativeTimeFile, splitLines, applyEdits, appendLine, appendFragment, parseSimpleDate, parseClockTime,
+  Rat, timeKindOf, inputFormatOf, splitLines, applyEdits, appendLine, appendFragment, parseSimpleDate, parseClockTime,
   addDaysIso, weekStartIso, weekdayOf, daysFromIso, formatDateLabel, formatMonthLabel, matchesText,
 } from "../assets/js/shell/time-format.js";
 import { planTimeImport } from "../assets/js/shell/time-import.js";
@@ -32,7 +32,9 @@ test("file kinds", () => {
   assert.equal(timeKindOf("WORK.TIMEDOT"), "timedot");
   assert.equal(timeKindOf("a.journal"), null);
   assert.equal(timeKindOf("a.timeclock.rules"), null);
-  assert.equal(isNativeTimeFile("x.csv"), false);
+  assert.equal(inputFormatOf("x.csv"), "journal");
+  assert.equal(inputFormatOf("work.timeclock"), "timeclock");
+  assert.equal(inputFormatOf("work.timedot"), "timedot");
 });
 
 test("splitLines keeps offsets and exact line endings; applyEdits is atomic", () => {
@@ -100,14 +102,10 @@ test("line analysis is the single description of each format (used by parser and
 /* --------------------------------------------------------------- templates */
 test("templates: each extension is only offered its own templates", () => {
   const ids = (ext) => templatesFor(templates, ext).map((t) => t.id);
-  assert.ok(ids(".timeclock").includes("timeclock-starter"));
-  assert.ok(ids(".timeclock").includes("blank"));
-  assert.ok(!ids(".timeclock").some((id) => ["personal", "budget", "timedot-starter"].includes(id)));
-  assert.ok(ids(".timedot").includes("timedot-starter") && ids(".timedot").includes("timedot-projects"));
-  assert.ok(!ids(".timedot").some((id) => ["personal", "timeclock-starter"].includes(id)));
-  assert.ok(!ids(".journal").some((id) => id.startsWith("time")));
+  assert.deepEqual(ids(".timeclock"), ["blank"]);
+  assert.deepEqual(ids(".timedot"), ["blank"]);
   assert.deepEqual(ids(".csv"), ["blank"]);
-  assert.ok(ids(".timeclock").length >= 3 && ids(".timedot").length >= 4);
+  assert.ok(ids(".journal").includes("blank") && ids(".journal").includes("personal") && ids(".journal").includes("budget"));
 });
 
 test("every time template makes a valid file with no fabricated records", () => {
@@ -148,16 +146,16 @@ test("the manifest routes .timeclock and .timedot to their own viewers, above th
   assert.equal(pick("file:work.journal").viewType, "wedger.journalViewer");
 });
 
-/* -------------------------------------------------------- engine isolation */
-test("the engine never receives .timeclock or .timedot files", async () => {
+/* -------------------------------------------------------- engine mirroring */
+test("the engine mirrors .journal, .csv, .rules, .timeclock and .timedot files", async () => {
   globalThis.location = { protocol: "http:", hostname: "localhost" };
   const { engine } = await import("../assets/js/shell/engine.js");
   engine.replaceAllFiles(new Map([["a.journal", "x"], ["b.csv", "y"], ["c.rules", "z"], ["d.timeclock", "i"], ["e.timedot", "d"]]));
-  assert.deepEqual(engine.mirroredNames.sort(), ["a.journal", "b.csv", "c.rules"]);
+  assert.deepEqual(engine.mirroredNames.sort(), ["a.journal", "b.csv", "c.rules", "d.timeclock", "e.timedot"]);
   engine.setFile("f.timeclock", "i"); engine.setFile("g.TIMEDOT", "d"); engine.setFile("h.journal", "q");
-  assert.deepEqual(engine.mirroredNames.sort(), ["a.journal", "b.csv", "c.rules", "h.journal"]);
-  engine.removeFile("h.journal"); engine.removeFile("never-there.timeclock");
-  assert.deepEqual(engine.mirroredNames.sort(), ["a.journal", "b.csv", "c.rules"]);
+  assert.deepEqual(engine.mirroredNames.sort(), ["a.journal", "b.csv", "c.rules", "d.timeclock", "e.timedot", "f.timeclock", "g.TIMEDOT", "h.journal"]);
+  engine.removeFile("h.journal"); engine.removeFile("f.timeclock"); engine.removeFile("g.TIMEDOT");
+  assert.deepEqual(engine.mirroredNames.sort(), ["a.journal", "b.csv", "c.rules", "d.timeclock", "e.timedot"]);
 });
 
 /* ------------------------------------------------------------ import plans */

@@ -243,6 +243,7 @@ function pairEvents(events, diagnostics, lines) {
     const [s] = actives.splice(idx, 1);
     s.outEvent = ev; ev.sessionId = s.id;
     s.comment = [s.comment, ev.comment].filter(Boolean).join("\n");
+    if (ev.tags.length) s.tags = [...s.tags, ...ev.tags];
     if (ev.wall < s.start.wall) {
       s.status = "invalid"; s.problems.push("clock-out-before-clock-in");
       diagnostics.push(diag("error", "clock-out-before-clock-in", `This clock-out is earlier than its clock-in on line ${s.line}, so the session has no valid duration.`, ev.line, ev.ranges.line));
@@ -257,6 +258,7 @@ function pairEvents(events, diagnostics, lines) {
       s.problems.push("timezone-mismatch");
       diagnostics.push(diag("warning", "timezone-mismatch", `The clock-in says ${s.inEvent.tz} and this clock-out says ${ev.tz}. Offsets are not applied (as in hledger), so the duration is the plain difference of the two clock times.`, ev.line, ev.ranges.line));
     }
+    if (ev.problems.includes("clock-out-description")) s.problems.push("clock-out-description");
   }
   for (const s of actives) {
     diagnostics.push(diag("info", "open-session", `“${s.account}” is still clocked in (no clock-out yet). It is shown as running and is not counted in completed totals.`, s.line, s.inEvent.ranges.line));
@@ -286,6 +288,11 @@ export function validateDescription(desc) {
   if (s.includes(";")) return "The description can't contain “;” (it starts a comment).";
   return null;
 }
+export function validateComment(comment) {
+  const s = String(comment ?? "");
+  if (/[\r\n]/.test(s)) return "The comment must be on one line.";
+  return null;
+}
 function validateStamp(label, stamp) {
   const d = parseSimpleDate(stamp?.date ?? "");
   if (!d?.valid) return `${label}: enter a real date.`;
@@ -309,7 +316,7 @@ const duplicatesOpen = (model, account) => model.sessions.filter((s) => s.accoun
 
 /** Appends `i DATE TIME ACCOUNT[  DESCRIPTION]`. date/time are LOCAL values (use localNow()). */
 export function clockIn(text, { date, time, account, description = "", comment = "" }) {
-  const err = validateStamp("Start", { date, time }) ?? validateAccount(account) ?? validateDescription(description) ?? validateDescription(comment);
+  const err = validateStamp("Start", { date, time }) ?? validateAccount(account) ?? validateDescription(description) ?? validateComment(comment);
   if (err) return refuse(err);
   const model = parseTimeclock(text);
   const open = model.sessions.find((s) => s.status === "open" && s.account === account);
@@ -320,7 +327,7 @@ export function clockIn(text, { date, time, account, description = "", comment =
 
 /** Closes one particular open session with a NAMED clock-out, so it can never close a different open session. */
 export function clockOut(text, sessionId, { date, time, comment = "" }) {
-  const err = validateStamp("End", { date, time }) ?? validateDescription(comment);
+  const err = validateStamp("End", { date, time }) ?? validateComment(comment);
   if (err) return refuse(err);
   const model = parseTimeclock(text);
   const s = findSession(model, sessionId);
@@ -333,7 +340,7 @@ export function clockOut(text, sessionId, { date, time, comment = "" }) {
 
 /** Adds a finished session (an `i` and a named `o`) — for back-filling a past session. */
 export function addSession(text, { account, description = "", comment = "", start, end }) {
-  const err = validateAccount(account) ?? validateDescription(description) ?? validateDescription(comment) ?? validateStamp("Start", start) ?? validateStamp("End", end);
+  const err = validateAccount(account) ?? validateDescription(description) ?? validateComment(comment) ?? validateStamp("Start", start) ?? validateStamp("End", end);
   if (err) return refuse(err);
   const a = stampOf(start), b = stampOf(end);
   if (b.wall < a.wall) return refuse("The end is before the start.");

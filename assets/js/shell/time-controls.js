@@ -20,8 +20,9 @@ const RECENT_KEY = "wedger_recent_searches";            // the journal viewer's 
 
 /* -------------------------------------------------------------------- search */
 export function bindSearch(bar, { menu, onChange }) {
-  const input = bar.querySelector("[name=search]");
-  const count = bar.querySelector("[data-slot=search-count]");
+  const searchMenu = bar.querySelector("[data-menu=search]") ?? bar;
+  const input = searchMenu.querySelector("[name=search]");
+  const count = searchMenu.querySelector("[data-slot=search-count]");
   const opts = { caseSensitive: false, wholeWord: false, regexp: false };
   let compiled = compileQuery("");
   const buttons = { caseSensitive: "findCase", wholeWord: "findWord", regexp: "findRegexp" };
@@ -60,9 +61,9 @@ export function bindSearch(bar, { menu, onChange }) {
       count.textContent = !input.value.trim() ? "" : !compiled.ok ? `Invalid pattern: ${compiled.error}` : text;
     },
     renderRecent() {
-      const list = readRecent(), box = bar.querySelector("[data-slot=recent]"), group = bar.querySelector("[data-slot=recent-group]");
+      const list = readRecent(), box = searchMenu.querySelector("[data-slot=recent]"), group = searchMenu.querySelector("[data-slot=recent-group]");
       if (!box) return;
-      group.hidden = !list.length;
+      if (group) group.hidden = !list.length;
       box.replaceChildren(...list.map((q) => h("button", { class: "chip", type: "button", onclick: () => { input.value = q; input.dispatchEvent(new Event("input")); } }, q)));
     },
     clear() { soon.cancel(); input.value = ""; compiled = compileQuery(""); count.textContent = ""; },
@@ -86,8 +87,9 @@ export function bindFilters(bar, { fields, defaults = {}, onChange }) {
   const apply = () => { read(); clearBtn.disabled = !fields.some(isSet); onChange(); };
   const soon = debounce(apply, 150);
 
-  form.addEventListener("input", soon);
-  form.addEventListener("change", soon.flush);
+  const isField = (e) => !!e.target?.name && fields.includes(e.target.name);
+  form.addEventListener("input", (e) => { if (isField(e)) soon(); });
+  form.addEventListener("change", (e) => { if (isField(e)) soon.flush(); });
   form.addEventListener("submit", (e) => e.preventDefault());                 // Enter in a field must not reload the page
   sync();
 
@@ -205,7 +207,11 @@ export function bindRowSelection({ list, selection, find, shown, selectable = ()
 /** The selection bar's buttons and the items menu's entries call the same functions: there is one implementation. */
 export function bindSelectionActions({ root, bar, menu, actions }) {
   const selbar = root.querySelector("[data-slot=selbar]");
-  if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => pinBelow(root, selbar)).observe(selbar);   // the bar wraps on narrow windows
+  let ro = null;
+  if (typeof ResizeObserver !== "undefined" && selbar) {
+    ro = new ResizeObserver(() => pinBelow(root, selbar));
+    ro.observe(selbar);   // the bar wraps on narrow windows
+  }
   selbar.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-act]");
     if (!btn || btn.disabled) return;
@@ -221,6 +227,7 @@ export function bindSelectionActions({ root, bar, menu, actions }) {
     else if (act === "clear-selection") actions.clear();
     else if (act === "delete-selected") { menu.close(); actions.deleteSelected(); }
   });
+  return { dispose() { ro?.disconnect(); ro = null; } };
 }
 
 /* ------------------------------------------------------------------- reports */
@@ -242,7 +249,12 @@ export function bindReports(bar, { menu, host, getText, getName }) {
     return host.reports.run(btn.dataset.report, { file: getName(), text: getText(), query: query.value.trim(), label: btn.dataset.label ?? btn.textContent.trim() });
   };
   bar.addEventListener("click", (e) => {
-    if (e.target.closest("[data-file-action=download]")) { menu.close(); host.actions.export(getName()); return; }
+    if (e.target.closest("[data-file-action=download]")) {
+      menu.close();
+      if (typeof host.download === "function") host.download(getName(), getText());
+      else host.actions?.export?.(getName());
+      return;
+    }
     const btn = e.target.closest("[data-report]");
     if (btn && !btn.disabled) run(btn);
   });

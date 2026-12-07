@@ -123,7 +123,11 @@ export function mount({ root, host }) {
 
   // A− / A+ : press once to step, press and hold to keep going. Keyboard (Enter/Space) arrives as a click with detail 0.
   let delay = null, repeat = null;
-  const stop = () => { clearTimeout(delay); clearInterval(repeat); delay = repeat = null; };
+  const stop = () => {
+    clearTimeout(delay); clearInterval(repeat); delay = repeat = null;
+    window.removeEventListener("pointerup", stop);
+    window.removeEventListener("pointercancel", stop);
+  };
   const step = (dir) => {
     const next = Math.min(max, Math.max(min, S.get("fontSize") + dir));
     if (next === S.get("fontSize")) { stop(); return; }
@@ -131,8 +135,12 @@ export function mount({ root, host }) {
   };
   for (const [btn, dir] of [[dec, -1], [inc, 1]]) {
     btn.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || btn.disabled) return;
+      stop();
       step(dir);
+      if (btn.disabled) return;                       // hit min/max on the first step; don't arm a hold timer
+      window.addEventListener("pointerup", stop, { once: true });
+      window.addEventListener("pointercancel", stop, { once: true });
       delay = setTimeout(() => { repeat = setInterval(() => step(dir), 90); }, 380);
     });
     for (const ev of ["pointerup", "pointerleave", "pointercancel", "blur"]) btn.addEventListener(ev, stop);

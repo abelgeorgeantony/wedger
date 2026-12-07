@@ -272,7 +272,8 @@ if (!jsdom) {
       notify: (m, t) => rec.notes.push([m, t]),
       sync: { statusOf: () => "local", errorOf: () => null, on: () => () => {} },
       dialogs: { confirm: async (o) => { rec.confirms.push(o); return rec.answer ?? confirmAnswer; }, menu: (a, items) => rec.menus.push(items), openTemplate: async (tpl, o) => { rec.dialogs.push([tpl, o]); } },
-      reports: { runNative: async (o) => { rec.reports.push(o); return o; } },
+      reports: { run: async (type, o) => { const entry = { type, ...o }; rec.reports.push(entry); return entry; } },
+      download: (n, t) => rec.exports.push([n, t]),
       actions: { export: (n) => rec.exports.push(n) },
       auth: { on: () => () => {} },
     };
@@ -302,21 +303,22 @@ if (!jsdom) {
 
   /* =============================================================== timeclock */
 
-  test('timeclock viewer: register, selection, filters, bulk delete, search, sort, reports, dialogs, clock out', async (t) => {    const V = await mountViewer("timeclock", TIMECLOCK);
+  test('timeclock viewer: register, selection, filters, bulk delete, search, sort, reports, dialogs, clock out', async (t) => {
+    const V = await mountViewer("timeclock", TIMECLOCK);
+    t.after(() => V.ctl.dispose());
     const { q, qa, root, bar } = V;
     // --- the register, no dashboards
     assert.equal(qa(".tv-row").length, 4, "four session rows");
     assert.equal(qa(".tv-day").length, 3, "three day groups");
     assert.equal(qa(".tv-figures, .tv-fig, .tv-sum, .tv-add, [aria-label=Overview], [aria-label=Totals]").length, 0, "no dashboards");
-    assert.equal(qa(".tc-run").length, 1, "one running session in the operational strip");
-    assert.match(q(".tc-run").textContent, /work:code/);
+    assert.equal(qa(".tv-status--running").length, 1, "one running session in the register");
     assert.match(q("[data-slot=list-meta]").textContent, /4 sessions/);
     const first = q(".tv-row");
     assert.match(first.getAttribute("aria-label"), /work:code.*running/);
-    assert.ok(q(".pill", first).textContent.includes("Running"));
+    assert.ok(q(".tv-status--running", first).textContent.includes("Running"));
     const night = qa(".tv-row").find((r) => r.textContent.includes("home:chores"));
     assert.match(night.querySelector(".tv-row__span").textContent, /Mon 23 Nov → Tue 24 Nov/, "a session crossing midnight shows both dates");
-    t.diagnostic('timeclock: register of sessions, running strip, no dashboards, midnight span shown');
+    t.diagnostic('timeclock: register of sessions, running badge, no dashboards, midnight span shown');
 
     // --- selection mode
     assert.equal(q("[data-slot=selbar]").hidden, true);
@@ -401,21 +403,17 @@ if (!jsdom) {
     assert.equal(qa(".tv-day").length > 0, true);
     t.diagnostic('timeclock sort: applies immediately and independently of filters');
 
-    // --- reports
-    click(q(`[data-report="daily"]`, bar)); await flush();
+    // --- reports (hledger pipeline)
+    q("[name=query]", bar).value = "acct:work";
+    click(q(`[data-report="balance"]`, bar)); await flush();
     assert.equal(V.rec.reports.length, 1);
     const rp = V.rec.reports[0];
-    assert.equal(rp.type, "timeclock:daily"); assert.equal(rp.file, "a.timeclock"); assert.equal(rp.label, "Daily report");
-    const out = rp.compute(rp.text); assert.equal(out.ok, true); assert.equal(out.native.rows.length, 2);
-    q("[name=from]", q("[data-form=reports]", bar)).value = "2026-11-25"; q("[name=to]", q("[data-form=reports]", bar)).value = "2026-11-01";
-    click(q(`[data-report="register"]`, bar)); await flush();
-    assert.equal(V.rec.reports.length, 1, "an invalid range does not run");
-    assert.match(q("[data-slot=report-error]", bar).textContent, /after/); assert.equal(q("[data-slot=report-error]", bar).hidden, false);
-    click(q(".chip[title*='this month' i]", q("[data-form=reports]", bar)) ?? q("[data-slot=presets] .chip", bar));
-    click(q(`[data-report="running"]`, bar)); await flush();
-    assert.equal(V.rec.reports.length, 2); assert.equal(V.rec.reports[1].query, "running now");
-    click(q("[data-file-action=download]", bar)); assert.deepEqual(V.rec.exports, ["a.timeclock"]);
-    t.diagnostic('timeclock reports: runs native reports with the right type/file, validates the range, running ignores the period, download works');
+    assert.equal(rp.type, "balance"); assert.equal(rp.file, "a.timeclock"); assert.equal(rp.query, "acct:work"); assert.equal(rp.label, "Balance");
+    click(q(`[data-report="printtext"]`, bar)); await flush();
+    assert.equal(V.rec.reports.length, 2); assert.equal(V.rec.reports[1].label, "Print");
+    click(q("[data-file-action=download]", bar));
+    assert.equal(V.rec.exports.length, 1); assert.equal(V.rec.exports[0][0], "a.timeclock");
+    t.diagnostic('timeclock reports: runs hledger reports with file/text/query, download exports current text');
 
     // --- dialogs: clock in, then edit keeps a running session running, then clock out
     await V.act("clock-in");
@@ -424,17 +422,18 @@ if (!jsdom) {
     assert.deepEqual(o.params.accounts, ["work:code", "work:mail"], "autocomplete offers the accounts in the file");
     const err = await o.params.submit({ account: "side:project", description: "x", start: { date: "2020-01-01", time: "12:00:00" }, end: null });
     assert.equal(err, null);
-    assert.equal(qa(".tc-run").length, 2, "the new running session appears");
+    assert.equal(qa(".tv-status--running").length, 2, "the new running session appears");
     assert.ok(V.store.get("a.timeclock").content.length > 0);
     // edit the running one: description only
     const running = qa(".tv-row").find((rw) => rw.textContent.includes("side:project"));
     click(q(".icon-btn[title='Edit session']", running)); await flush();
     [tpl, o] = V.rec.dialogs.at(-1); assert.equal(o.params.mode, "edit"); assert.equal(o.params.session.status, "open");
     assert.equal(await o.params.submit({ account: "side:project", description: "renamed", start: { date: "2020-01-01", time: "12:00:00" }, end: null }), null);
-    assert.equal(qa(".tc-run").length, 2, "still running after an edit");
+    assert.equal(qa(".tv-status--running").length, 2, "still running after an edit");
     // clock out exactly that one
-    click(qa(".tc-run").find((li) => li.textContent.includes("side:project")).querySelector(".btn")); await flush();
-    assert.equal(qa(".tc-run").length, 1);
+    const sideRow = qa(".tv-row").find((rw) => rw.textContent.includes("side:project"));
+    click(sideRow.querySelector(".tv-row__actions .btn")); await flush();
+    assert.equal(qa(".tv-status--running").length, 1);
     assert.match(V.rec.notes.at(-1)[0], /Clocked out of side:project/);
     t.diagnostic('timeclock: clock in, edit keeps it running, clock out stops only the intended session');
 
@@ -443,7 +442,9 @@ if (!jsdom) {
     V.ctl.onHide();
   });
 
-  test('timedot viewer: register, add day/entry, edit date, selection, bulk delete, reports, search, sort', async (t) => {    const V = await mountViewer("timedot", TIMEDOT);
+  test('timedot viewer: register, add day/entry, edit date, selection, bulk delete, reports, search, sort', async (t) => {
+    const V = await mountViewer("timedot", TIMEDOT);
+    t.after(() => V.ctl.dispose());
     const { q, qa, bar } = V;
     assert.equal(qa(".tv-day").length, 2); assert.equal(qa(".tv-row").length, 4);
     assert.equal(qa("form, .tv-add").filter((f) => !f.closest("nav")).length, 0, "no inline add form on the page");
@@ -494,12 +495,12 @@ if (!jsdom) {
     assert.equal(V.rec.writes.length, 1, "one save for the bulk deletion");
     t.diagnostic('timedot: bulk delete is source-preserving; hidden selected entries and headings survive; one save');
 
-    // reports
-    click(q(`[data-report="by-type"]`, bar)); await flush();
-    const rp = V.rec.reports.at(-1); assert.equal(rp.type, "timedot:by-type");
-    const out = rp.compute(rp.text); assert.equal(out.ok, true);
-    assert.deepEqual(out.native.rows.map((r) => r[0]).sort(), ["t:c", "t:e"]);
-    t.diagnostic('timedot reports: the type report runs from the menu');
+    // reports (hledger pipeline)
+    q("[name=query]", bar).value = "tag:t";
+    click(q(`[data-report="balance"]`, bar)); await flush();
+    const rp = V.rec.reports.at(-1);
+    assert.equal(rp.type, "balance"); assert.equal(rp.file, "a.timedot"); assert.equal(rp.query, "tag:t");
+    t.diagnostic('timedot reports: hledger reports run from the menu with query');
 
     // search by letter type and sort flatten
     await V.setField("filters", "project", "");
@@ -534,19 +535,16 @@ if (!jsdom) {
     const rows = [...document.querySelectorAll("#files-list .sidebar__row")];
     assert.equal(rows.length, names.length);
     const iconOf = (name) => rows.find((r) => r.title === name).firstElementChild;
-    const srcs = ["main.journal", "week.timeclock", "notes.timedot", "bank.csv", "bank.rules"].map((n) => iconOf(n).getAttribute("src"));
-    assert.equal(new Set(srcs).size, 5, "five different icons in the sidebar");
+    const urls = ["main.journal", "week.timeclock", "notes.timedot", "bank.csv", "bank.rules"].map((n) => iconOf(n).style.getPropertyValue("--file-icon"));
+    assert.equal(new Set(urls).size, 5, "five different icons in the sidebar");
     for (const [n, ext] of [["main.journal", ".journal"], ["week.timeclock", ".timeclock"], ["notes.timedot", ".timedot"], ["bank.csv", ".csv"], ["bank.rules", ".rules"]]) {
-      assert.equal(iconOf(n).tagName, "IMG"); assert.ok(iconOf(n).getAttribute("src").endsWith("/assets/" + FILE_ICON_PATHS[ext]), n);
-      assert.equal(iconOf(n).getAttribute("alt"), ""); assert.equal(iconOf(n).getAttribute("aria-hidden"), "true");
+      assert.equal(iconOf(n).tagName, "SPAN");
+      assert.ok(iconOf(n).classList.contains(`file-icon--${ext.slice(1)}`), n);
+      assert.ok(iconOf(n).style.getPropertyValue("--file-icon").includes("/assets/" + FILE_ICON_PATHS[ext]), n);
+      assert.equal(iconOf(n).getAttribute("aria-hidden"), "true");
     }
-    assert.equal(iconOf("UPPER.JOURNAL").getAttribute("src"), iconOf("main.journal").getAttribute("src"), "extensions are case-insensitive");
+    assert.equal(iconOf("UPPER.JOURNAL").style.getPropertyValue("--file-icon"), iconOf("main.journal").style.getPropertyValue("--file-icon"), "extensions are case-insensitive");
     assert.equal(iconOf("readme.txt").tagName, "SPAN"); assert.ok(iconOf("readme.txt").classList.contains("icon--file"), "unknown types use the generic file icon");
-    // a missing icon file turns itself into the generic icon instead of a broken image
-    const img = fileIconEl("x.timeclock"); document.body.append(img);
-    fire(img, "error");
-    assert.equal(document.body.contains(img), false);
-    assert.ok(document.body.querySelector(".file-icon-fallback.icon--file"));
     // the empty state names files, not journals
     host.files.list = () => [];
     listeners.forEach((cb) => cb());
@@ -562,7 +560,7 @@ if (!jsdom) {
     assert.equal(parseUri(fileUri("week.timeclock")).scheme, "file");
     assert.equal(parseUri("wedger:settings").scheme, "wedger");
     const el = fileIconEl(parseUri(fileUri("week.timeclock")).path, { className: "tab__icon" });
-    assert.ok(el.classList.contains("tab__icon") && el.tagName === "IMG");
+    assert.ok(el.classList.contains("tab__icon") && el.classList.contains("file-icon--timeclock") && el.tagName === "SPAN");
     t.diagnostic("tab icon wiring");
   });
 }

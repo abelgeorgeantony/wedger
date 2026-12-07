@@ -6,7 +6,9 @@
  */
 import { ASSETS, extOf, h } from "./core.js";
 
-/* Keep paths here as the canonical extension-to-asset mapping. */
+/* CUSTOMISE FILE ICON PATHS HERE.
+ * Every path is relative to the /assets/ directory and is the single source of truth
+ * for file-type icons across the sidebar, tabs, Activity and any other view. */
 export const FILE_ICON_PATHS = {
   ".journal": "icons/journal.svg",
   ".timeclock": "icons/timeclock.svg",
@@ -32,9 +34,11 @@ export function fileIconForName(filename) {
 
 /** A filetype mask, or the generic file icon for an unknown extension. */
 export function fileIconEl(filename, { className = "" } = {}) {
-  const { ext, known } = fileIconForName(filename);
+  const { ext, url, known } = fileIconForName(filename);
   const classes = known ? `file-icon file-icon--${ext.slice(1)} ${className}` : `icon icon--file file-icon-fallback ${className}`;
-  return h("span", { class: classes.trim(), "aria-hidden": "true" });
+  const attrs = { class: classes.trim(), "aria-hidden": "true" };
+  if (known && url) attrs.style = `--file-icon: url("${url}")`;
+  return h("span", attrs);
 }
 
 /** For tests and tooling: every distinct path the configuration refers to. */
