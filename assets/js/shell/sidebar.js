@@ -15,13 +15,14 @@ export function initSidebar({ host, editors }) {
   /* ---------- file list ---------- */
   function fileItem({ name }) {
     const uri = fileUri(name);
-    const failed = host.sync.statusOf(name) === "error";
+    const st = host.sync.statusOf(name);
+    const failed = st === "error" || st === "conflict";
     return h("li", { class: "sidebar__file", dataset: { name }, oncontextmenu: (e) => { e.preventDefault(); openMenu(name, { x: e.clientX, y: e.clientY }); } },
       h("button", { class: "sidebar__row", type: "button", dataset: { uri }, title: name, onclick: () => { host.open(uri); hideOnMobile(); } },
         fileIconEl(name),
         h("span", { class: "sidebar__row-name" }, name)),
       // Only problems get a marker. A healthy file shows nothing.
-      failed && h("span", { class: "sidebar__flag", role: "img", title: host.sync.errorOf(name) ?? "Sync failed", "aria-label": "Sync failed" }, icon("warning")),
+      failed && h("span", { class: "sidebar__flag", role: "img", title: host.sync.errorOf(name) ?? "Sync issue", "aria-label": st === "conflict" ? "Sync conflict" : "Sync failed" }, icon("warning")),
       h("button", {
         class: "icon-btn sidebar__file-menu", type: "button", "aria-label": `Actions for ${name}`, "aria-haspopup": "menu",
         onclick: (e) => openMenu(name, e.currentTarget)
@@ -44,7 +45,7 @@ export function initSidebar({ host, editors }) {
     if (loading) {
       return h("li", { class: "sidebar__files-status", role: "status" },
         h("span", { class: "spinner spinner--inline", "aria-hidden": "true" }),
-        hasFiles ? "Syncing with Drive…" : "Loading your files from Drive…");
+        hasFiles ? "Syncing with GitHub…" : "Loading your files from GitHub…");
     }
     if (loadError) {
       return h("li", { class: "sidebar__files-status sidebar__files-status--error", role: "alert" },
@@ -96,19 +97,51 @@ export function initSidebar({ host, editors }) {
   /* ---------- footer: account + settings ---------- */
   function renderFooter() {
     const user = host.auth.user;
-    $("google-login-btn").hidden = !!user;
+    $("cloud-sync-btn").hidden = !!user;
     $("user-profile-container").hidden = !user;
-    if (!user) return;
+    const badge = $("user-sync-badge");
+    if (!user) {
+      if (badge) badge.hidden = true;
+      return;
+    }
     const name = user.name || user.email;
+    const sub = user.subtitle || user.email;
     $("user-avatar").replaceChildren(user.picture
       ? h("img", { src: user.picture, alt: "", referrerpolicy: "no-referrer" })
       : document.createTextNode(name.charAt(0).toUpperCase()));
     $("user-name").textContent = name;
-    $("user-email").textContent = user.email;
-    $("user-avatar-btn").title = `${name} — Google settings`;
+    $("user-email").textContent = sub;
+
+    const isGh = host.auth.provider === "github";
+    const isExpired = isGh && !!host.auth.expired;
+    const conflicts = host.sync.conflicts?.length ?? 0;
+    const failed = host.files.list().filter((f) => host.sync.statusOf(f.name) === "error").length;
+    const pending = host.sync.pending ?? 0;
+
+    let statusHint = "";
+    if (badge) {
+      badge.classList.remove("sidebar__sync-badge--warn");
+      if (isExpired || conflicts > 0 || failed > 0) {
+        badge.hidden = false;
+        badge.classList.add("sidebar__sync-badge--warn");
+        badge.textContent = "!";
+        statusHint = isExpired
+          ? " · Token expired — click to reconnect"
+          : conflicts > 0
+            ? ` · ${conflicts} ${conflicts === 1 ? "conflict" : "conflicts"}`
+            : ` · ${failed} sync ${failed === 1 ? "error" : "errors"}`;
+      } else if (isGh && pending > 0) {
+        badge.hidden = false;
+        badge.textContent = String(pending);
+        statusHint = ` · ${pending} uncommitted ${pending === 1 ? "file" : "files"}`;
+      } else {
+        badge.hidden = true;
+      }
+    }
+    $("user-avatar-btn").title = `${name} (GitHub${statusHint}) — GitHub sync`;
   }
-  $("google-login-btn").addEventListener("click", () => host.auth.signIn());
-  $("user-avatar-btn").addEventListener("click", () => { host.open("wedger:google-settings"); hideOnMobile(); });
+  $("cloud-sync-btn").addEventListener("click", () => { hideOnMobile(); host.auth.signIn(); });
+  $("user-avatar-btn").addEventListener("click", () => { host.open("wedger:cloud-sync"); hideOnMobile(); });
   $("settings-btn").addEventListener("click", () => { host.open("wedger:settings"); hideOnMobile(); });
 
   /* ---------- show / hide ---------- */
@@ -128,11 +161,11 @@ export function initSidebar({ host, editors }) {
   // The list only needs repainting when names or sync problems change, not on every keystroke-save.
   let lastKey = "";
   const keyOf = () =>
-    host.files.list().map((f) => `${f.name}:${host.sync.statusOf(f.name) === "error"}`).join("|")
+    host.files.list().map((f) => `${f.name}:${host.sync.statusOf(f.name)}`).join("|")
     + `#${host.sync.loading}|${host.sync.loadError ?? ""}`;
   const repaintIfNeeded = () => { const k = keyOf(); if (k !== lastKey) { lastKey = k; renderList(); } };
   host.files.on("changed", repaintIfNeeded);
-  host.sync.on("changed", repaintIfNeeded);
+  host.sync.on("changed", () => { repaintIfNeeded(); renderFooter(); });
   host.auth.on("changed", () => { lastKey = ""; repaintIfNeeded(); renderFooter(); });
   editors.on("activechange", markActive);
   lastKey = keyOf();

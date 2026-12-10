@@ -70,7 +70,12 @@ class EditorService extends Emitter {
 
   async open(uri, { viewType, params = {}, focus = true } = {}) {
     const existing = this.tabs.find((t) => t.uri === uri && (!viewType || t.contrib?.viewType === viewType));
-    if (existing) { if (focus) this.activate(existing.id); await existing.ready; return existing; }
+    if (existing) {
+      if (focus) this.activate(existing.id);
+      await existing.ready;
+      if (params && Object.keys(params).length) existing.instance?.onParams?.(params);
+      return existing;
+    }
 
     const contrib = viewType ? registry.byViewType(viewType) : registry.resolve(uri);
     const id = `t${++seq}`;
@@ -145,7 +150,7 @@ class EditorService extends Emitter {
       container: tab.panel,
       menubar: tab.menu,
       setTitle(title) { tab.title = title; self.#sync(); },
-      setDirty(dirty) { if (tab.dirty === !!dirty) return; tab.dirty = !!dirty; self.#sync(); },
+      setDirty(dirty) { if (tab.dirty === !!dirty) return; tab.dirty = !!dirty; self.#sync(); self.emit("dirtychange", { tab, dirty: tab.dirty }); },
       close() { return self.close(tab.id, { force: true }); },
     };
   }
@@ -253,6 +258,33 @@ class EditorService extends Emitter {
       } catch { ok = false; }
     }
     return ok;
+  }
+
+  /** Synchronously flushes debounced auto-saves across all open file tabs (safe for visibilitychange/pagehide). */
+  flushAutoSavesSync() {
+    for (const tab of [...this.tabs]) {
+      if (parseUri(tab.uri).scheme !== "file") continue;
+      try { tab.instance?.flush?.(); } catch { /* ignore */ }
+    }
+  }
+
+  /** Returns true if an open tab for `name` currently has unsaved edits. */
+  isFileDirty(name) {
+    return this.tabs.some((t) => parseUri(t.uri).scheme === "file" && parseUri(t.uri).path === name && t.dirty);
+  }
+
+  /** Returns true if a mounted view for `name` currently reports a syntax/parse error. */
+  hasParseError(name) {
+    return this.tabs.some((t) => parseUri(t.uri).scheme === "file" && parseUri(t.uri).path === name && t.instance?.hasParseError?.() === true);
+  }
+
+  /** Forces any open tab for `name` to replace its buffer with the latest stored file content (e.g. after "Use GitHub"). */
+  reloadFile(name) {
+    for (const tab of this.tabs) {
+      if (parseUri(tab.uri).scheme === "file" && parseUri(tab.uri).path === name) {
+        try { tab.instance?.reloadFromStore?.(); } catch { /* ignore */ }
+      }
+    }
   }
 
   /** Scrolls the active tab into view. Only on open/activate, never on incidental re-renders. */

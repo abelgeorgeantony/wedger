@@ -96,6 +96,17 @@ export class TimeSession extends Emitter {
     if (this.#settings.get("autoSave") && this.#files.exists(this.#getName())) this.save(); else this.autosave.cancel();
   }
 
+  /** Force-replaces the editor text from the file store, discarding any unsaved local edits (e.g. after "Use GitHub"). */
+  reloadFromStore() {
+    this.autosave.cancel();
+    const f = this.#files.get(this.#getName());
+    if (!f) return;
+    this.#text = this.#saved = f.content;
+    this.#parsed = null;
+    this.#syncDirty();
+    this.emit("text", { text: this.#text, source: "external" });
+  }
+
   /** The file changed elsewhere (Drive sync, another tab): adopt it unless there are unsaved edits here. */
   #onFileChanged(ev) {
     if (this.#disposed) return;

@@ -29,7 +29,7 @@ function parse(text) {
 export class HledgerSession {
   static async init() { return new HledgerSession(); }
   constructor() { this.fs = { setFile() {}, deleteFile() {} }; this.text = ""; }
-  async engineInfo() { return { bridgeVersion: 3, hledgerLib: "stub", features: ["statements-cli-semantics", "parse-file", "timeclock-reader", "timedot-reader", "batch-delete", "mutation-source-guard"] }; }
+  async engineInfo() { return { bridgeVersion: 4, hledgerLib: "stub", features: ["statements-cli-semantics", "parse-file", "timeclock-reader", "timedot-reader", "batch-delete", "mutation-source-guard", "rich-transaction-json", "report-options"] }; }
   async loadJournal(text) { this.text = text; return { ok: true }; }
   async loadFile(text) { this.text = text; return { ok: true }; }
   async getJournalJSON() { return { ok: true, data: parse(this.text) }; }
@@ -61,7 +61,7 @@ export async function startApp() {
   /** files: { name: text }.  opts: { width, height, fontPx, theme, reducedMotion }. Resolves { page, close }. */
   async function open(files, opts = {}) {
     const ctx = await browser.newContext({ viewport: { width: opts.width ?? 1280, height: opts.height ?? 800 }, reducedMotion: opts.reducedMotion ? "reduce" : "no-preference" });
-    await ctx.route(/fonts\.(googleapis|gstatic)\.com|accounts\.google\.com|apis\.google\.com/, (r) => r.abort());
+    await ctx.route(/fonts\.(googleapis|gstatic)\.com/, (r) => r.abort());
     await ctx.route("http://localhost:5001/**", (r) => r.fulfill({ contentType: "text/javascript", headers: { "access-control-allow-origin": "*" }, body: STUB_HLEDGER }));
     await ctx.addInitScript(({ files, opts }) => {
       if (sessionStorage.getItem("seeded")) return;

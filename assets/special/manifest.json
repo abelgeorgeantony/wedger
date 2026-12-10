@@ -74,16 +74,16 @@
       "controller": "special/import-file.js"
     },
     {
-      "viewType": "wedger.googleSettings",
-      "id": "google-settings",
+      "viewType": "wedger.cloudSync",
+      "id": "cloud-sync",
       "renderer": "special",
-      "title": "Google settings",
+      "title": "GitHub sync",
       "selector": {
-        "uri": "wedger:google-settings"
+        "uri": "wedger:cloud-sync"
       },
       "priority": 10,
-      "template": "special/google-settings.html",
-      "controller": "special/google-settings.js"
+      "template": "special/cloud-sync.html",
+      "controller": "special/cloud-sync.js"
     },
     {
       "viewType": "wedger.settings",
@@ -122,6 +122,18 @@
       "template": "special/reports-output.html",
       "controller": "special/reports-output.js",
       "menuTemplate": "special/reports-output-menu.html"
+    },
+    {
+      "viewType": "wedger.help",
+      "id": "help",
+      "renderer": "special",
+      "title": "Help",
+      "selector": {
+        "uri": "wedger:help"
+      },
+      "priority": 10,
+      "template": "special/help.html",
+      "controller": "special/help.js"
     }
   ]
 }

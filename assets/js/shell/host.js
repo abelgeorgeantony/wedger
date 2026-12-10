@@ -1,16 +1,26 @@
 /* host.js — the Host API.
  *
  * The ONLY surface special files and renderers talk to. It is backed by the
- * real thing: localStorage (via storage.js) for files, Google Identity
- * Services + the Drive API for sign-in and sync, and the hledger WASM engine
- * for everything accounting. Special files never import any of those.
+ * real thing: localStorage (via storage.js) for files, GitHub REST API
+ * (via github-sync.js) for GitHub sync, and the hledger WASM engine for
+ * everything accounting. Special files never import any of those.
  */
-import { Emitter, extOf } from "./core.js";
+import { Emitter, extOf, h } from "./core.js";
 import { assets } from "./registry.js";
 import * as overlays from "./overlays.js";
 import { engine } from "./engine.js";
 import { shortcuts } from "./keyboard-shortcuts.js";
 import { StorageManager } from "../storage.js";
+import { GitHubSync, normalizeFolder, toRepoPath } from "../github-sync.js";
+import {
+  GitHubSyncScheduler,
+  loadPendingState,
+  savePendingState,
+  clearPendingState,
+  isContentChanged,
+  buildStagedSummary,
+  hasStagedSyntaxError,
+} from "./github-sync-engine.js";
 import { inputFormatOf } from "./time-format.js";
 import { timeReportNotes } from "./time-report-notes.js";
 
@@ -25,8 +35,10 @@ const SCHEMA = {
   defaultCommodity: { key: "wedger_default_commodity", type: "string", default: "" },
   restoreTabs: { key: "wedger_restore_tabs", type: "bool", default: true },
   weekStart: { key: "wedger_week_start", type: "string", default: "monday", options: ["monday", "sunday"] },
-  // Lives on the Google settings page, not the Settings page: it only means something when signed in.
-  syncAuto: { key: "wedger_sync_auto", type: "bool", default: true },
+  // GitHub intelligent sync policy so Git history stays clean.
+  githubSyncMode: { key: "wedger_gh_sync_mode", type: "string", default: "smart", options: ["smart", "manual"] },
+  githubCommitIntervalMin: { key: "wedger_gh_commit_interval", type: "number", default: 15, min: 5, max: 60 },
+  githubWarnOnClose: { key: "wedger_gh_warn_close", type: "bool", default: true },
 };
 const defaultOf = (def) => (typeof def.default === "function" ? def.default() : def.default);
 
@@ -120,8 +132,9 @@ class Files extends Emitter {
       this.#items.set(name, {
         name,
         content: meta.content ?? "",
-        modified: Date.parse(meta.modifiedTime) || 0,
-        driveId: meta.driveId ?? null,
+        modified: meta.modifiedTime ? (Date.parse(meta.modifiedTime) || 0) : 0,
+        remoteId: meta.remoteId ?? null,
+        remoteSha: meta.remoteSha ?? null,
       });
     }
     if (!silent) this.emit("changed", { kind: "reload" });
@@ -129,7 +142,7 @@ class Files extends Emitter {
 
   list() {
     return [...this.#items.values()]
-      .map(({ name, modified, driveId }) => ({ name, modified, driveId }))
+      .map(({ name, modified, remoteId, remoteSha }) => ({ name, modified, remoteId, remoteSha }))
       .sort((a, b) => a.name.localeCompare(b.name));
   }
   contents() { return new Map([...this.#items].map(([name, f]) => [name, f.content])); }
@@ -163,8 +176,8 @@ class Files extends Emitter {
     const err = this.validateName(name);
     if (err) throw new Error(err);
     const now = Date.now();
-    this.#persist(name, content, new Date(now).toISOString(), { driveId: null, syncedModifiedTime: null, dirty: true });
-    this.#items.set(name, { name, content, modified: now, driveId: null });
+    this.#persist(name, content, new Date(now).toISOString(), { remoteId: null, remoteSha: null, syncedModifiedTime: null, dirty: true });
+    this.#items.set(name, { name, content, modified: now, remoteId: null, remoteSha: null });
     this.emit("changed", { kind: "create", name });
     return this.get(name);
   }
@@ -185,22 +198,25 @@ class Files extends Emitter {
     if (newName === oldName) return;
     const prevMeta = StorageManager.getLocalFileMetadata(oldName);
     const keepTime = prevMeta?.modifiedTime || (f.modified ? new Date(f.modified).toISOString() : new Date().toISOString());
+    const remoteId = f.remoteId ?? prevMeta?.remoteId ?? null;
+    const remoteSha = f.remoteSha ?? prevMeta?.remoteSha ?? null;
     this.#persist(newName, f.content, keepTime, {
-      driveId: f.driveId ?? prevMeta?.driveId ?? null,
+      remoteId,
+      remoteSha,
       syncedModifiedTime: prevMeta?.syncedModifiedTime ?? null,
-      dirty: prevMeta?.dirty ?? false,
+      dirty: true,
     });
     StorageManager.deleteLocalFile(oldName);
     this.#items.delete(oldName);
-    this.#items.set(newName, { ...f, name: newName, modified: Date.parse(keepTime) || f.modified });
-    this.emit("changed", { kind: "rename", name: newName, oldName, driveId: f.driveId });
+    this.#items.set(newName, { ...f, name: newName, modified: Date.parse(keepTime) || f.modified, remoteId, remoteSha });
+    this.emit("changed", { kind: "rename", name: newName, oldName, remoteId, remoteSha });
   }
   remove(name) {
     const f = this.#items.get(name);
     if (!f) return;
     StorageManager.deleteLocalFile(name);
     this.#items.delete(name);
-    this.emit("changed", { kind: "remove", name, driveId: f.driveId });
+    this.emit("changed", { kind: "remove", name, remoteId: f.remoteId, remoteSha: f.remoteSha });
   }
   duplicate(name) {
     const f = this.#items.get(name);
@@ -209,93 +225,350 @@ class Files extends Emitter {
     return this.create(copy, f.content);
   }
 
-  /** Bookkeeping from the sync layer (Drive id, ...). Never touches content. */
+  /** Bookkeeping from the sync layer (remote path, Git blob sha). Never touches content. */
   setMeta(name, patch) {
     const f = this.#items.get(name);
     if (!f) return;
     Object.assign(f, patch);
     this.emit("changed", { kind: "meta", name });
   }
-  /** After a full Drive sync: re-read the local store (downloads landed there) and attach Drive ids. */
+  /** After a full GitHub sync: re-read the local store (downloads landed there) and attach remote ids/SHAs. */
   reconcile(results) {
     this.load({ silent: true });
     for (const r of results) {
       const f = this.#items.get(r.name);
-      if (f && r.id) f.driveId = r.id;
+      if (!f) continue;
+      if (r.id) f.remoteId = r.id;
+      if (r.sha) f.remoteSha = r.sha;
     }
     this.emit("changed", { kind: "reload" });
   }
 }
 
 /* ---------------------------------------------------------------------- auth */
-const AUTH_ERRORS = {
-  popup_closed: "Sign-in was cancelled.",
-  popup_failed_to_open: "Your browser blocked the Google sign-in window. Allow pop-ups for this site and try again.",
-  profile_unavailable: "Signed in, but Google didn't share your profile. Please try again.",
-};
+function workspaceKeyOf(owner, repoName, branch, folder = "") {
+  return `${String(owner).toLowerCase()}/${String(repoName).toLowerCase()}@${branch}${folder ? `/${folder}` : ""}`;
+}
 
 class Auth extends Emitter {
+  #provider = null;       // "github" | null
   #user = null;
-  #interactive = false;
+  #signingOut = false;
 
   get user() { return this.#user; }
-  /** False while Google's sign-in script is still loading (or blocked). */
-  get available() { return StorageManager.isReady; }
+  get provider() { return this.#provider; }
+  get providerLabel() { return this.#provider === "github" ? "GitHub" : null; }
+  get repo() { return this.#provider === "github" ? GitHubSync.repo : null; }
+  get expired() { return this.#provider === "github" && !!GitHubSync.expired; }
+  get tokenExpiresAt() { return this.#provider === "github" ? GitHubSync.tokenExpiresAt : null; }
 
   init() {
-    StorageManager.onError = (err) => {
-      this.#interactive = false;
-      overlays.toast(AUTH_ERRORS[err?.type] ?? "Couldn't sign in with Google. Please try again.", "error");
-    };
-    // Calls back immediately when a saved session is still valid, and again after each interactive sign-in.
-    StorageManager.init((profile) => this.#adopt(profile));
-  }
+    // Clean up any legacy Google session key left behind from older versions.
+    try { localStorage.removeItem("wedger_google_session"); } catch { /* ignore */ }
 
-  #adopt(profile) {
-    const announce = this.#interactive;
-    this.#interactive = false;
-    this.#user = { name: profile.name || profile.email, email: profile.email, picture: profile.picture || null };
-    files.load();                       // the local store is now this user's
-    this.emit("changed", this.#user);
-    if (announce) overlays.toast(`Signed in as ${this.#user.email}`, "ok");
-    sync.syncAll();
-  }
-
-  signIn() {
-    this.#interactive = true;
-    if (!StorageManager.promptLogin()) {
-      this.#interactive = false;
-      overlays.toast("Google sign-in is still loading, or your browser is blocking it. Try again in a moment.", "error");
+    const gh = GitHubSync.restoreSession();
+    if (gh) {
+      this.#adoptGitHub(gh, { announce: false });
+    } else {
+      StorageManager.setUser("guest");
+      StorageManager.cleanupDanglingFiles();
     }
+  }
+
+  #adoptGitHub({ user, repo, expired = false }, { announce = false, isReconnect = false } = {}) {
+    const nextWs = GitHubSync.workspaceId();
+    const sameWorkspace = this.#provider === "github" && StorageManager.currentUserEmail === nextWs;
+
+    if (this.#provider === "github" && !sameWorkspace) {
+      const prevWs = StorageManager.currentUserEmail;
+      if (prevWs && prevWs !== nextWs && prevWs !== "guest") {
+        StorageManager.clearUserFiles(prevWs);
+        clearPendingState(prevWs);
+      }
+      sync.reset();
+    }
+    this.#provider = "github";
+    this.#user = {
+      provider: "github",
+      name: user.name || user.login,
+      login: user.login,
+      email: user.email || `@${user.login}`,
+      subtitle: `${repo.fullName}${repo.folder ? `/${repo.folder}` : ""}`,
+      picture: user.avatarUrl || null,
+      repo,
+      expired: !!expired,
+    };
+    StorageManager.setUser(nextWs);
+    StorageManager.cleanupDanglingFiles();
+    if (!sameWorkspace) {
+      files.load();
+      sync.hydrateGitHub({ fromRestore: !announce });
+    } else {
+      // Reconnecting or updating token on the same workspace: keep all local files & staged changes!
+      sync.clearFatalPause();
+    }
+    this.emit("changed", this.#user);
+    if (expired) {
+      sync.setFatalPause("GitHub token expired — reconnect to push changes");
+      return;
+    }
+    if (announce) {
+      overlays.toast(isReconnect ? `Reconnected to GitHub (${repo.fullName})` : `Connected to GitHub (${repo.fullName})`, "ok");
+    }
+    sync.syncAll({ autoFlush: false });
+  }
+
+  /** Called by Sync when another browser tab signs out of GitHub. */
+  _syncFromOtherTabSignOut() {
+    if (this.#provider !== "github") return;
+    GitHubSync.token = null;
+    GitHubSync.user = null;
+    GitHubSync.repo = null;
+    GitHubSync.headSha = null;
+    GitHubSync.expired = false;
+    GitHubSync.tokenExpiresAt = null;
+    StorageManager.setUser("guest");
+    this.#provider = null;
+    this.#user = null;
+    sync.reset();
+    files.load();
+    this.emit("changed", null);
+  }
+
+  /** Called by Sync when another browser tab updates the GitHub session (headSha, token, repo). */
+  _syncFromOtherTabSession() {
+    const prevWs = StorageManager.currentUserEmail;
+    const restored = GitHubSync.restoreSession();
+    if (!restored) {
+      this._syncFromOtherTabSignOut();
+      return;
+    }
+    const nextWs = GitHubSync.workspaceId();
+    if (this.#provider !== "github" || prevWs !== nextWs) {
+      this.#adoptGitHub(restored, { announce: false });
+      return;
+    }
+    this.#user = {
+      ...this.#user,
+      name: restored.user.name || restored.user.login,
+      login: restored.user.login,
+      picture: restored.user.avatarUrl || null,
+      repo: restored.repo,
+      expired: !!restored.expired,
+    };
+    if (restored.expired) sync.setFatalPause("GitHub token expired — reconnect to push changes");
+    else sync.clearFatalPause();
+    this.emit("changed", this.#user);
+    sync.emit("changed");
+  }
+
+  /** Opens the GitHub sync connect dialog. */
+  signIn(opts = {}) {
+    const label = opts.initialMode === "github-reconnect"
+      ? "Reconnect GitHub token"
+      : opts.initialMode === "github-reconfigure"
+        ? "GitHub repository settings"
+        : "GitHub sync";
+    return overlays.openTemplate("dialogs/cloud-signin.html", {
+      controller: "dialogs/cloud-signin.js",
+      label,
+      wide: true,
+      params: { host, ...opts },
+    });
+  }
+
+  /** Guards switching repositories, branches, or folders so unsynced local changes are never silently wiped. */
+  async #guardWorkspaceSwitch(targetLabel) {
+    if (!this.#user) return true;
+    const savedAll = editors?.saveAllFiles ? await editors.saveAllFiles() : true;
+    if (savedAll && sync.pending === 0 && sync.conflicts.length === 0) return true;
+
+    return this.#confirmGitHubLeave({
+      savedAll,
+      actionTitle: `Switch to ${targetLabel}?`,
+      verb: "switch",
+      commitLabel: "Commit, push & switch",
+      discardLabel: "Discard & switch",
+    });
+  }
+
+  /** Connects a verified GitHub token + repo/branch/folder and begins syncing. */
+  async connectGitHub(config) {
+    const cleanBranch = String(config?.branch ?? "").trim();
+    const cleanFolder = normalizeFolder(config?.folder ?? "");
+    const nextKey = workspaceKeyOf(config.owner, config.repoName, cleanBranch, cleanFolder);
+    const curRepo = this.#provider === "github" ? GitHubSync.repo : null;
+    const prevKey = curRepo ? workspaceKeyOf(curRepo.owner, curRepo.name, curRepo.branch, curRepo.folder || "") : null;
+    const isSameWorkspace = !!prevKey && prevKey === nextKey;
+
+    if (this.#user && !isSameWorkspace) {
+      const ok = await this.#guardWorkspaceSwitch(`${config.owner}/${config.repoName}`);
+      if (!ok) return null;
+    }
+
+    const res = await GitHubSync.connect({ ...config, preserveHeadIfSame: isSameWorkspace });
+    if (config?.isCancelled?.()) return null;
+    this.#adoptGitHub(res, { announce: true, isReconnect: isSameWorkspace });
+    return this.#user;
   }
 
   async signOut() {
-    if (!this.#user) return true;
-    const savedAll = editors?.saveAllFiles ? await editors.saveAllFiles() : true;
-    const res = await sync.flush();
-    if (!savedAll || !res.ok || sync.pending > 0) {
-      const n = sync.pending;
-      const discard = await overlays.confirm({
-        title: "Some changes haven't synced to Drive",
-        message: `${!savedAll ? "Some open tabs couldn't be saved. " : ""}${n ? `${n} ${n === 1 ? "change still hasn't" : "changes still haven't"} uploaded to Google Drive. ` : ""}Signing out removes the copies on this device, so unsynced changes will be permanently lost. Cancel to stay signed in and download a backup first.`,
-        confirmLabel: "Sign out and discard", danger: true,
-      });
-      if (!discard) return false;
+    if (!this.#user || this.#signingOut) return false;
+    this.#signingOut = true;
+    try {
+      const savedAll = editors?.saveAllFiles ? await editors.saveAllFiles() : true;
+      return await this.#signOutGitHub({ savedAll });
+    } finally {
+      this.#signingOut = false;
     }
-    this.#becomeGuest("Logged out. Your files are still in Google Drive.");
-    return true;
   }
 
-  /** The token couldn't be renewed. Keep local copies safe if unsynced changes exist; otherwise clear local account data. */
-  expire() {
-    if (!this.#user) return;
-    if (sync.pending > 0) {
-      StorageManager.clearTokenOnly();
-      overlays.toast("Your Google session expired, but you have unsynced local changes. Sign in again to upload them (nothing was deleted).", "error");
-      sync.emit("changed");
-      return;
+  /** Single-modal GitHub sign-out: shows staged changes, optional commit message, and commits atomically before signing out. */
+  async #signOutGitHub({ savedAll }) {
+    const staged = sync.stagedSummary();
+    const conflicts = sync.conflicts;
+    const repoName = GitHubSync.repo?.fullName || "GitHub";
+
+    // Clean workspace: single simple confirmation with honest PAT revocation note.
+    if (savedAll && staged.length === 0 && conflicts.length === 0) {
+      let d;
+      const body = h("div", { class: "dialog__body" },
+        h("h2", { class: "dialog__title" }, "Sign out of GitHub?"),
+        h("p", { class: "dialog__message" }, `Local copies on this device and your saved token will be removed. Your repository (${repoName}) stays untouched on GitHub.`),
+        h("p", { class: "dialog__message", style: "margin-top:.55rem;font-size:.84rem;color:var(--text-muted);" },
+          "Note: Signing out does not revoke your Personal Access Token on GitHub. ",
+          h("a", { href: "https://github.com/settings/personal-access-tokens", target: "_blank", rel: "noopener noreferrer", style: "color:var(--accent);" }, "Revoke it in GitHub Settings ↗"),
+          " if you no longer need it."));
+      const actions = h("div", { class: "dialog__actions" },
+        h("button", { class: "btn", type: "button", onclick: () => d.close(false) }, "Cancel"),
+        h("button", { class: "btn btn--danger-solid", type: "button", onclick: () => d.close(true) }, "Sign out"));
+      d = overlays.showDialog(h("div", {}, body, actions), { label: "Sign out of GitHub" });
+      if ((await d.done) !== true) return false;
+      this.#becomeGuest("Signed out of GitHub. Your repository stays untouched.");
+      return true;
     }
-    this.#becomeGuest("Your Google session expired. Copies on this device were removed. Sign in again to bring them back from Drive.", "error");
+
+    const outcome = await this.#confirmGitHubLeave({
+      savedAll,
+      actionTitle: `Commit ${staged.length} ${staged.length === 1 ? "file" : "files"} before signing out?`,
+      verb: "sign out",
+      commitLabel: "Commit, push & sign out",
+      discardLabel: "Discard & sign out",
+      showRevokeNote: true,
+    });
+    if (outcome === "committed") {
+      this.#becomeGuest("Committed to GitHub and signed out.");
+      return true;
+    }
+    if (outcome === "discard") {
+      this.#becomeGuest("Signed out of GitHub. Local uncommitted changes were discarded.");
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Shared single-modal guard when leaving a GitHub workspace (Sign out or Switch repo/provider).
+   * Returns "committed" | "discard" | false.
+   */
+  async #confirmGitHubLeave({ savedAll, actionTitle, verb = "leave", commitLabel, discardLabel, showRevokeNote = false }) {
+    const staged = sync.stagedSummary();
+    const conflicts = sync.conflicts;
+    const repoName = GitHubSync.repo?.fullName || "GitHub";
+
+    // Unresolved conflicts, unsaved editor tabs, or expired token: cannot auto-push directly.
+    if (!savedAll || conflicts.length > 0 || this.expired) {
+      const parts = [];
+      if (this.expired) parts.push("Your GitHub token has expired, so staged changes cannot be pushed until you reconnect.");
+      if (!savedAll) parts.push("Some open tabs couldn't be saved.");
+      if (conflicts.length) parts.push(`${conflicts.length} ${conflicts.length === 1 ? "file has an unresolved conflict" : "files have unresolved conflicts"} that cannot be pushed automatically.`);
+      if (staged.length) parts.push(`${staged.length} ${staged.length === 1 ? "file has" : "files have"} uncommitted changes.`);
+      parts.push(`Proceeding removes the local copies from this device, so uncommitted changes will be permanently lost. Cancel to stay and resolve, reconnect, or back up first.`);
+      const discard = await overlays.confirm({
+        title: "Uncommitted or conflicted changes",
+        message: parts.join(" "),
+        confirmLabel: discardLabel,
+        danger: true,
+      });
+      return discard ? "discard" : false;
+    }
+
+    const kindTag = { add: "+", edit: "~", rename: "→", delete: "−" };
+    const listEl = h("ul", { style: "margin:.55rem 0 .8rem;padding-left:1.15rem;font-family:var(--font-raw);font-size:.82rem;color:var(--text-muted);max-height:8rem;overflow:auto;" },
+      ...staged.map((s) => h("li", {}, `${kindTag[s.kind] ?? "•"} ${s.kind === "rename" ? `${s.from} → ${s.name}` : s.name}`)));
+    const msgInput = h("input", {
+      class: "input", type: "text", autocomplete: "off",
+      placeholder: "Optional commit message (auto-generated if blank)",
+      style: "width:100%;font-size:.88rem;",
+    });
+    const errEl = h("div", { class: "banner banner--error", role: "alert", hidden: true, style: "margin-top:.7rem;" });
+
+    let d;
+    const cancelBtn = h("button", { class: "btn", type: "button", onclick: () => d.close(false) }, "Cancel");
+    const discardBtn = h("button", { class: "btn btn--danger-solid", type: "button", onclick: () => d.close("discard") }, discardLabel);
+    const commitBtn = h("button", { class: "btn btn--primary", type: "button" }, commitLabel);
+
+    commitBtn.addEventListener("click", async () => {
+      errEl.hidden = true;
+      cancelBtn.disabled = true;
+      discardBtn.disabled = true;
+      commitBtn.disabled = true;
+      commitBtn.textContent = "Committing & pushing…";
+      try {
+        const res = await sync.flush({ message: msgInput.value.trim() });
+        if (res?.ok && sync.pending === 0 && sync.conflicts.length === 0) {
+          d.close("committed");
+          return;
+        }
+        errEl.textContent = sync.conflicts.length
+          ? "A sync conflict was detected while pushing. Cancel to resolve it first, or discard local changes."
+          : `Couldn't push your changes to GitHub. Check your connection or discard local changes to ${verb}.`;
+        errEl.hidden = false;
+      } catch (err) {
+        errEl.textContent = err?.message || "Couldn't push your changes to GitHub.";
+        errEl.hidden = false;
+      } finally {
+        cancelBtn.disabled = false;
+        discardBtn.disabled = false;
+        commitBtn.disabled = false;
+        commitBtn.textContent = commitLabel;
+      }
+    });
+
+    const revokeNote = showRevokeNote
+      ? h("p", { style: "margin:.7rem 0 0;font-size:.8rem;color:var(--text-muted);font-family:var(--font-read);" },
+        "Signing out removes your token from this browser only. ",
+        h("a", { href: "https://github.com/settings/personal-access-tokens", target: "_blank", rel: "noopener noreferrer", style: "color:var(--accent);" }, "Revoke it on GitHub ↗"))
+      : null;
+
+    const body = h("div", { class: "dialog__body" },
+      h("h2", { class: "dialog__title" }, actionTitle),
+      h("p", { class: "dialog__message" }, `You have uncommitted changes for ${repoName}. Leaving this workspace removes local copies from this device.`),
+      listEl,
+      h("label", { class: "field" }, h("span", { class: "field__label" }, "Commit message (optional)"), msgInput),
+      errEl,
+      revokeNote);
+    const actions = h("div", { class: "dialog__actions" }, cancelBtn, discardBtn, commitBtn);
+    d = overlays.showDialog(h("div", {}, body, actions), { label: actionTitle, wide: true });
+    const choice = await d.done;
+    return choice === "committed" || choice === "discard" ? choice : false;
+  }
+
+  /** The token expired or was revoked. Keep local workspace & repo config intact so the user can reconnect in one step. */
+  expire() {
+    if (!this.#user || this.#provider !== "github") return;
+    GitHubSync.clearTokenOnly();
+    this.#user = { ...this.#user, expired: true };
+    sync.setFatalPause("GitHub token expired — reconnect to resume syncing");
+    this.emit("changed", this.#user);
+    sync.emit("changed");
+    const hasPending = sync.pending > 0 || sync.conflicts.length > 0;
+    overlays.toast(
+      hasPending
+        ? "Your GitHub token expired, but your uncommitted changes are safe on this device. Open GitHub sync to reconnect."
+        : "Your GitHub token expired. Your local files stay open — reconnect in GitHub sync to resume syncing.",
+      "error"
+    );
   }
 
   guestFiles() { return StorageManager.listGuestFiles(); }
@@ -309,7 +582,7 @@ class Auth extends Emitter {
       if (!g) continue;
       const target = files.exists(name) ? suffixedName(name, "-guest", (c) => files.exists(c)) : name;
       try {
-        files.create(target, g.content);                // the normal sync queue uploads it to Drive
+        files.create(target, g.content);                // stages the file for the next GitHub commit
         StorageManager.deleteGuestFile(name);           // only removed after the copy is saved
         done.push(target);
       } catch (err) {
@@ -320,7 +593,15 @@ class Auth extends Emitter {
   }
 
   #becomeGuest(message, tone = "info") {
-    StorageManager.logout();
+    const ws = StorageManager.currentUserEmail;
+    if (ws && ws !== "guest") {
+      StorageManager.clearUserFiles(ws);
+      clearPendingState(ws);
+    }
+    GitHubSync.logout();
+    StorageManager.setUser("guest");
+    StorageManager.cleanupDanglingFiles();
+    this.#provider = null;
     this.#user = null;
     sync.reset();
     files.load();
@@ -330,243 +611,869 @@ class Auth extends Emitter {
 }
 
 /* ---------------------------------------------------------------------- sync */
-const is401 = (e) => /401/.test(e?.message ?? "");
+const is401 = (e) => e?.status === 401 || /\b401\b/.test(e?.message ?? "");
 
-/** Debounced upload queue + full Drive reconcile. Local files are always the working copy. */
+/** Intelligent Checkpoint Sync Engine + two-way reconcile for GitHub. */
 class Sync extends Emitter {
   lastSync = null;
   syncing = false;
-  #queue = new Set();               // names with content changes Drive hasn't seen yet
-  #renames = new Map();             // name -> driveId needing a Drive rename
-  #deletes = new Set();             // driveIds needing a Drive delete
-  #inflightRenames = new Map();     // oldName -> newName for files renamed while saveToDrive is in flight
-  #inflightDeleted = new Set();     // names deleted while saveToDrive is in flight
+  #queue = new Set();               // names with content changes remote hasn't seen yet
+  #ghRenames = new Map();           // GitHub: currentName -> { from, baseSha } (persisted)
+  #ghDeletes = new Map();           // GitHub: remoteName -> baseSha|null (persisted)
+  #conflicts = new Map();           // GitHub: name -> { kind, name, remoteName, remotePath, remoteSha, baseSha, remoteContent, localContent }
+  #ghInflightUpserts = new Map();   // GitHub: name -> content currently being pushed
+  #ghInflightRenames = new Map();   // GitHub: origName -> currentName renamed while push in flight
+  #ghInflightDeleted = new Set();   // GitHub: names deleted while push in flight
   #errors = new Map();              // name -> message
-  #timer = null;
   #running = null;
-  #reconciling = false;             // a full Drive sync is in flight (Drive ids aren't known yet)
+  #reconciling = false;
   #reconcilePromise = null;
-  loadError = null;                   // set when the full Drive load fails, cleared when it starts again
+  #checkingRemote = false;
+  #refEtag = null;                  // GitHub branch ref ETag for zero-cost 304 freshness checks
+  #lastPersistedDirtyAt = null;
+  #restoredPendingCount = 0;        // Uncommitted count restored from a previous session
+  #scheduler = null;
+  loadError = null;
   get loading() { return this.#reconciling; }
+  get checkingRemote() { return this.#checkingRemote; }
+  get providerName() { return auth.providerLabel; }
+  get headSha() { return auth.provider === "github" ? GitHubSync.headSha : null; }
+  get conflicts() { return [...this.#conflicts.values()]; }
+  get restoredPendingCount() { return this.#restoredPendingCount; }
+  get schedulerState() { return auth.provider === "github" ? (this.#scheduler?.state ?? null) : null; }
+  conflictOf(name) { return this.#conflicts.get(name) ?? null; }
 
-  attach() {
-    files.on("changed", (ev) => this.#onFile(ev));
-    settings.onChange("syncAuto", (on) => { if (on && this.pending) this.#schedule(); this.emit("changed"); });
+  dismissRestoredNotice() {
+    if (!this.#restoredPendingCount) return;
+    this.#restoredPendingCount = 0;
+    this.emit("changed");
   }
 
-  /** "local" (not signed in) | "pending" | "synced" | "error" */
+  /** Structured list of staged GitHub changes: [{ kind: "add"|"edit"|"rename"|"delete", name, from? }]. */
+  stagedSummary() {
+    if (auth.provider !== "github") return [];
+    const fileMap = new Map(files.list().map((f) => [f.name, f]));
+    return buildStagedSummary({
+      files: fileMap,
+      queue: this.#queue,
+      renames: this.#ghRenames,
+      deletes: this.#ghDeletes,
+      conflicts: this.#conflicts,
+    });
+  }
+
+  /** Call on raw keystrokes / edits so the GitHub idle gate never interrupts active typing. */
+  noteActivity() {
+    if (auth.provider === "github") this.#scheduler?.noteActivity();
+  }
+
+  /** Call when editor dirty state changes so an unsaved-tabs pause resumes reactively without polling. */
+  noteEditorStateChanged() {
+    if (auth.provider === "github") this.#scheduler?.noteEditorStateChanged();
+  }
+
+  setFatalPause(reason) {
+    if (auth.provider === "github") this.#scheduler?.setFatalPause(reason);
+  }
+
+  clearFatalPause() {
+    if (auth.provider === "github") this.#scheduler?.clearFatalPause();
+  }
+
+  attach() {
+    this.#scheduler = new GitHubSyncScheduler({
+      hasOpenModal: () => typeof document !== "undefined" && !!document.querySelector("dialog[open]"),
+      hasUnsavedTabs: () => !!editors?.tabs?.some((t) => t.dirty),
+      hasSyntaxError: () => {
+        const staged = [];
+        for (const name of this.#queue) {
+          if (this.#conflicts.has(name)) continue;
+          const f = files.get(name);
+          if (f) staged.push({ name, content: f.content });
+        }
+        return hasStagedSyntaxError(staged, (n) => editors?.hasParseError?.(n) === true);
+      },
+      onCommit: async () => {
+        if (auth.provider !== "github" || !auth.user || auth.expired || !this.pending || this.syncing) return { ok: true };
+        if (editors?.saveAllFiles) await editors.saveAllFiles();
+        return this.flush();
+      },
+      onPullCheck: async () => {
+        if (auth.provider !== "github" || !auth.user || auth.expired || this.syncing || this.#reconciling) return;
+        await this.checkRemoteUpdates({ silent: true });
+      },
+      onStateChange: (state) => {
+        if (state.firstDirtyAt !== this.#lastPersistedDirtyAt) {
+          this.#lastPersistedDirtyAt = state.firstDirtyAt;
+          this.#persistGitHubPending();
+        }
+        this.emit("changed");
+      },
+    });
+
+    files.on("changed", (ev) => this.#onFile(ev));
+    const syncGhSettings = () => {
+      this.#configureScheduler();
+      this.emit("changed");
+    };
+    settings.onChange("githubSyncMode", syncGhSettings);
+    settings.onChange("githubCommitIntervalMin", syncGhSettings);
+    settings.onChange("githubWarnOnClose", () => this.emit("changed"));
+
+    document.addEventListener("visibilitychange", () => {
+      if (auth.provider !== "github" || !auth.user) return;
+      if (document.visibilityState === "hidden") {
+        // Flush debounced auto-saves synchronously BEFORE checking overdue checkpoint!
+        editors?.flushAutoSavesSync?.();
+      }
+      this.#scheduler?.onVisibilityChange(document.visibilityState);
+    });
+    window.addEventListener("online", () => {
+      if (auth.provider === "github" && auth.user && !auth.expired) this.#scheduler?.onOnline();
+    });
+    window.addEventListener("offline", () => {
+      if (auth.provider === "github" && auth.user) this.#scheduler?.onOffline();
+    });
+    // Multi-tab localStorage synchronization (RACE-4): keep session, headSha, staged queue, and files coherent across tabs.
+    window.addEventListener("storage", (e) => {
+      if (!e || e.key == null) return;
+      if (e.key === GitHubSync.SESSION_KEY) {
+        if (e.newValue == null) auth._syncFromOtherTabSignOut();
+        else auth._syncFromOtherTabSession();
+        return;
+      }
+      if (auth.provider === "github") {
+        const ws = GitHubSync.workspaceId();
+        if (ws && e.key === `wedger_gh_pending_${ws}`) {
+          this.hydrateGitHub({ fromRestore: false });
+          return;
+        }
+      }
+      const prefix = StorageManager._getPrefix();
+      if (prefix && e.key.startsWith(prefix)) {
+        files.load();
+        if (auth.provider === "github") this.hydrateGitHub({ fromRestore: false });
+      }
+    });
+  }
+
+  #configureScheduler() {
+    this.#scheduler?.configure({
+      enabled: auth.provider === "github" && !!auth.user,
+      mode: settings.get("githubSyncMode"),
+      intervalMin: settings.get("githubCommitIntervalMin"),
+    });
+  }
+
+  #persistGitHubPending() {
+    if (auth.provider !== "github") return;
+    const ws = GitHubSync.workspaceId();
+    if (!ws) return;
+    const firstDirtyAt = this.#scheduler?.firstDirtyAt ?? null;
+    this.#lastPersistedDirtyAt = firstDirtyAt;
+    savePendingState(ws, {
+      deletes: this.#ghDeletes,
+      renames: this.#ghRenames,
+      firstDirtyAt,
+      refEtag: this.#refEtag,
+    });
+  }
+
+  #syncSchedulerCounts({ firstDirtyAt = undefined } = {}) {
+    if (auth.provider !== "github") return;
+    this.#scheduler?.syncCounts({
+      pendingCount: this.pending,
+      conflictCount: this.#conflicts.size,
+      firstDirtyAt,
+    });
+    this.#persistGitHubPending();
+  }
+
+  /** Hydrates durable GitHub staged changes from localStorage synchronously on boot/adopt. */
+  hydrateGitHub({ fromRestore = false } = {}) {
+    const ws = GitHubSync.workspaceId();
+    const persisted = loadPendingState(ws);
+    this.#ghDeletes.clear();
+    this.#ghRenames.clear();
+    this.#queue.clear();
+    this.#refEtag = persisted.refEtag ?? null;
+    this.#restoredPendingCount = 0;
+
+    for (const d of persisted.deletes) {
+      if (d?.name) this.#ghDeletes.set(d.name, d.baseSha ?? null);
+    }
+    for (const [to, info] of Object.entries(persisted.renames)) {
+      const from = info?.from;
+      const baseSha = info?.baseSha ?? null;
+      if (!from) continue;
+      if (files.exists(to)) {
+        this.#ghRenames.set(to, { from, baseSha });
+        this.#queue.add(to);
+      } else {
+        this.#ghDeletes.set(from, baseSha);
+      }
+    }
+
+    for (const f of files.list()) {
+      const meta = StorageManager.getLocalFileMetadata(f.name);
+      if (!meta) continue;
+      // Non-UTF-8 downloaded file untouched locally: treat as synced.
+      if (meta.nonUtf8 && meta.remoteSha && meta.dirty !== true && !this.#ghRenames.has(f.name)) {
+        continue;
+      }
+      if (meta.dirty === true || isContentChanged(meta.content, meta.remoteSha)) {
+        if (meta.remoteSha && !isContentChanged(meta.content, meta.remoteSha) && !this.#ghRenames.has(f.name)) {
+          // Content actually matches remoteSha (e.g. edited and reverted before reload): clear dirty cleanly.
+          StorageManager.markLocalSynced(f.name, meta.remoteId ?? toRepoPath(f.name, GitHubSync.repo?.folder || ""), meta.modifiedTime, {
+            remoteId: meta.remoteId, remoteSha: meta.remoteSha,
+          });
+        } else {
+          this.#queue.add(f.name);
+        }
+      }
+    }
+
+    const restoredCount = this.pending;
+    if (fromRestore && restoredCount > 0) {
+      this.#restoredPendingCount = restoredCount;
+    }
+
+    this.#configureScheduler();
+    this.#syncSchedulerCounts({
+      firstDirtyAt: restoredCount > 0 ? (persisted.firstDirtyAt ?? Date.now()) : null,
+    });
+    this.emit("changed");
+  }
+
+  /** "local" (not signed in) | "pending" | "synced" | "conflict" | "error" */
   statusOf(name) {
     if (!auth.user) return "local";
+    if (this.#conflicts.has(name)) return "conflict";
     if (this.#errors.has(name)) return "error";
     const f = files.get(name);
     if (!f) return "local";
-    return this.#queue.has(name) || this.#renames.has(name) || !f.driveId ? "pending" : "synced";
+    return this.#queue.has(name) || this.#ghRenames.has(name) || !f.remoteSha ? "pending" : "synced";
   }
-  errorOf(name) { return this.#errors.get(name) ?? null; }
-  get pending() { return new Set([...this.#queue, ...this.#renames.keys()]).size + this.#deletes.size; }
+  errorOf(name) {
+    if (this.#conflicts.has(name)) {
+      const c = this.#conflicts.get(name);
+      if (c?.kind === "delete-modify") return "Deleted locally, but edited on GitHub. Open GitHub sync to resolve.";
+      if (c?.kind === "rename-modify") return `Renamed from ${c.remoteName}, which was also edited on GitHub. Open GitHub sync to resolve.`;
+      return "Changed both here and on GitHub. Open GitHub sync to resolve.";
+    }
+    return this.#errors.get(name) ?? null;
+  }
+  get pending() {
+    if (auth.provider !== "github") return 0;
+    const queuedNonConflicted = [...this.#queue].filter((n) => !this.#conflicts.has(n));
+    const renamesNonConflicted = [...this.#ghRenames.keys()].filter((n) => !this.#conflicts.has(n));
+    const deletesNonConflicted = [...this.#ghDeletes.keys()].filter((n) => !this.#conflicts.has(n));
+    return new Set([...queuedNonConflicted, ...renamesNonConflicted]).size + deletesNonConflicted.length;
+  }
 
   reset() {
-    clearTimeout(this.#timer);
-    this.#queue.clear(); this.#renames.clear(); this.#deletes.clear();
-    this.#inflightRenames.clear(); this.#inflightDeleted.clear();
+    this.#queue.clear();
+    this.#ghRenames.clear(); this.#ghDeletes.clear(); this.#conflicts.clear();
+    this.#ghInflightUpserts.clear(); this.#ghInflightRenames.clear(); this.#ghInflightDeleted.clear();
     this.#errors.clear(); this.lastSync = null; this.loadError = null;
+    this.#refEtag = null; this.#lastPersistedDirtyAt = null; this.#restoredPendingCount = 0;
+    this.#scheduler?.reset();
+    this.#scheduler?.configure({ enabled: false });
     this.emit("changed");
   }
 
   #onFile(ev) {
-    if (!auth.user) return;
+    if (!auth.user || auth.provider !== "github") return;
+    this.#onFileGitHub(ev);
+  }
+
+  #onFileGitHub(ev) {
+    let changed = false;
     if (ev.kind === "create" || ev.kind === "write") {
-      this.#inflightDeleted.delete(ev.name);
-      this.#queue.add(ev.name);
+      changed = true;
+      this.#ghDeletes.delete(ev.name);
+      this.#ghInflightDeleted.delete(ev.name);
       this.#errors.delete(ev.name);
-      this.#schedule();
+      const f = files.get(ev.name);
+      // Undo-aware: if user reverted edits back to exact committed blob SHA (and not renamed), unstage automatically!
+      if (ev.kind === "write" && f && f.remoteSha && !this.#ghRenames.has(ev.name) && !isContentChanged(f.content, f.remoteSha)) {
+        this.#queue.delete(ev.name);
+        const remotePath = f.remoteId || toRepoPath(ev.name, GitHubSync.repo?.folder || "");
+        StorageManager.markLocalSynced(ev.name, remotePath, new Date().toISOString(), {
+          remoteId: remotePath, remoteSha: f.remoteSha,
+        });
+      } else {
+        this.#queue.add(ev.name);
+      }
+      this.#scheduler?.noteActivity();
     } else if (ev.kind === "rename") {
-      const wasQueued = this.#queue.delete(ev.oldName);
-      const pendingDriveId = this.#renames.get(ev.oldName) ?? ev.driveId;
-      this.#renames.delete(ev.oldName);
+      changed = true;
+      this.#queue.delete(ev.oldName);
       this.#errors.delete(ev.oldName);
+      const prevRename = this.#ghRenames.get(ev.oldName);
+      this.#ghRenames.delete(ev.oldName);
+      if (this.#conflicts.has(ev.oldName)) {
+        const c = this.#conflicts.get(ev.oldName);
+        this.#conflicts.delete(ev.oldName);
+        this.#conflicts.set(ev.name, {
+          ...c,
+          kind: c.kind === "edit" ? "rename-modify" : c.kind,
+          name: ev.name,
+          remoteName: c.remoteName || ev.oldName,
+        });
+      }
       if (this.#running) {
-        // Track chained renames while an upload for the old name may be in flight.
         let tracked = false;
-        for (const [orig, cur] of this.#inflightRenames) {
-          if (cur === ev.oldName) { this.#inflightRenames.set(orig, ev.name); tracked = true; }
+        for (const [orig, cur] of this.#ghInflightRenames) {
+          if (cur === ev.oldName) { this.#ghInflightRenames.set(orig, ev.name); tracked = true; }
         }
-        if (!tracked) this.#inflightRenames.set(ev.oldName, ev.name);
+        if (!tracked && this.#ghInflightUpserts.has(ev.oldName)) {
+          this.#ghInflightRenames.set(ev.oldName, ev.name);
+        }
       }
-      if (pendingDriveId) this.#renames.set(ev.name, pendingDriveId);
-      if (!pendingDriveId || wasQueued) this.#queue.add(ev.name);
-      this.#schedule();
+      const remoteOrigin = prevRename ? prevRename.from : (ev.remoteSha ? ev.oldName : null);
+      const originBaseSha = prevRename ? prevRename.baseSha : (ev.remoteSha ?? null);
+      if (remoteOrigin && remoteOrigin !== ev.name) {
+        this.#ghRenames.set(ev.name, { from: remoteOrigin, baseSha: originBaseSha });
+      }
+      this.#ghDeletes.delete(ev.name);
+      this.#ghInflightDeleted.delete(ev.name);
+      const f = files.get(ev.name);
+      // Rename-back undo awareness: if renamed back to its committed remote name with unchanged content, unstage!
+      if (f && f.remoteSha && !this.#ghRenames.has(ev.name) && !isContentChanged(f.content, f.remoteSha)) {
+        this.#queue.delete(ev.name);
+        const remotePath = f.remoteId || toRepoPath(ev.name, GitHubSync.repo?.folder || "");
+        StorageManager.markLocalSynced(ev.name, remotePath, new Date().toISOString(), {
+          remoteId: remotePath, remoteSha: f.remoteSha,
+        });
+      } else {
+        this.#queue.add(ev.name);
+      }
+      this.#scheduler?.noteActivity();
     } else if (ev.kind === "remove") {
+      changed = true;
       this.#queue.delete(ev.name);
-      const pendingDriveId = this.#renames.get(ev.name) ?? ev.driveId;
-      this.#renames.delete(ev.name);
       this.#errors.delete(ev.name);
+      this.#conflicts.delete(ev.name);
+      const prevRename = this.#ghRenames.get(ev.name);
+      this.#ghRenames.delete(ev.name);
       if (this.#running) {
-        this.#inflightDeleted.add(ev.name);
-        for (const [orig, cur] of this.#inflightRenames) {
-          if (cur === ev.name) { this.#inflightRenames.delete(orig); this.#inflightDeleted.add(orig); }
+        if (this.#ghInflightUpserts.has(ev.name)) this.#ghInflightDeleted.add(ev.name);
+        for (const [orig, cur] of this.#ghInflightRenames) {
+          if (cur === ev.name) {
+            this.#ghInflightRenames.delete(orig);
+            this.#ghInflightDeleted.add(orig);
+          }
         }
       }
-      if (pendingDriveId) {
-        this.#deletes.add(pendingDriveId);
-        this.#schedule();
+      const remoteOrigin = prevRename ? prevRename.from : (ev.remoteSha ? ev.name : null);
+      const originBaseSha = prevRename ? prevRename.baseSha : (ev.remoteSha ?? null);
+      if (remoteOrigin) {
+        this.#ghDeletes.set(remoteOrigin, originBaseSha);
       }
+      this.#scheduler?.noteActivity();
+    }
+    if (changed) {
+      this.#syncSchedulerCounts();
     }
     this.emit("changed");
   }
 
-  #schedule() {
-    if (!settings.get("syncAuto")) return;
-    clearTimeout(this.#timer);
-    this.#timer = setTimeout(() => this.flush(), 2000);
-  }
-
-  /** Runs `fn`; on an expired token renews it once and retries. */
+  /** Runs `fn`; on a 401 from GitHub, marks the session expired while keeping local files safe. */
   async #withAuth(fn) {
     try { return await fn(); }
     catch (e) {
       if (!is401(e)) throw e;
-      try { await StorageManager.refreshToken(); }
-      catch { auth.expire(); throw new Error("Session expired"); }
-      return fn();
+      auth.expire();
+      throw new Error("GitHub token expired or revoked");
     }
   }
 
-  /** Runs all queued Drive mutations (deletes, renames, uploads). Returns { ok, failedCount }. */
-  async flush() {
+  /**
+   * Resolves a GitHub conflict ("local" | "remote" | "both") for edit, delete-modify, or rename-modify conflicts.
+   * Never silently ignores open dirty tabs, never auto-pushes a "-github" conflict copy, and never forces
+   * an unrequested push of unrelated staged files.
+   */
+  async resolveConflict(name, choice) {
+    const c = this.#conflicts.get(name);
+    if (!c || auth.provider !== "github") return false;
+    const remoteName = c.remoteName || c.name;
+    const isRenamedConflict = c.kind === "rename-modify" || remoteName !== name;
+
+    if (choice === "remote") {
+      if (editors?.isFileDirty?.(name)) {
+        const ok = await overlays.confirm({
+          title: `Replace unsaved edits in ${name}?`,
+          message: `${name} has unsaved edits in an open tab. Choosing the GitHub version will replace them.`,
+          confirmLabel: "Use GitHub version",
+          danger: true,
+        });
+        if (!ok) return false;
+      }
+
+      this.#conflicts.delete(name);
+      this.#errors.delete(name);
+
+      if (c.kind === "delete-modify") {
+        this.#ghDeletes.delete(remoteName);
+        StorageManager.saveLocalFile(remoteName, c.remoteContent, null, {
+          modifiedTime: null, remoteId: c.remotePath, remoteSha: c.remoteSha, syncedModifiedTime: null, dirty: false,
+        });
+        files.load();
+        this.#syncSchedulerCounts();
+        this.emit("changed");
+        overlays.toast(`Restored ${remoteName} from GitHub.`, "ok");
+        return true;
+      }
+
+      if (isRenamedConflict) {
+        if (files.exists(name)) StorageManager.deleteLocalFile(name);
+        this.#ghRenames.delete(name);
+        this.#queue.delete(name);
+        StorageManager.saveLocalFile(remoteName, c.remoteContent, null, {
+          modifiedTime: null, remoteId: c.remotePath, remoteSha: c.remoteSha, syncedModifiedTime: null, dirty: false,
+        });
+        files.load();
+        editors?.reloadFile?.(remoteName);
+        this.#syncSchedulerCounts();
+        this.emit("changed");
+        overlays.toast(`Restored ${remoteName} from GitHub.`, "ok");
+        return true;
+      }
+
+      StorageManager.saveLocalFile(name, c.remoteContent, null, {
+        modifiedTime: null, remoteId: c.remotePath, remoteSha: c.remoteSha, syncedModifiedTime: null, dirty: false,
+      });
+      this.#queue.delete(name);
+      files.load();
+      editors?.reloadFile?.(name);
+      this.#syncSchedulerCounts();
+      this.emit("changed");
+      overlays.toast(`Updated ${name} with the GitHub version.`, "ok");
+      return true;
+    }
+
+    this.#conflicts.delete(name);
+    this.#errors.delete(name);
+
+    if (choice === "both") {
+      if (isRenamedConflict) {
+        // Restore remote file cleanly under its original name AND keep the renamed file as a new local file.
+        StorageManager.saveLocalFile(remoteName, c.remoteContent, null, {
+          modifiedTime: null, remoteId: c.remotePath, remoteSha: c.remoteSha, syncedModifiedTime: null, dirty: false,
+        });
+        this.#ghRenames.delete(name);
+        const cur = files.get(name);
+        if (cur) {
+          StorageManager.saveLocalFile(name, cur.content, new Date().toISOString(), {
+            remoteId: null, remoteSha: null, syncedModifiedTime: null, dirty: true,
+          });
+          this.#queue.add(name);
+        }
+        files.load();
+        this.#syncSchedulerCounts();
+        this.emit("changed");
+        overlays.toast(`Restored ${remoteName} from GitHub and kept ${name} staged locally. Review and commit when ready.`, "ok");
+        return true;
+      }
+
+      // Standard edit conflict -> save GitHub version as `<name>-github.<ext>` locally WITHOUT pushing immediately!
+      const copyName = suffixedName(name, "-github", (cand) => files.exists(cand));
+      files.create(copyName, c.remoteContent);
+      const cur = files.get(name);
+      if (cur) {
+        StorageManager.saveLocalFile(name, cur.content, new Date().toISOString(), {
+          remoteId: c.remotePath, remoteSha: c.remoteSha, syncedModifiedTime: null, dirty: true,
+        });
+        files.setMeta(name, { remoteId: c.remotePath, remoteSha: c.remoteSha });
+        this.#queue.add(name);
+      }
+      this.#syncSchedulerCounts();
+      this.emit("changed");
+      overlays.toast(`Saved GitHub's version as ${copyName}. Review and merge your files, then Commit & push when ready.`, "ok");
+      return true;
+    }
+
+    // "local": acknowledge remoteSha as resolved base and leave staged for user's next commit (no forced immediate push!).
+    if (c.kind === "delete-modify") {
+      this.#ghDeletes.set(remoteName, c.remoteSha);
+      this.#syncSchedulerCounts();
+      this.emit("changed");
+      overlays.toast(`Kept deletion of ${remoteName} staged for your next GitHub commit.`, "ok");
+      return true;
+    }
+
+    if (isRenamedConflict) {
+      this.#ghRenames.set(name, { from: remoteName, baseSha: c.remoteSha });
+      const cur = files.get(name);
+      if (cur) {
+        StorageManager.saveLocalFile(name, cur.content, new Date().toISOString(), {
+          remoteId: c.remotePath, remoteSha: c.remoteSha, syncedModifiedTime: null, dirty: true,
+        });
+        files.setMeta(name, { remoteId: c.remotePath, remoteSha: c.remoteSha });
+        this.#queue.add(name);
+      }
+      this.#syncSchedulerCounts();
+      this.emit("changed");
+      overlays.toast(`Kept renamed copy ${name} staged for your next GitHub commit.`, "ok");
+      return true;
+    }
+
+    const cur = files.get(name);
+    if (cur) {
+      StorageManager.saveLocalFile(name, cur.content, new Date().toISOString(), {
+        remoteId: c.remotePath, remoteSha: c.remoteSha, syncedModifiedTime: null, dirty: true,
+      });
+      files.setMeta(name, { remoteId: c.remotePath, remoteSha: c.remoteSha });
+      this.#queue.add(name);
+    }
+    this.#syncSchedulerCounts();
+    this.emit("changed");
+    overlays.toast(`Kept your local copy of ${name}. Ready to commit & push.`, "ok");
+    return true;
+  }
+
+  /** Explicit user-triggered GitHub commit & push: flushes open editors first, then commits atomically. */
+  async commitAndPush({ message = "" } = {}) {
+    if (auth.provider !== "github" || !auth.user || auth.expired) return { ok: false, failedCount: 0, created: false, commitSha: null };
+    if (editors?.saveAllFiles) await editors.saveAllFiles();
+    this.#scheduler?.clearFatalPause();
+    return this.flush({ message });
+  }
+
+  /** Pull-only check for GitHub: never discards typed commit messages or unexpectedly pushes. */
+  async pullOnly() {
+    if (auth.provider !== "github" || !auth.user || auth.expired) return;
+    return this.syncAll({ autoFlush: false });
+  }
+
+  /**
+   * Zero-cost ETag freshness check (304 Not Modified costs 0 GitHub API quota).
+   * Always sends If-None-Match so manual clicks still benefit from free 304s, while recovering
+   * from earlier partial download errors when `force === true`. Passes the fetched head into
+   * `syncAll` to avoid fetching `/git/ref/heads/{branch}` twice.
+   */
+  async checkRemoteUpdates({ force = false, silent = false } = {}) {
+    if (auth.provider !== "github" || !auth.user || auth.expired || this.syncing || this.#reconciling || this.#checkingRemote) {
+      return { checked: false };
+    }
+    // Manual click after a prior loadError or per-file download error: re-run full syncAll to retry failed files!
+    if (force && (this.loadError || this.#errors.size > 0)) {
+      await this.syncAll({ autoFlush: false });
+      return { checked: true, updated: !this.loadError };
+    }
+
+    this.#checkingRemote = true;
+    this.emit("changed");
+    try {
+      const res = await this.#withAuth(() => GitHubSync.checkRemoteHead({ etag: this.#refEtag }));
+      if (res.etag) this.#refEtag = res.etag;
+      this.#scheduler?.notePullChecked();
+      this.#persistGitHubPending();
+      if (!res.unchanged) {
+        const hadConflictsBefore = this.#conflicts.size;
+        this.#checkingRemote = false;
+        await this.syncAll({
+          autoFlush: false,
+          prefetchedHead: { headSha: res.headSha, etag: res.etag, emptyRepo: res.emptyRepo },
+        });
+        if (!this.loadError && this.#conflicts.size <= hadConflictsBefore) {
+          const shortSha = GitHubSync.headSha ? ` (${GitHubSync.headSha.slice(0, 7)})` : "";
+          overlays.toast(`Pulled latest changes from GitHub${shortSha}.`, "ok");
+        }
+        return { checked: true, updated: true };
+      }
+      this.lastSync = Date.now();
+      if (!silent) overlays.toast("GitHub branch is already up to date.", "info");
+      return { checked: true, updated: false };
+    } catch (e) {
+      if (!silent && auth.user) {
+        overlays.toast(`Couldn't check GitHub: ${e?.message || e}`, "error");
+      }
+      return { checked: false, error: e };
+    } finally {
+      this.#checkingRemote = false;
+      this.emit("changed");
+    }
+  }
+
+  /** Runs all queued GitHub mutations. Returns { ok, failedCount, commitSha?, created? }. */
+  async flush({ message = "" } = {}) {
     if (this.#reconcilePromise) await this.#reconcilePromise.catch(() => { });
     if (this.#running) return this.#running;
-    if (!auth.user || !this.pending) return { ok: true, failedCount: 0 };
-    clearTimeout(this.#timer);
-    this.#running = (async () => {
-      this.syncing = true; this.emit("changed");
-      let failedCount = 0;
-
-      // 1. Deletes first (frees names / avoids recreating removed files)
-      for (const driveId of [...this.#deletes]) {
-        try {
-          await this.#withAuth(() => StorageManager.deleteFromDrive(driveId));
-          this.#deletes.delete(driveId);
-        } catch (e) {
-          failedCount++;
-          if (!auth.user) break;
-          console.error("Drive delete failed for", driveId, e);
-        }
-      }
-
-      // 2. Renames before content uploads (so uploads patch the renamed Drive file)
-      for (const [name, driveId] of [...this.#renames]) {
-        if (!files.exists(name)) { this.#renames.delete(name); continue; }
-        try {
-          const res = await this.#withAuth(() => StorageManager.renameInDrive(driveId, name));
-          this.#renames.delete(name);
-          this.#errors.delete(name);
-          if (!this.#queue.has(name)) StorageManager.markLocalSynced(name, res?.id ?? driveId, res?.modifiedTime ?? null);
-        } catch (e) {
-          failedCount++;
-          if (!auth.user) break;
-          console.error("Drive rename failed for", name, e);
-          this.#errors.set(name, `Couldn't rename it in Drive (${e.message}).`);
-        }
-      }
-
-      // 3. Content uploads (handling mid-upload deletes or renames safely)
-      for (const name of [...this.#queue]) {
-        const f = files.get(name);
-        if (!f) { this.#queue.delete(name); continue; }
-        try {
-          const res = await this.#withAuth(() => StorageManager.saveToDrive(name, f.content, f.driveId));
-          if (this.#inflightDeleted.has(name)) {
-            this.#inflightDeleted.delete(name);
-            this.#queue.delete(name);
-            if (res?.id) this.#deletes.add(res.id);
-            continue;
-          }
-          const renamedTo = this.#inflightRenames.get(name);
-          if (renamedTo) {
-            this.#inflightRenames.delete(name);
-            this.#queue.delete(name);
-            if (files.exists(renamedTo)) {
-              files.setMeta(renamedTo, { driveId: res.id });
-              this.#renames.set(renamedTo, res.id);
-            } else if (res?.id) {
-              this.#deletes.add(res.id);
-            }
-            continue;
-          }
-          const stillSame = files.get(name)?.content === f.content;
-          const syncedTime = res?.modifiedTime ? Date.parse(res.modifiedTime) : f.modified;
-          files.setMeta(name, { driveId: res.id, ...(stillSame && Number.isFinite(syncedTime) ? { modified: syncedTime } : {}) });
-          if (stillSame) {
-            StorageManager.markLocalSynced(name, res.id, res?.modifiedTime ?? null);
-            this.#queue.delete(name);
-          }
-          this.#errors.delete(name);
-        } catch (e) {
-          failedCount++;
-          if (!auth.user) break;                                        // session expired
-          console.error("Drive upload failed for", name, e);
-          this.#errors.set(name, `Couldn't upload to Drive (${e.message}).`);
-        }
-      }
-
-      this.#inflightRenames.clear();
-      this.#inflightDeleted.clear();
-      if (!failedCount) this.lastSync = Date.now();
-      this.syncing = false;
-      this.#running = null;
-      this.emit("changed");
-      if (failedCount && auth.user && settings.get("syncAuto")) this.#timer = setTimeout(() => this.flush(), 30000);
-      else if (this.pending && settings.get("syncAuto")) this.#schedule();
-      return { ok: failedCount === 0, failedCount };
-    })();
+    if (!auth.user || auth.provider !== "github" || auth.expired || !this.pending) {
+      return { ok: true, failedCount: 0, created: false, commitSha: null };
+    }
+    const run = () => this.#flushGitHub({ message });
+    // Serialize pushes across browser tabs via Web Locks API when available (RACE-4).
+    this.#running = globalThis.navigator?.locks?.request
+      ? globalThis.navigator.locks.request("wedger_gh_flush", run)
+      : run();
     return this.#running;
   }
 
-  /** Full two-way reconcile with Drive (on sign-in, and from the "Sync now" button). */
-  async syncAll() {
-    if (!auth.user || this.syncing || this.#reconciling) return;
-    const syncEmail = auth.user.email;
+  async #flushGitHub({ message = "" } = {}) {
+    this.syncing = true; this.emit("changed");
+    let failedCount = 0;
+    let pushFatal = false;
+    let pushReason = null;
+    let retryAfterMs = null;
+    let committed = false;
+    let commitSha = null;
+    let created = false;
+
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        this.#ghInflightUpserts.clear();
+        this.#ghInflightRenames.clear();
+        this.#ghInflightDeleted.clear();
+
+        const upserts = [];
+        const upsertNames = new Set();
+        const renames = [];
+        const committedRenames = new Map(); // to -> from included in this batch
+        const deleteSet = new Set(this.#ghDeletes.keys());
+
+        for (const [to, info] of this.#ghRenames) {
+          if (this.#conflicts.has(to)) continue;
+          const from = info?.from;
+          if (!from) continue;
+          if (files.exists(to)) {
+            renames.push({ from, to });
+            committedRenames.set(to, from);
+            deleteSet.add(from);
+            this.#queue.add(to);
+          } else {
+            deleteSet.add(from);
+          }
+        }
+
+        for (const name of [...this.#queue]) {
+          if (this.#conflicts.has(name)) continue;
+          const f = files.get(name);
+          if (!f) { this.#queue.delete(name); continue; }
+          upserts.push({ name, content: f.content });
+          upsertNames.add(name);
+          this.#ghInflightUpserts.set(name, f.content);
+        }
+
+        const deletes = [...deleteSet].filter((d) => !upsertNames.has(d));
+
+        if (!upserts.length && !deletes.length) {
+          committed = true;
+          created = false;
+          commitSha = GitHubSync.headSha;
+          break;
+        }
+
+        const res = await this.#withAuth(() => GitHubSync.pushBatch({ upserts, deletes, renames, message }));
+        if (res.needReconcile) {
+          if (attempt === 0) {
+            // Reconcile without triggering a second concurrent flush, then retry inside this single lock!
+            this.syncing = false;
+            await this.syncAll({ autoFlush: false });
+            if (!auth.user || auth.provider !== "github") return { ok: false, failedCount: 1, created: false, commitSha: null };
+            this.syncing = true; this.emit("changed");
+            if (!this.pending) {
+              return { ok: this.#conflicts.size === 0, failedCount: this.#conflicts.size, created: false, commitSha: GitHubSync.headSha };
+            }
+            continue;
+          }
+          failedCount++;
+          pushReason = "GitHub branch changed while syncing.";
+          overlays.toast("GitHub branch changed while syncing. Click Commit & push to retry.", "error");
+          break;
+        }
+
+        const nowIso = new Date().toISOString();
+        const folder = GitHubSync.repo?.folder || "";
+        for (const { name, content } of upserts) {
+          const blobSha = res.blobShas.get(name) ?? null;
+          const remotePath = toRepoPath(name, folder);
+
+          // RACE-3 #1: File was deleted locally while its push was in flight -> queue remote delete immediately!
+          if (this.#ghInflightDeleted.has(name)) {
+            this.#ghInflightDeleted.delete(name);
+            this.#queue.delete(name);
+            this.#ghRenames.delete(name);
+            this.#errors.delete(name);
+            if (blobSha) this.#ghDeletes.set(name, blobSha);
+            continue;
+          }
+
+          // RACE-3 #3: File was renamed locally while its push was in flight -> link rename to committed remote path & SHA!
+          const renamedTo = this.#ghInflightRenames.get(name);
+          if (renamedTo) {
+            this.#ghInflightRenames.delete(name);
+            this.#queue.delete(name);
+            if (files.exists(renamedTo)) {
+              if (blobSha) {
+                files.setMeta(renamedTo, { remoteId: remotePath, remoteSha: blobSha });
+                StorageManager.updateLocalRemoteMeta(renamedTo, { remoteId: remotePath, remoteSha: blobSha, dirty: true });
+              }
+              this.#ghRenames.set(renamedTo, { from: name, baseSha: blobSha });
+              this.#queue.add(renamedTo);
+            } else if (blobSha) {
+              this.#ghDeletes.set(name, blobSha);
+            }
+            continue;
+          }
+
+          const cur = files.get(name);
+          const stillSame = cur && cur.content === content;
+          if (cur && blobSha) {
+            files.setMeta(name, { remoteId: remotePath, remoteSha: blobSha });
+          }
+          if (stillSame) {
+            StorageManager.markLocalSynced(name, remotePath, nowIso, { remoteId: remotePath, remoteSha: blobSha });
+            this.#queue.delete(name);
+          } else if (cur && blobSha) {
+            // RACE-3 #2: Edited mid-push (V2 locally while V1 landed) -> persist V1 remoteSha while keeping dirty: true!
+            StorageManager.updateLocalRemoteMeta(name, { remoteId: remotePath, remoteSha: blobSha, dirty: true });
+          }
+
+          // Only remove #ghRenames if it still matches the exact rename committed in this batch.
+          const curRen = this.#ghRenames.get(name);
+          if (curRen && committedRenames.get(name) === curRen.from) {
+            this.#ghRenames.delete(name);
+          }
+          this.#errors.delete(name);
+        }
+
+        for (const d of deletes) {
+          if (!this.#ghInflightDeleted.has(d)) this.#ghDeletes.delete(d);
+        }
+        this.#refEtag = null;
+        this.#restoredPendingCount = 0;
+        this.lastSync = Date.now();
+        committed = true;
+        commitSha = res.commitSha ?? GitHubSync.headSha;
+        created = res.created !== false;
+        break;
+      }
+    } catch (e) {
+      failedCount++;
+      pushReason = e?.message || "GitHub push failed";
+      retryAfterMs = e?.retryAfterMs ?? null;
+      pushFatal = e?.status === 401
+        || (e?.status === 403 && e?.code === "forbidden")
+        || e?.code === "branch_missing"
+        || e?.code === "branch_protected";
+
+      // BUG-7: If empty-repo bootstrap committed file #1 before step 2 failed, mark file #1 synced accurately!
+      if (e?.partialBlobShas && Array.isArray(e.partialCommittedNames)) {
+        const nowIso = new Date().toISOString();
+        const folder = GitHubSync.repo?.folder || "";
+        for (const name of e.partialCommittedNames) {
+          const blobSha = e.partialBlobShas.get(name) ?? null;
+          const remotePath = toRepoPath(name, folder);
+          const sentContent = this.#ghInflightUpserts.get(name);
+          const cur = files.get(name);
+          if (cur && blobSha) {
+            files.setMeta(name, { remoteId: remotePath, remoteSha: blobSha });
+            if (cur.content === sentContent) {
+              StorageManager.markLocalSynced(name, remotePath, nowIso, { remoteId: remotePath, remoteSha: blobSha });
+              this.#queue.delete(name);
+            } else {
+              StorageManager.updateLocalRemoteMeta(name, { remoteId: remotePath, remoteSha: blobSha, dirty: true });
+            }
+          }
+          this.#errors.delete(name);
+        }
+      }
+
+      if (auth.user) {
+        console.error("GitHub push failed:", e);
+        for (const name of this.#queue) {
+          if (!this.#conflicts.has(name)) this.#errors.set(name, e.message);
+        }
+        overlays.toast(`Couldn't push to GitHub: ${e.message}`, "error");
+      }
+    } finally {
+      this.#ghInflightUpserts.clear();
+      this.#ghInflightRenames.clear();
+      this.#ghInflightDeleted.clear();
+      this.syncing = false;
+      this.#running = null;
+      this.#syncSchedulerCounts();
+      if (failedCount) {
+        this.#scheduler?.recordPushResult({ ok: false, fatal: pushFatal, reason: pushReason, retryAfterMs });
+      } else if (committed) {
+        this.#scheduler?.recordPushResult({ ok: true });
+      }
+      this.emit("changed");
+    }
+
+    return { ok: failedCount === 0, failedCount, commitSha, created };
+  }
+
+  /** Full two-way reconcile with GitHub (on connect, and from "Check GitHub"). */
+  async syncAll({ prefetchedHead = null } = {}) {
+    if (!auth.user || auth.provider !== "github" || auth.expired || this.syncing || this.#reconciling) return;
+    const syncWorkspace = StorageManager.currentUserEmail;
     this.syncing = true; this.#reconciling = true; this.loadError = null; this.emit("changed");
     this.#reconcilePromise = (async () => {
       try {
-        const results = await this.#withAuth(() => StorageManager.syncAllDriveFiles());
-        if (!auth.user || auth.user.email !== syncEmail || !results) return;
-        files.reconcile(results);
-        let dupNames = [];
-        for (const r of results) {
-          if (r.status === "error") this.#errors.set(r.name, r.error ?? "Couldn't download it from Drive.");
+        const out = await this.#withAuth(() => GitHubSync.syncAll(StorageManager, {
+          pendingDeletes: this.#ghDeletes,
+          pendingRenames: this.#ghRenames,
+          prefetchedHead,
+          isDirtyFile: (name) => editors?.isFileDirty?.(name) === true,
+        }));
+        if (!auth.user || auth.provider !== "github" || StorageManager.currentUserEmail !== syncWorkspace || !out) return;
+        files.reconcile(out.results);
+        this.#conflicts.clear();
+        for (const c of out.conflicts) this.#conflicts.set(c.name, c);
+        for (const delName of out.resolvedDeletes ?? []) {
+          this.#ghDeletes.delete(delName);
+        }
+        for (const r of out.results) {
+          if (r.status === "error") this.#errors.set(r.name, r.error ?? "Couldn't download it from GitHub.");
           else this.#errors.delete(r.name);
           if (r.status === "synced_local_newer") this.#queue.add(r.name);
-          if (r.duplicates > 0) dupNames.push(r.name);
+          else if (r.status === "synced") this.#queue.delete(r.name);
         }
-        if (dupNames.length) {
-          overlays.toast(`Duplicate files with the same name in Google Drive (${dupNames.join(", ")}). Keeping the newest copy.`, "info");
+        if (out.etag) this.#refEtag = out.etag;
+        this.#scheduler?.notePullChecked();
+        if (out.truncated) {
+          overlays.toast("This GitHub folder has too many entries to list completely; remote deletion cleanup was skipped. Consider selecting a subfolder in GitHub sync.", "info", 7000);
+        }
+        if (out.conflicts.length) {
+          const names = out.conflicts.map((c) => c.name).join(", ");
+          overlays.toast(`Sync conflict in ${names}. Open GitHub sync to compare and choose which copy to keep.`, "error");
         }
         this.lastSync = Date.now();
       } catch (e) {
-        console.error("Drive sync failed", e);
+        console.error("GitHub sync failed", e);
         if (auth.user) {
-          this.loadError = "Couldn't load your files from Drive.";
-          overlays.toast("Couldn't reach Google Drive. Working offline; changes will sync later.", "error");
+          const isOffline = e?.code === "network" || (typeof navigator !== "undefined" && navigator.onLine === false);
+          this.loadError = e?.message || "Couldn't load your files from GitHub.";
+          const toastMsg = isOffline
+            ? "Couldn't reach GitHub. Working offline; changes will sync later."
+            : this.loadError;
+          overlays.toast(toastMsg, "error");
         }
       } finally {
         this.syncing = false; this.#reconciling = false; this.#reconcilePromise = null;
+        this.#syncSchedulerCounts();
         this.emit("changed");
       }
-      if (this.pending && auth.user && settings.get("syncAuto")) this.flush();
     })();
     return this.#reconcilePromise;
   }
-  refresh() { return this.syncAll(); }
+  refresh(opts) { return this.syncAll(opts); }
 }
 
 /* ------------------------------------------------------------------- reports */
 export const REPORT_LABELS = {
   check: "Check", checkstrict: "Strict check", accounts: "Accounts", payees: "Payees", commodities: "Commodities",
-  tags: "Tags", balance: "Balance", register: "Register", print: "Print", prices: "Prices",
-  balancesheet: "Balance sheet", incomestatement: "Income statement", cashflow: "Cash flow", budget: "Budget report",
-  printtext: "Journal text",
+  tags: "Tags", descriptions: "Descriptions", codes: "Codes", notes: "Notes", files: "Files", accounttypes: "Account types",
+  balance: "Balance", multibalance: "Multi-period balance", register: "Register", aregister: "Account register",
+  print: "Print", prices: "Prices", stats: "Journal stats", activity: "Activity",
+  holdings: "Holdings", lots: "Lots", roi: "Return on investment", close: "Closing / opening entries",
+  balancesheet: "Balance sheet", balancesheetequity: "Balance sheet with equity", bse: "Balance sheet with equity",
+  incomestatement: "Income statement", cashflow: "Cash flow", budget: "Budget report",
+  chart: "Chart", printtext: "Journal text",
 };
 const MAX_REPORTS = 40;
 
@@ -580,9 +1487,9 @@ class Reports extends Emitter {
    * reads the saved file with the same reader. `text` is what to run on now (defaults to the saved file).
    * `label` names the report when the menu's wording differs from the default (e.g. "Print" for time files).
    */
-  async run(type, { file, text, query = "", forecast = false, focus = true, label } = {}) {
+  async run(type, { file, text, query = "", forecast = false, options = null, focus = true, label } = {}) {
     const format = inputFormatOf(file);
-    const entry = this.#add({ type, label: label ?? REPORT_LABELS[type] ?? type, file, format, query, forecast: forecast && format === "journal" });
+    const entry = this.#add({ type, label: label ?? REPORT_LABELS[type] ?? type, file, format, query, forecast: forecast && format === "journal", ...(options ? { options } : {}) });
     if (focus) host.open("wedger:reports-output");
     await this.#execute(entry, text);
     return entry;
@@ -605,11 +1512,13 @@ class Reports extends Emitter {
   }
 
   async #execute(entry, text) {
+    const runId = (entry._run = (entry._run ?? 0) + 1);
     const t0 = performance.now();
     try {
       const source = text ?? files.get(entry.file)?.content;
       if (source == null) throw new Error(`"${entry.file}" no longer exists.`);
-      let result = await engine.report(entry.type, source, { query: entry.query, forecast: entry.forecast, format: entry.format });
+      let result = await engine.report(entry.type, source, { query: entry.query, forecast: entry.forecast, format: entry.format, ...(entry.options ? { options: entry.options } : {}) });
+      if (entry._run !== runId || !this.entries.includes(entry)) return;
       if (result?.ok !== false && entry.format !== "journal" && result?.meta) {
         // What the reader must know about a time report (running sessions, rounding, the engine's clock).
         result = { ...result, meta: { ...result.meta, notes: timeReportNotes(entry.format, source, result.meta, entry.type) } };
@@ -618,6 +1527,7 @@ class Reports extends Emitter {
       entry.status = result?.ok === false ? "error" : "ok";
       entry.error = result?.ok === false ? (result.error ?? "The report failed.") : null;
     } catch (err) {
+      if (entry._run !== runId || !this.entries.includes(entry)) return;
       entry.status = "error";
       entry.error = err?.message ?? String(err);
     }
@@ -657,11 +1567,12 @@ const actions = {
     return final;
   },
   async remove(name) {
+    const msg = !auth.user
+      ? "This removes the file from this device. It can't be undone."
+      : "This removes the file from this device and queues its deletion for your next GitHub commit. (Older versions remain in Git history on GitHub.)";
     const ok = await overlays.confirm({
       title: `Delete ${name}?`,
-      message: auth.user
-        ? "This removes the file from this device and from Google Drive. It can't be undone."
-        : "This removes the file from this device. It can't be undone.",
+      message: msg,
       confirmLabel: "Delete", danger: true,
     });
     if (ok) files.remove(name);
@@ -708,11 +1619,14 @@ export const host = {
       else if (ev.kind === "remove") engine.removeFile(ev.name);
     });
     sync.attach();
-    auth.init();                                                    // may restore a saved session and start a Drive sync
+    auth.init();                                                    // may restore a saved GitHub session and start syncing
   },
 
   /** Called once by main.js so special files can open/close tabs without importing the editor service. */
-  bind(editorService) { editors = editorService; },
+  bind(editorService) {
+    editors = editorService;
+    editors?.on?.("dirtychange", () => sync.noteEditorStateChanged());
+  },
   open: (uri, opts) => editors.open(uri, opts),
   close: (uri) => editors.closeByUri(uri),
   /** Opens the locator's file and shows that exact record (Activity uses this). Resolves { ok } or { ok:false, reason, message }. */

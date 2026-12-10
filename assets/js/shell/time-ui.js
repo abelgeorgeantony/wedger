@@ -72,7 +72,17 @@ export function revealTimeRecord({ shell, host, loc, list, hasRecord, clearFilte
 }
 
 /* ================================================================== the shell */
-const SYNC_TEXT = { local: "Saved on this device", pending: "Syncing to Drive…", synced: "Synced to Drive", error: "Drive sync failed" };
+function syncStatusText(st, providerName, { isGitHub = false, syncing = false } = {}) {
+  const p = providerName || "cloud";
+  if (st === "local") return "Saved on this device";
+  if (st === "pending") {
+    if (syncing) return isGitHub ? "Pushing to GitHub…" : `Syncing to ${p}…`;
+    return isGitHub ? "Uncommitted changes" : `Waiting to sync to ${p}`;
+  }
+  if (st === "synced") return `Synced to ${p}`;
+  if (st === "conflict") return `${p} sync conflict`;
+  return `${p} sync failed`;
+}
 
 /**
  * @param {{ root: HTMLElement, view: object, host: object, kind: "timeclock"|"timedot", menubar: HTMLElement,
@@ -99,7 +109,10 @@ export function createTimeShell({ root, view, host, kind, menubar, render, onMen
     lineNumbers: !!host.settings.get("lineNumbers"), onSelection: () => updatePos(),
   });
   ta.value = session.text;
-  ta.addEventListener("input", () => session.setText(ta.value, "raw"));
+  ta.addEventListener("input", () => {
+    host.sync.noteActivity?.();
+    session.setText(ta.value, "raw");
+  });
   editor.wrapper.addEventListener("focusout", () => session.flush());
 
   function updatePos() {
@@ -149,9 +162,15 @@ export function createTimeShell({ root, view, host, kind, menubar, render, onMen
     slot("status-lines").textContent = `${n} ${n === 1 ? "line" : "lines"}`;
     const st = host.sync.statusOf(name());
     const sync = slot("status-sync");
-    sync.textContent = SYNC_TEXT[st];
-    sync.classList.toggle("statusbar__warn", st === "error");
-    sync.title = st === "error" ? (host.sync.errorOf(name()) ?? "") : "";
+    sync.textContent = syncStatusText(st, host.sync.providerName, {
+      isGitHub: host.auth.provider === "github",
+      syncing: !!host.sync.syncing,
+    });
+    sync.classList.toggle("statusbar__warn", st === "error" || st === "conflict");
+    sync.title = (st === "error" || st === "conflict")
+      ? (host.sync.errorOf(name()) ?? "")
+      : (host.auth.user ? "Open GitHub sync" : "");
+    sync.style.cursor = host.auth.user ? "pointer" : "";
     slot("status-saved").textContent = session.isDirty ? "Unsaved changes" : "Saved";
     if (deferIssues) renderIssuesSoon(); else renderIssuesPart();
   }
@@ -173,6 +192,7 @@ export function createTimeShell({ root, view, host, kind, menubar, render, onMen
     if (!box.hidden) box.replaceChildren(issuesList(session.model, { summary: false, onGo: gotoLine }));
   }
   slot("status-issues").addEventListener("click", () => { issuesOpen = !issuesOpen; renderStatus(); });
+  slot("status-sync")?.addEventListener("click", () => { if (host.auth.user) host.open("wedger:cloud-sync"); });
 
   const syncHeading = () => { const h1 = slot("heading"); if (h1) h1.textContent = name(); };
   syncHeading();
@@ -226,6 +246,8 @@ export function createTimeShell({ root, view, host, kind, menubar, render, onMen
     onShow() { syncHeading(); editor.refresh(); setMode(mode); if (mode === "raw") { editor.focus(); updatePos(); } shell.emit("show"); },
     onHide() { session.flush(); shell.emit("hide"); },
     save: () => session.save(),
+    flush: () => session.flush(),
+    reloadFromStore: () => session.reloadFromStore(),
     dispose() {
       if (disposed) return;
       session.dispose();                                          // flushes auto-save (or cancels it), unsubscribes

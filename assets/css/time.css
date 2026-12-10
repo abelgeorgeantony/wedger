@@ -31,46 +31,63 @@
 .tv .statusbar__btn { padding: 0 .35rem; border-radius: 4px; color: inherit; font: inherit; }
 .tv .statusbar__btn:hover, .tv .statusbar__btn[aria-expanded="true"] { background: var(--hover); color: var(--text); }
 .tv .statusbar__btn.is-error { color: var(--danger); }
-.tv__page { max-width: 62rem; margin: 0 auto; padding: 1rem clamp(1rem, 4vw, 2.5rem) 3rem; font-family: var(--font-read); }
+.tv__page { max-width: 58rem; margin: 0 auto; padding: .8rem clamp(.85rem, 3vw, 2rem) 3rem; font-family: var(--font-read); }
 .tv [data-slot="content"] { min-width: 0; }
 
 /* ---------- 2. shared register (both viewers) ---------- */
-.tv-listmeta { margin: 0 0 .5rem; font-size: .85rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.tv-listmeta { margin: 0 0 .5rem; font-size: .84rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .tv-listmeta:empty { display: none; }
-.tv-register { border-top: 1px solid var(--border); }
+.tv-register {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: clip;
+}
 
-/* day heading: the journal's pill (.day__pill). It sticks to the top while its day scrolls; a timedot day carries its
-   quiet tools inside the pill, and a total after the date. */
+/* full-width architectural sticky day header bar (matches journal.html) */
 .tv-day { position: relative; }
 .tv-day__head {
   position: sticky; top: var(--pinned-top, 0px); z-index: 3;
-  display: flex; align-items: baseline; gap: .55rem; width: fit-content; max-width: 100%;
-  margin: .7rem 0 .25rem .35rem; padding: .22rem .8rem;
-  background: var(--surface); border: 1px solid var(--border); border-radius: 999px;
-  box-shadow: 0 0 0 .35rem var(--bg);                 /* rows never show through right around a stuck pill */
-  font-size: .82rem; font-weight: 600; color: var(--text-muted);
+  display: flex; align-items: center; gap: .55rem; width: 100%;
+  margin: 0; padding: .5rem 1.05rem;
+  background: var(--surface-2);
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  box-shadow: none;
+  font-size: .84rem; font-weight: 650; color: var(--text);
+  letter-spacing: -.005em;
 }
+.tv-day + .tv-day .tv-day__head { border-top: 1px solid var(--border); }
 .tv-day__date { margin: 0; font-size: inherit; font-weight: inherit; color: inherit; white-space: nowrap; }
-.tv-day__count, .tv-day__desc, .tv-day__total { min-width: 0; font-weight: 500; color: var(--text-faint); font-variant-numeric: tabular-nums; }
-.tv-day__count, .tv-day__desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tv-day__total { white-space: nowrap; }
-.tv-day__spacer { display: none; }
-.tv-day__tools { display: flex; align-self: center; gap: .05rem; margin: -.2rem -.55rem -.2rem 0; }
-.tv-day__tools .icon-btn { width: 1.7rem; height: 1.7rem; color: var(--text-faint); }
+.tv-day__count { margin-left: auto; font-size: .78rem; font-weight: 500; color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tv-day__desc { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .82rem; font-weight: 450; color: var(--text-muted); padding-left: .55rem; border-left: 1px solid var(--border-strong); }
+.tv-day__spacer { display: block; flex: 1 1 auto; }
+.tv-day__total { font-size: .8rem; font-weight: 600; color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tv-day__tools { display: flex; align-self: center; gap: 2px; margin: -.2rem -.35rem -.2rem .1rem; }
+.tv-day__tools .icon-btn { width: 1.75rem; height: 1.75rem; color: var(--text-muted); }
 .tv-day__tools .icon-btn:hover, .tv-day__tools .icon-btn:focus-visible { color: var(--text); }
-.tv-day__empty { margin: 0; padding: .7rem .5rem; font-size: .9rem; color: var(--text-faint); border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
+.tv-day__empty { margin: 0; padding: .85rem 1.05rem; font-size: .88rem; color: var(--text-muted); border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent); }
+.tv-day > .tv-row:last-child,
+.tv-day > .tv-day__empty:last-child,
+.tv-register:not(.tv-register--grouped) > .tv-row:last-child { border-bottom: 0; }
 
-/* a row: restrained separators, no card chrome; the same grid for every row so columns line up */
+/* a row: clean ledger sheet row with static desktop control center and touch swipe-left drawer */
 .tv-row {
-  position: relative; display: grid; align-items: start; column-gap: .75rem;
-  padding: .7rem .5rem; border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  --row-pad-x: 1.05rem;
+  position: relative; display: grid; align-items: center; column-gap: .85rem;
+  padding: .75rem var(--row-pad-x); border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+  overflow: hidden;
+  touch-action: pan-y;
   transition: background-color .12s ease;
-  content-visibility: auto; contain-intrinsic-size: auto 4.4rem;            /* keeps thousands of rows cheap to scroll */
+  content-visibility: auto; contain-intrinsic-size: auto 4.8rem;            /* keeps thousands of rows cheap to scroll */
 }
 .tv-row:hover { background: var(--hover); }
+.tv-row.is-running { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.tv-row.is-running:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .tv-row.is-selected { background: var(--accent-soft); }
-.tv-row.is-selected::before, .tv-row.is-problem::before {
-  content: ""; position: absolute; inset-block: 0; inset-inline-start: 0; width: 2px; background: var(--accent);
+.tv-row.is-running::before, .tv-row.is-selected::before, .tv-row.is-problem::before {
+  content: ""; position: absolute; inset-block: 0; inset-inline-start: 0; width: 2.5px; background: var(--accent);
 }
 .tv-row.is-problem::before { background: var(--danger); }
 .tv-row.is-selected::before { background: var(--accent); }
@@ -82,41 +99,41 @@
 .tv-register.is-selecting .tv-row__actions, .tv-register.is-selecting .tv-day__tools { display: none; }   /* editing one row while bulk-selecting is how people mis-tap */
 
 .tv-row__date { grid-area: date; display: flex; flex-direction: column; align-items: flex-start; line-height: 1.15; font-variant-numeric: tabular-nums; color: var(--text-muted); padding-top: .1rem; }
-.tv-row__day { font-size: 1.02rem; font-weight: 600; color: var(--text); }
-.tv-row__wd { font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; }
-.tv-row__main { grid-area: main; min-width: 0; display: flex; flex-direction: column; gap: .1rem; }
-.tv-row__head { display: flex; align-items: baseline; flex-wrap: wrap; gap: .1rem .75rem; min-width: 0; }
-.tv-row__acct { min-width: 0; font-size: 1.02rem; font-weight: 600; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.tv-row__day { font-size: .98rem; font-weight: 650; color: var(--text); }
+.tv-row__wd { font-size: .7rem; text-transform: uppercase; letter-spacing: .04em; }
+.tv-row__main { grid-area: main; min-width: 0; display: flex; flex-direction: column; gap: .16rem; }
+.tv-row__head { display: flex; align-items: baseline; flex-wrap: wrap; gap: .15rem .55rem; min-width: 0; }
+.tv-row__acct { min-width: 0; font-size: .96rem; font-weight: 600; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; color: var(--text); }
 .tv-row__where { font-size: .78rem; color: var(--text-muted); white-space: nowrap; }
-.tv-row__desc { font-size: .9rem; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tv-row__comment { font-size: .85rem; color: var(--text-muted); font-style: italic; overflow-wrap: anywhere; }
+.tv-row__desc { font-size: .88rem; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tv-row__comment { font-size: .83rem; color: var(--text-faint); font-style: italic; overflow-wrap: anywhere; }
 .tv-row__amount { grid-area: amt; display: flex; flex-direction: column; align-items: flex-end; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.tv-dur { font-weight: 600; font-size: 1rem; }
-.tv-row__sub { font-size: .78rem; color: var(--text-muted); }
-.tv-row__actions { grid-area: act; display: flex; align-items: center; justify-content: flex-end; gap: .1rem; padding-left: .5rem; margin: -.25rem -.25rem 0 0; }
-.tv-row__actions .icon-btn { color: var(--text-faint); }
-.tv-row__actions .icon-btn:hover:not(:disabled), .tv-row__actions .icon-btn:focus-visible { color: var(--text); }
-.tv-row__actions .icon-btn--danger:hover:not(:disabled) { color: var(--danger); }
-.tv-row__actions .icon-btn:focus-visible, .tv-row__select input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-/* Mouse users see a row's actions on hover or keyboard focus; touch users always see them.
-   A running session's Clock out is the one action that is always visible. */
-@media (hover: hover) and (pointer: fine) {
-  .tv-row__actions { opacity: 0; }
-  .tv-row:hover .tv-row__actions, .tv-row:focus-within .tv-row__actions, .tv-row__actions.has-primary { opacity: 1; }
-  .tv-row__actions.has-primary .icon-btn { opacity: 0; }
-  .tv-row:hover .tv-row__actions.has-primary .icon-btn, .tv-row:focus-within .tv-row__actions.has-primary .icon-btn { opacity: 1; }
+.tv-dur { font-weight: 650; font-size: .96rem; color: var(--text); }
+.tv-row.is-running .tv-dur { color: var(--accent); }
+.tv-row__sub { font-size: .75rem; color: var(--text-faint); }
+/* Desktop: static right-hand control center (always visible, standardized across all file types) */
+.tv-row__actions {
+  grid-area: act;
+  display: flex; align-items: center;
+  padding-left: .85rem;
+  border-left: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+  transition: transform .18s ease;
+}
+.tv-row__clockout {
+  margin-top: .35rem;
+  white-space: nowrap;
 }
 
-/* a state in words, in the place the journal puts its quiet notes (.txn__note): no pill, no dot, no motion */
-.tv-status { font-size: .78rem; font-weight: 500; color: var(--text-muted); white-space: nowrap; }
-.tv-status--running { font-weight: 600; color: var(--text); }
+/* crisp uppercase state labels — understated, instantly scannable */
+.tv-status { font-family: var(--font-ui); font-size: .7rem; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; color: var(--text-muted); white-space: nowrap; }
+.tv-status--running { color: var(--accent); }
 .tv-status--warn { color: var(--warn); }
 .tv-status--error { color: var(--danger); }
 
 /* ---------- 3. selection bar (the journal's .jv__selbar) ---------- */
 .tv-selbar {
   position: sticky; top: 0; z-index: 5; display: flex; align-items: center; flex-wrap: wrap; gap: .15rem .6rem;
-  margin-bottom: .5rem; padding: .3rem .4rem .3rem .85rem;
+  margin-bottom: .6rem; padding: .35rem .45rem .35rem .85rem;
   background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow-sm); font-size: .9rem;
 }
 .tv-selbar strong { font-weight: 650; font-variant-numeric: tabular-nums; }
@@ -126,22 +143,30 @@
 
 /* ---------- 4. timeclock: session rows ---------- */
 .tv-row--clock {
-  grid-template-columns: auto 2.6rem minmax(0, 1fr) 8.6rem 5.6rem minmax(6.4rem, auto);
+  grid-template-columns: auto 2.6rem minmax(0, 1fr) auto 5.6rem auto;
   grid-template-areas: "sel date main when amt act";
 }
-.tv-register--grouped .tv-row--clock { grid-template-columns: auto minmax(0, 1fr) 8.6rem 5.6rem minmax(6.4rem, auto); grid-template-areas: "sel main when amt act"; }
+.tv-register--grouped .tv-row--clock { grid-template-columns: auto minmax(0, 1fr) auto 5.6rem auto; grid-template-areas: "sel main when amt act"; }
+.tv-register.is-selecting .tv-row--clock { grid-template-columns: auto 2.6rem minmax(0, 1fr) auto 5.6rem; grid-template-areas: "sel date main when amt"; }
+.tv-register.is-selecting.tv-register--grouped .tv-row--clock { grid-template-columns: auto minmax(0, 1fr) auto 5.6rem; grid-template-areas: "sel main when amt"; }
 .tv-register--grouped .tv-row__date { display: none; }
-.tv-row__when { grid-area: when; display: flex; flex-direction: column; font-variant-numeric: tabular-nums; white-space: nowrap; font-size: .92rem; }
-.tv-row__range { color: var(--text); }
-.tv-row__span { font-size: .76rem; color: var(--text-muted); }
+.tv-row__when { grid-area: when; display: flex; flex-direction: column; align-items: flex-end; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; font-size: .88rem; }
+.tv-row__range { color: var(--text-muted); }
+.tv-row__span { font-size: .74rem; color: var(--text-faint); }
 
 /* ---------- 5. timedot: entry rows ---------- */
 .tv-row--dot {
-  grid-template-columns: auto minmax(0, 1fr) minmax(4rem, 11rem) 5.6rem 6.4rem;
+  grid-template-columns: auto minmax(0, 1fr) minmax(3rem, auto) 5.6rem auto;
   grid-template-areas: "sel main note amt act";
 }
-.tv-row__note { grid-area: note; min-width: 0; text-align: right; padding-top: .1rem; }
-.tv-notation { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; font-family: var(--font-raw); font-size: .86rem; letter-spacing: .04em; color: var(--text-muted); white-space: pre; }
+.tv-register.is-selecting .tv-row--dot { grid-template-columns: auto minmax(0, 1fr) minmax(3rem, auto) 5.6rem; grid-template-areas: "sel main note amt"; }
+.tv-row__note { grid-area: note; min-width: 0; text-align: right; padding-top: .06rem; }
+.tv-notation {
+  display: inline-block; max-width: 11rem; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom;
+  padding: .12rem .48rem; border-radius: 4px;
+  background: var(--surface-2); border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+  font-family: var(--font-raw); font-size: .84rem; letter-spacing: .06em; color: var(--text-muted); white-space: pre;
+}
 /* letter types: plain metadata under the account ("A 0:30 · B 0:15"), like the journal's quiet notes */
 .tv-types { display: flex; flex-wrap: wrap; gap: 0 .35rem; font-size: .78rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .tv-type { display: inline-flex; gap: .3rem; align-items: baseline; }
@@ -199,25 +224,53 @@
 .dialog [data-slot="submit"][aria-busy="true"] { opacity: .7; cursor: progress; }
 
 /* ---------- 10. narrow windows, touch, reduced motion ---------- */
-@media (max-width: 720px) {
-  .tv-row--clock { grid-template-columns: auto 2.6rem minmax(0, 1fr) auto; grid-template-areas: "sel date main act" ". . when amt"; row-gap: .15rem; }
-  .tv-register--grouped .tv-row--clock { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "sel main act" "sel when amt"; }
-  .tv-row--dot { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "sel main act" "sel note amt"; row-gap: .15rem; }
+@media (max-width: 720px) and (hover: hover) and (pointer: fine) {
+  .tv-row--clock { grid-template-columns: auto 2.6rem minmax(0, 1fr) auto auto; grid-template-areas: "sel date main main act" ". . when amt act"; row-gap: .25rem; }
+  .tv-register--grouped .tv-row--clock { grid-template-columns: auto minmax(0, 1fr) auto auto; grid-template-areas: "sel main main act" "sel when amt act"; }
+  .tv-row--dot { grid-template-columns: auto minmax(0, 1fr) auto auto; grid-template-areas: "sel main main act" "sel note amt act"; row-gap: .25rem; }
+  .tv-row__when { align-items: flex-start; text-align: left; }
   .tv-row__note { text-align: left; }
   .tv-row__amount { align-items: flex-end; }
 }
 @media (max-width: 560px) {
-  .tv-row { padding-inline: .25rem; column-gap: .5rem; }
+  .tv__page { padding: .6rem .65rem 2.5rem; }
+  .tv-day__head { padding: .48rem .8rem; gap: .4rem; }
+  .tv-day__desc { display: none; }
+  .tv-row { --row-pad-x: .8rem; padding-block: .72rem; column-gap: .55rem; }
   .tv-form__grid { grid-template-columns: 1fr; }
   .tv-when__row { grid-template-columns: 1fr 1fr; }
   .tv-when__row .btn { grid-column: 1 / -1; justify-self: start; }
   .tv-amount__row { grid-template-columns: 1fr; }
 }
+/* Mobile / touch only: hide control section off the right edge; swipe left compresses the middle gap instead of shifting the left edge */
+@media (hover: none), (pointer: coarse) {
+  .tv-row {
+    padding-inline-end: calc(var(--row-pad-x) + var(--swipe, 0px));
+    transition: background-color .12s ease, padding-inline-end .18s ease, min-height .18s ease;
+  }
+  .tv-row.is-swiping, .tv-row.is-swiped { min-height: var(--drawer-h, 7.6rem); }
+  .tv-row.is-swiping { transition: background-color .12s ease, min-height .18s ease; }
+  .tv-row__actions {
+    position: absolute; inset-block: 0; inset-inline-end: 0; z-index: 2;
+    padding: .62rem .55rem;
+    background: var(--surface-2);
+    border-left: 1px solid var(--border);
+    transform: translateX(calc(100% - var(--swipe, 0px)));
+  }
+  .tv-row.is-swiping .tv-row__actions { transition: none; }
+  .tv-row.is-swiped .tv-row__actions { box-shadow: -8px 0 16px -10px rgba(0, 0, 0, .18); }
+  .tv-row--clock { grid-template-columns: auto 2.6rem minmax(0, 1fr) auto; grid-template-areas: "sel date main main" ". . when amt"; row-gap: .25rem; }
+  .tv-register--grouped .tv-row--clock { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "sel main main" "sel when amt"; }
+  .tv-row--dot { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "sel main main" "sel note amt"; row-gap: .25rem; }
+  .tv-row__when { align-items: flex-start; text-align: left; }
+  .tv-row__note { text-align: left; }
+  .tv-row__amount { align-items: flex-end; }
+}
 @media (pointer: coarse) {
-  .tv-row__actions .icon-btn, .tv-day__tools .icon-btn { width: 2.5rem; height: 2.5rem; }
-  .tv-row__select { min-width: 2.2rem; min-height: 2.2rem; }
-  .tv-row__select input { width: 1.3rem; height: 1.3rem; }
+  .tv-day__tools .icon-btn { width: 2.1rem; height: 2.1rem; }
+  .tv-row__select { min-width: 2.1rem; min-height: 2.1rem; }
+  .tv-row__select input { width: 1.25rem; height: 1.25rem; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .tv-row { transition: none; }
+  .tv-row, .tv-row__actions { transition: none; }
 }

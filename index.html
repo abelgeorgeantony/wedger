@@ -66,22 +66,28 @@
                 <span class="icon icon--reports" aria-hidden="true"></span>
                 <span class="sidebar__row-name">Reports output</span>
             </button>
+            <button id="help-btn" class="sidebar__row" type="button" data-open="wedger:help"
+                data-uri="wedger:help" title="Help" data-shortcut-title="openHelp">
+                <span class="icon icon--help" aria-hidden="true"></span>
+                <span class="sidebar__row-name">Help</span>
+            </button>
         </nav>
 
         <footer class="sidebar__footer">
             <!-- signed out -->
-            <button type="button" id="google-login-btn" class="btn sidebar__google-btn" title="Sign in with Google" aria-label="Sign in with Google">
-                <span class="icon-google" aria-hidden="true"></span>
-                <span class="sidebar__google-label">Sign in with Google</span>
+            <button type="button" id="cloud-sync-btn" class="btn sidebar__cloud-btn" title="Connect GitHub sync" aria-label="Connect GitHub sync">
+                <span class="icon icon--github" aria-hidden="true"></span>
+                <span class="sidebar__cloud-label">GitHub sync</span>
             </button>
             <!-- signed in -->
             <div id="user-profile-container" class="sidebar__account" hidden>
-                <button type="button" id="user-avatar-btn" class="sidebar__account-btn" aria-label="Google settings">
+                <button type="button" id="user-avatar-btn" class="sidebar__account-btn" aria-label="GitHub sync settings">
                     <span id="user-avatar" class="avatar" aria-hidden="true"></span>
                     <span class="sidebar__account-text">
                         <span id="user-name" class="sidebar__account-name"></span>
                         <span id="user-email" class="sidebar__account-email"></span>
                     </span>
+                    <span id="user-sync-badge" class="sidebar__sync-badge" hidden></span>
                 </button>
             </div>
             <button id="settings-btn" class="icon-btn" type="button" aria-label="Open settings" title="Settings" data-shortcut-title="openSettings">
@@ -117,6 +123,7 @@
                     <button class="btn btn--primary" type="button" data-open="wedger:create-file">New file</button>
                     <button class="btn" type="button" data-open="wedger:import-file">Import file</button>
                     <button class="btn" type="button" data-open="wedger:welcome">Welcome</button>
+                    <button class="btn" type="button" data-open="wedger:help">Help</button>
                 </div>
             </div>
         </main>

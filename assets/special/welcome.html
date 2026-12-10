@@ -51,17 +51,20 @@
 <section class="sf-welcome__hero" aria-labelledby="welcome-title">
   <h1 class="sf-welcome__logo" id="welcome-title">Wedger</h1>
   <p class="sf-welcome__desc">Plain text accounting, without the terminal.</p>
-  <p class="sf-welcome__note" data-show="signed-out">Files are stored as plain text in this browser. Sign in with
-    Google to sync them with your own Drive.</p>
+  <p class="sf-welcome__note" data-show="signed-out">Files are stored as plain text in this browser. Connect a
+    GitHub repository to sync them across devices.</p>
 
   <div class="sf-welcome__actions">
     <button class="btn btn--primary" type="button" data-open="wedger:create-file"><span class="icon icon--new-file"
         aria-hidden="true"></span>New file</button>
     <button class="btn" type="button" data-open="wedger:import-file"><span class="icon icon--import-file"
         aria-hidden="true"></span>Import file</button>
-    <button class="btn" type="button" data-action="sign-in" data-show="signed-out"><span class="icon-google"
-        aria-hidden="true"></span>Sign in with Google</button>
-    <button class="btn" type="button" data-open="wedger:google-settings" data-show="signed-in">Google settings</button>
+    <button class="btn" type="button" data-action="sign-in" data-show="signed-out"><span class="icon icon--github"
+        aria-hidden="true"></span>GitHub sync</button>
+    <button class="btn" type="button" data-open="wedger:cloud-sync" data-show="signed-in"><span class="icon icon--github"
+        aria-hidden="true"></span>GitHub sync</button>
+    <button class="btn" type="button" data-open="wedger:help"><span class="icon icon--help"
+        aria-hidden="true"></span>Help</button>
   </div>
 
   <p class="sf-welcome__engine">Balance checks and reports are run by hledger, compiled to WebAssembly.</p>

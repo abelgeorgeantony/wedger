@@ -65,11 +65,13 @@ const AMOUNT_RE = new RegExp(String.raw`^([-+])?\s*${COMMODITY}?\s*([-+])?\s*(\d
  */
 export function parseAmountText(raw) {
   if (raw == null) return null;
-  // Strip balance assertions (= / ==), cost (@ / @@), and lot prices ({...}) before parsing the posting amount.
+  // Strip balance assertions (= / ==), cost (@ / @@), and hledger/Ledger lot annotations ({...}, [DATE], (NOTE)).
   const s = String(raw)
     .split(/\s+==?\*?\s+/)[0]
     .split(/\s+@@?\s+/)[0]
     .replace(/\s*\{\{?[^}]*\}\}?\s*/g, " ")
+    .replace(/\s*\[[^\]]*\]\s*/g, " ")
+    .replace(/\s*\([^)]*\)\s*/g, " ")
     .trim()
     .replace(/\s+/g, " ");
   if (!s) return null;
@@ -128,8 +130,10 @@ export function txnHeadline(txn) {
 export function txnHeadlineSigned(txn) {
   let best = "", bestAbs = -1;
   for (const p of txn.postings ?? []) {
-    const a = parseAmountText(p.amount);
-    if (a && Math.abs(a.value) > bestAbs) { best = String(p.amount); bestAbs = Math.abs(a.value); }
+    for (const part of String(p.amount ?? "").split(/,\s+/)) {
+      const a = parseAmountText(part);
+      if (a && Math.abs(a.value) > bestAbs) { best = part.trim(); bestAbs = Math.abs(a.value); }
+    }
   }
   return best;
 }
@@ -166,10 +170,18 @@ export function amountFromHledger(a) {
   const q = a.aquantity ?? {};
   const places = Number.isInteger(q.decimalPlaces) ? q.decimalPlaces : 0;
   let value;
-  if (typeof q.decimalMantissa === "number") value = q.decimalMantissa / 10 ** places;
-  else value = Number(q.floatingPoint ?? 0);
+  const scale = places >= 0 && places <= 300 ? 10 ** places : Infinity;
+  if (typeof q.decimalMantissa === "number" && Number.isFinite(q.decimalMantissa) && Number.isFinite(scale)) {
+    value = q.decimalMantissa / scale;
+  } else {
+    value = Number(q.floatingPoint ?? 0);
+  }
   const style = a.astyle ?? {};
   const asPrecision = typeof style.asprecision === "number" ? style.asprecision : (style.asprecision?.contents ?? null);
+  const hardRound = style.asrounding === "HardRounding" || style.asrounding === "AllRounding";
+  const displayPlaces = Number.isInteger(asPrecision)
+    ? (hardRound ? asPrecision : Math.max(places, asPrecision))
+    : places;
   return {
     value,
     // exact integer form (value = mantissa / 10^qplaces); lets sums stay exact instead of using floats
@@ -178,7 +190,8 @@ export function amountFromHledger(a) {
     commodity: a.acommodity ?? "",
     side: style.ascommodityside === "R" ? "R" : "L",
     spaced: !!style.ascommodityspaced,
-    places: Math.max(places, Number.isInteger(asPrecision) ? asPrecision : 0),
+    places: displayPlaces,
+    hardRound,
   };
 }
 

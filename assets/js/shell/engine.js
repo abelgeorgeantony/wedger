@@ -32,7 +32,7 @@ const LIB_BASE = isLocalDev ? `http://${localHost}:5001/` : "https://cdn.jsdeliv
 
 /* What an engine build must be able to do before Wedger trusts it (see engineInfo in hledger-lib-wasm). */
 const STATEMENTS_FEATURE = "statements-cli-semantics";
-const GATED_REPORTS = new Set(["balancesheet", "incomestatement"]);
+const GATED_REPORTS = new Set(["balancesheet", "balancesheetequity", "bse", "incomestatement"]);
 export const OUTDATED_STATEMENTS_MESSAGE =
   "This build of the hledger engine calculates Balance sheet and Income statement totals incorrectly (liabilities and revenues carry the wrong sign, " +
   "the Net line is wrong, and a Balance sheet with a start date drops earlier balances), so Wedger won't show them. " +
@@ -47,10 +47,37 @@ export const outdatedFormatMessage = (format) =>
   "Rebuild and publish hledger-lib-wasm with timeclock and timedot support (bridge version 3), then reload this page.";
 
 const REPORT_METHODS = {
-  accounts: "accounts", balance: "balance", check: "check", checkstrict: "checkStrict", register: "register",
-  print: "print", printtext: "printText", prices: "prices", payees: "payees", commodities: "commodities",
-  tags: "tags", balancesheet: "balancesheet", incomestatement: "incomestatement", cashflow: "cashflow", budget: "budget",
+  accounts: "accounts",
+  balance: "balance",
+  multibalance: "multiBalance",
+  check: "check",
+  checkstrict: "checkStrict",
+  register: "register",
+  aregister: "aregister",
+  print: "print",
+  printtext: "printText",
+  prices: "prices",
+  payees: "payees",
+  commodities: "commodities",
+  tags: "tags",
+  descriptions: "descriptions",
+  codes: "codes",
+  notes: "notes",
+  files: "files",
   accounttypes: "accountTypes",
+  stats: "stats",
+  activity: "activity",
+  holdings: "holdings",
+  lots: "lots",
+  roi: "roi",
+  close: "close",
+  balancesheet: "balancesheet",
+  balancesheetequity: "balancesheetequity",
+  bse: "balancesheetequity",
+  incomestatement: "incomestatement",
+  cashflow: "cashflow",
+  budget: "budget",
+  chart: "chart",
 };
 
 const failure = (err) => ({ ok: false, error: err?.message ?? String(err) });
@@ -90,11 +117,17 @@ class Engine extends Emitter {
   init() {
     if (this.#initPromise) return this.#initPromise;
     this.#setStatus("loading");
+    const mb = (n) => (n / 1048576).toFixed(1);
+    const onProgress = ({ loaded, total, url } = {}) => {
+      if (!Number.isFinite(loaded)) return;
+      const name = String(url ?? "hledger-wasm").split("/").pop();
+      this.progress = `Downloading ${name} · ${mb(loaded)}${total ? ` / ${mb(total)}` : ""} MB`;
+      this.emit("progress", this.progress);
+    };
     this.#initPromise = (async () => {
-      const restoreFetch = this.#watchDownloads();
       try {
         const { HledgerSession } = await import(`${LIB_BASE}js/hledger.js`);
-        this.#session = await HledgerSession.init();
+        this.#session = await HledgerSession.init({ onProgress });
         await this.#probe();
         for (const [name, content] of this.#files) this.#session.fs.setFile(name, content);
         this.error = null;
@@ -104,7 +137,7 @@ class Engine extends Emitter {
         this.error = new Error(`The accounting engine couldn't be loaded (${err?.message ?? err}). Check your connection.`);
         this.#setStatus("error");
         throw this.error;
-      } finally { restoreFetch(); }
+      } finally { this.progress = ""; }
     })();
     return this.#initPromise;
   }
@@ -135,39 +168,6 @@ class Engine extends Emitter {
   }
 
   #setStatus(status) { this.status = status; this.emit("status", status); }
-
-  /** Reports "Fetching hledger-wasm-final.wasm.gz: 3.2 MB / 9.8 MB" while the engine downloads. */
-  #watchDownloads() {
-    const original = window.fetch;
-    window.fetch = async (...args) => {
-      const response = await original(...args);
-      const url = typeof args[0] === "string" ? args[0] : args[0]?.url ?? String(args[0] ?? "");
-      if (!response.body || response.type === "opaque" || !/wasm|hledger/i.test(url)) return response;
-      const total = parseInt(response.headers.get("content-length") ?? "0", 10);
-      const reader = response.body.getReader();
-      let loaded = 0;
-      const mb = (n) => (n / 1048576).toFixed(1);
-      const stream = new ReadableStream({
-        start: async (controller) => {
-          try {
-            for (;;) {
-              const { done, value } = await reader.read();
-              if (done) { controller.close(); break; }
-              loaded += value.length;
-              this.progress = `Downloading ${url.split("/").pop()} · ${mb(loaded)}${total ? ` / ${mb(total)}` : ""} MB`;
-              this.emit("progress", this.progress);
-              controller.enqueue(value);
-            }
-          } catch (err) {
-            controller.error(err);
-          }
-        },
-        cancel: (reason) => reader.cancel(reason),
-      });
-      return new Response(stream, { headers: response.headers, status: response.status, statusText: response.statusText });
-    };
-    return () => { window.fetch = original; this.progress = ""; };
-  }
 
   /* ------------------------------------------------ virtual filesystem mirror */
   /** Names currently mirrored into the engine's virtual filesystem (for diagnostics and tests). */
@@ -254,29 +254,43 @@ class Engine extends Emitter {
 
   /**
    * Runs a report on `text`, which is read as `format` ("journal" | "timeclock" | "timedot"; the caller names it,
-   * from the file name). Resolves { ok, data } or { ok:false, error }.
+   * from the file name). Resolves { ok, data, warnings? } or { ok:false, error }.
+   * Optional `options` (bridge v4 ReportOptions) are forwarded when supplied.
    * Reports on a time file also carry `meta`: { format, asOf, utcOffsetMinutes, deviceOffsetMinutes } — the moment
    * running timeclock sessions were counted up to, and the zone that clock uses. Journal results are unchanged.
    */
-  report(type, text, { query = "", forecast = false, format = "journal" } = {}) {
+  report(type, text, { query = "", forecast = false, format = "journal", options = null } = {}) {
     const method = REPORT_METHODS[type];
     if (!method) return Promise.resolve({ ok: false, error: `Unknown report "${type}".` });
     if (!FORMAT_FEATURES[format]) return Promise.resolve({ ok: false, error: `Unknown file format "${format}".` });
+    const hasOptions = options && typeof options === "object" && Object.keys(options).length > 0;
     return this.#run(async (s) => {
       // Never show statement figures from a build known to get them wrong.
       if (GATED_REPORTS.has(type) && !this.supports(STATEMENTS_FEATURE)) return { ok: false, outdated: true, error: OUTDATED_STATEMENTS_MESSAGE };
       if (typeof s[method] !== "function") return { ok: false, unsupported: true, error: `This hledger engine build doesn't provide the "${type}" report.` };
       const loaded = await this.#use(s, text, format, forecast);
       if (!loaded.ok) return { ok: false, error: loaded.error, ...(loaded.outdated ? { outdated: true } : {}) };
-      const result = (await s[method](query)) ?? { ok: false, error: "The engine returned nothing." };
+      let result;
+      if (type === "chart") {
+        const target = options?.chartReport ?? "balance";
+        const { chartReport: _ignored, ...rest } = options ?? {};
+        result = (await s.chart(target, query, rest)) ?? { ok: false, error: "The engine returned nothing." };
+      } else if (type === "files" || type === "accounttypes") {
+        result = (await s[method]()) ?? { ok: false, error: "The engine returned nothing." };
+      } else if (hasOptions) {
+        result = (await s[method](query, options)) ?? { ok: false, error: "The engine returned nothing." };
+      } else {
+        result = (await s[method](query)) ?? { ok: false, error: "The engine returned nothing." };
+      }
       if (format === "journal" || result.ok === false) return result;
       return { ...result, meta: { format, ...(this.#loaded?.info ?? {}), deviceOffsetMinutes: -new Date().getTimezoneOffset() } };
     }).catch(failure);
   }
 
-  /** Appends a transaction. Resolves { ok:true, text } (the new journal text) or { ok:false, error }. */
-  addTransaction(text, txnText, { forecast = false } = {}) {
-    return this.#mutate(text, forecast, (s) => s.balanceTransaction(txnText));
+  /** Appends a transaction. Resolves { ok:true, text, warnings? } (the new journal text) or { ok:false, error }. */
+  addTransaction(text, txnText, { forecast = false, options = null } = {}) {
+    const optArg = options && typeof options === "object" ? { forecast, ...options } : undefined;
+    return this.#mutate(text, forecast, (s) => (optArg ? s.balanceTransaction(txnText, optArg) : s.balanceTransaction(txnText)));
   }
   updateTransaction(text, id, txnText, { forecast = false } = {}) {
     return this.#mutate(text, forecast, (s) => s.updateTransaction(id, txnText), { guard: true });
@@ -287,9 +301,133 @@ class Engine extends Emitter {
   // These four are JOURNAL operations: they always load `text` as a journal and hand back journal text. They have
   // no format option on purpose, so a .timeclock/.timedot file can never be edited through them.
 
+  /** Bridge v4 dry-run transaction preview without modifying the loaded journal. */
+  previewTransaction(text, txnText, { forecast = false, options = null } = {}) {
+    return this.#run(async (s) => {
+      if (typeof s.previewTransaction !== "function") {
+        return { ok: false, unsupported: true, error: "This hledger engine build doesn't support previewTransaction." };
+      }
+      const loaded = await this.#use(s, text, "journal", forecast);
+      if (!loaded.ok) return { ok: false, error: loaded.error };
+      const optArg = options && typeof options === "object" ? { forecast, ...options } : undefined;
+      return (optArg ? await s.previewTransaction(txnText, optArg) : await s.previewTransaction(txnText))
+        ?? { ok: false, error: "The engine returned nothing." };
+    }).catch(failure);
+  }
+
+  /** Bridge v4 structured transaction formatter (no journal load required). */
+  formatTransaction(txnObj) {
+    return this.#run(async (s) => {
+      if (typeof s.formatTransaction !== "function") {
+        return { ok: false, unsupported: true, error: "This hledger engine build doesn't support formatTransaction." };
+      }
+      return (await s.formatTransaction(txnObj)) ?? { ok: false, error: "The engine returned nothing." };
+    }).catch(failure);
+  }
+
+  /** Bridge v4 multi-file transaction update (root or included file). Resolves { ok, file, text, warnings? }. */
+  updateTransactionInFile(text, id, txnText, { forecast = false } = {}) {
+    return this.#run(async (s) => {
+      if (typeof s.updateTransactionInFile !== "function") {
+        return { ok: false, unsupported: true, error: "This hledger engine build doesn't support editing included files." };
+      }
+      const loaded = await this.#use(s, text, "journal", forecast);
+      if (!loaded.ok) return { ok: false, error: loaded.error };
+      const res = await s.updateTransactionInFile(id, txnText);
+      this.#loaded = null;
+      const err = mutationError(res);
+      if (err) return { ok: false, error: err };
+      if (typeof res.rawText !== "string") return { ok: false, error: "The engine didn't return the updated file." };
+      return { ok: true, file: res.file ?? "input", text: res.rawText, ...(res.warnings?.length ? { warnings: res.warnings } : {}) };
+    }).catch(failure);
+  }
+
+  /** Bridge v4 multi-file batch transaction delete (root or included file). Resolves { ok, file, text, deleted, warnings? }. */
+  deleteTransactionsInFile(text, ids, { forecast = false } = {}) {
+    const unique = [...new Set(ids)];
+    if (!unique.length) return Promise.resolve({ ok: false, error: "No transactions are selected." });
+    if (unique.some((id) => !Number.isInteger(id) || id < 0)) return Promise.resolve({ ok: false, error: "The selection contains an invalid transaction." });
+    return this.#run(async (s) => {
+      if (typeof s.deleteTransactionsInFile !== "function") {
+        return { ok: false, unsupported: true, error: "This hledger engine build doesn't support deleting from included files." };
+      }
+      const loaded = await this.#use(s, text, "journal", forecast);
+      if (!loaded.ok) return { ok: false, error: loaded.error };
+      const res = await s.deleteTransactionsInFile(unique);
+      this.#loaded = null;
+      const err = mutationError(res);
+      if (err) return { ok: false, error: err };
+      if (typeof res.rawText !== "string") return { ok: false, error: "The engine didn't return the updated file." };
+      return { ok: true, file: res.file ?? "input", text: res.rawText, deleted: res.deleted ?? unique.length, ...(res.warnings?.length ? { warnings: res.warnings } : {}) };
+    }).catch(failure);
+  }
+
+  /** Bridge v4 directives & top-level journal structure (accounts, commodities, periodic rules, asserts, includes, etc.). */
+  directives(text, { forecast = false } = {}) {
+    return this.#run(async (s) => {
+      if (typeof s.getDirectives !== "function") {
+        return { ok: false, unsupported: true, error: "This hledger engine build doesn't support getDirectives." };
+      }
+      const loaded = await this.#use(s, text, "journal", forecast);
+      if (!loaded.ok) return { ok: false, error: loaded.error };
+      return (await s.getDirectives()) ?? { ok: false, error: "The engine returned nothing." };
+    }).catch(failure);
+  }
+
+  /** Bridge v4 source-level timeclock / timedot inspection & CSV preview. */
+  inspectTimeclock(text, options = {}) {
+    return this.#run(async (s) => {
+      if (typeof s.inspectTimeclock !== "function") {
+        return { ok: false, unsupported: true, error: "This hledger engine build doesn't support inspectTimeclock." };
+      }
+      return (await s.inspectTimeclock(text, options)) ?? { ok: false, error: "The engine returned nothing." };
+    }).catch(failure);
+  }
+
+  inspectTimedot(text) {
+    return this.#run(async (s) => {
+      if (typeof s.inspectTimedot !== "function") {
+        return { ok: false, unsupported: true, error: "This hledger engine build doesn't support inspectTimedot." };
+      }
+      return (await s.inspectTimedot(text)) ?? { ok: false, error: "The engine returned nothing." };
+    }).catch(failure);
+  }
+
+  parseCsvPreview(csvText, separator = "") {
+    return this.#run(async (s) => {
+      if (typeof s.parseCsvPreview !== "function") {
+        return { ok: false, unsupported: true, error: "This hledger engine build doesn't support parseCsvPreview." };
+      }
+      return (await s.parseCsvPreview(csvText, separator)) ?? { ok: false, error: "The engine returned nothing." };
+    }).catch(failure);
+  }
+
+  setTimeZone(tzString) {
+    return this.#run(async (s) => {
+      if (typeof s.setTimeZone !== "function") {
+        return { ok: false, unsupported: true, error: "This hledger engine build doesn't support setTimeZone." };
+      }
+      const res = await s.setTimeZone(tzString);
+      if (res?.ok && res.clock && Number.isFinite(res.clock.utcOffsetMinutes)) {
+        this.#caps = { ...this.#caps, clock: { utcOffsetMinutes: res.clock.utcOffsetMinutes } };
+        this.emit("capabilities", this.capabilities);
+      }
+      return res ?? { ok: false, error: "The engine returned nothing." };
+    }).catch(failure);
+  }
+
+  memoryStats() {
+    return this.#run(async (s) => {
+      if (typeof s.memoryStats !== "function") {
+        return { ok: false, unsupported: true, error: "This hledger engine build doesn't support memoryStats." };
+      }
+      return (await s.memoryStats()) ?? { ok: false, error: "The engine returned nothing." };
+    }).catch(failure);
+  }
+
   /**
    * Deletes several transactions as ONE operation. `ids` are the ids from transactions() of this same `text`.
-   * Resolves { ok:true, text, deleted } with the new journal text, or { ok:false, error } with nothing changed
+   * Resolves { ok:true, text, deleted, warnings? } with the new journal text, or { ok:false, error } with nothing changed
    * (the caller only saves on ok, so a failure can never leave a half-edited file behind).
    * Newer engines do this atomically in one call; older ones are driven here, one deletion at a time from the
    * highest original id down (so earlier ids never shift), never in parallel, and abandoned on the first failure.
@@ -309,7 +447,7 @@ class Engine extends Emitter {
         const err = mutationError(res);
         if (err) return { ok: false, error: err };
         if (typeof res.rawText !== "string") return { ok: false, error: "The engine didn't return the updated journal." };
-        return { ok: true, text: res.rawText, deleted: res.deleted ?? unique.length };
+        return { ok: true, text: res.rawText, deleted: res.deleted ?? unique.length, ...(res.warnings?.length ? { warnings: res.warnings } : {}) };
       }
       let working = null;
       for (const id of [...unique].sort((a, b) => b - a)) {
@@ -351,23 +489,29 @@ class Engine extends Emitter {
       const err = mutationError(res);
       if (err) return { ok: false, error: err };
       if (typeof res.rawText !== "string") return { ok: false, error: "The engine didn't return the updated journal." };
-      return { ok: true, text: res.rawText };
+      return { ok: true, text: res.rawText, ...(res.warnings?.length ? { warnings: res.warnings } : {}) };
     }).catch(failure);
   }
 
-  /** CSV + rules -> journal text. Resolves { ok, text, count } or { ok:false, error }. */
-  convertCsv(csv, rules, { forecast = false } = {}) {
+  /** CSV/TSV/SSV + rules -> journal text. Resolves { ok, text, count, warnings? } or { ok:false, error }. */
+  convertCsv(csv, rules, options = {}) {
+    const csvOpts = options && typeof options === "object" ? options : {};
     return this.#run(async (s) => {
       this.#loaded = null;              // parseCsv replaces whatever was loaded
-      const parsed = await s.parseCsv(csv, rules, forecast);
+      const parsed = await s.parseCsv(csv, rules, csvOpts);
       if (!parsed?.ok) return { ok: false, error: parsed?.error ?? "hledger couldn't read this CSV with those rules." };
       const printed = await s.printText("");
       if (!printed?.ok || typeof printed.data !== "string") {
         return { ok: false, error: printed?.error ?? "hledger couldn't format the converted journal." };
       }
       const text = printed.data;
-      const json = await s.getJournalJSON();
-      return { ok: true, text, count: json?.ok ? (json.data?.length ?? 0) : null };
+      let count = Number.isInteger(parsed.txnCount) ? parsed.txnCount : null;
+      if (count == null) {
+        const json = await s.getJournalJSON();
+        count = json?.ok ? (json.data?.length ?? 0) : null;
+      }
+      const warnings = [...(parsed.warnings ?? []), ...(printed.warnings ?? [])];
+      return { ok: true, text, count, ...(warnings.length ? { warnings } : {}) };
     }).catch(failure);
   }
 

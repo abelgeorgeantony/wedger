@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { buildModel, buildTree, modelToCsv } from "../assets/js/shell/report-model.js";
+import { buildModel, buildTree, formatAmounts, modelToCsv } from "../assets/js/shell/report-model.js";
 import {
   fmtDateLong, monthLabel, parseAmountText, isNegativeText, amountFromHledger, needsRawEditing,
 } from "../assets/js/shell/format.js";
@@ -185,4 +185,38 @@ test("navigation and search shortcuts work inside CodeMirror editable views", ()
   for (const id of ["focusSearch", "newFile", "nextTab", "prevTab", "closeTab", "openSettings", "save", "toggleView"]) {
     assert.equal(byId.get(id)?.inEditable, true, `${id} must allow firing in editable views`);
   }
+});
+
+/* ---------------------------------------------------------- hledger 2.0 */
+test("hledger 2.0: HardRounding display precision keeps exact sums without printing 10-digit fractions", () => {
+  const thirdHour = {
+    acommodity: "",
+    aquantity: { decimalMantissa: 3333333333, decimalPlaces: 10, floatingPoint: 0.3333333333 },
+    astyle: { ascommodityside: "L", ascommodityspaced: false, asprecision: 2, asrounding: "HardRounding" },
+  };
+  const bal = {
+    ok: true,
+    data: [
+      [
+        ["work:a", "work:a", 0, [thirdHour]],
+        ["work:b", "work:b", 0, [thirdHour]],
+        ["work:c", "work:c", 0, [thirdHour]],
+      ],
+      [{ ...thirdHour, aquantity: { decimalMantissa: 10000000000, decimalPlaces: 10, floatingPoint: 1 } }],
+    ],
+  };
+  const model = buildModel("balance", bal, { format: "timedot" });
+  const parent = model.sections[0].nodes[0];
+  assert.equal(formatAmounts(parent.children[0].amounts), "0.33h");
+  assert.equal(formatAmounts(parent.amounts), "1.00h", "exact sum of three 20m entries displays as 1.00h, not 0.99h or 1.0000000000h");
+});
+
+test("hledger 2.0: parseAmountText strips native and Ledger-style lot annotations", () => {
+  const nativeLot = parseAmountText('10 INFY {2026-01-02, "lot1", ₹1500} @ ₹1500');
+  assert.equal(nativeLot?.value, 10);
+  assert.equal(nativeLot?.commodity, "INFY");
+
+  const ledgerLot = parseAmountText("-5 AAPL {$100} [2026-01-10] (tax-lot) @ $150");
+  assert.equal(ledgerLot?.value, -5);
+  assert.equal(ledgerLot?.commodity, "AAPL");
 });

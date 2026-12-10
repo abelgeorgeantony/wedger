@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "title": "Wedger Help",
+  "sections": [
+    {
+      "id": "getting-started",
+      "title": "Getting started",
+      "topics": [
+        "getting-started/what-is-wedger",
+        "getting-started/workspace-tour",
+        "getting-started/plain-text-accounting"
+      ]
+    },
+    {
+      "id": "files",
+      "title": "Files",
+      "topics": [
+        "files/creating-files",
+        "files/importing-files",
+        "files/managing-files",
+        "files/tabs-and-navigation"
+      ]
+    },
+    {
+      "id": "journals",
+      "title": "Journals",
+      "topics": [
+        "journals/rendered-and-raw",
+        "journals/transactions",
+        "journals/search-and-filter",
+        "journals/checks-and-errors"
+      ]
+    },
+    {
+      "id": "time-tracking",
+      "title": "Time tracking",
+      "topics": [
+        "time-tracking/overview",
+        "time-tracking/timeclock",
+        "time-tracking/timedot"
+      ]
+    },
+    {
+      "id": "activity-and-reports",
+      "title": "Activity & reports",
+      "topics": [
+        "activity-and-reports/activity",
+        "activity-and-reports/reports"
+      ]
+    },
+    {
+      "id": "cloud-sync",
+      "title": "GitHub sync",
+      "topics": [
+        "cloud-sync/overview",
+        "cloud-sync/github",
+        "cloud-sync/conflicts"
+      ]
+    },
+    {
+      "id": "settings-and-shortcuts",
+      "title": "Settings & shortcuts",
+      "topics": [
+        "settings-and-shortcuts/settings",
+        "settings-and-shortcuts/keyboard-shortcuts"
+      ]
+    }
+  ]
+}

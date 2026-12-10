@@ -225,7 +225,7 @@ Wedger often replaces the entire journal content programmatically:
 
 - when switching files
 - when loading from local storage
-- when syncing from Google Drive
+- when syncing from GitHub
 - after CSV import
 - after transaction add/edit/delete
 
@@ -590,7 +590,7 @@ After rebuilding or updating CodeMirror, test at least the following.
 - [ ] Local storage is updated.
 - [ ] Reparse is triggered.
 - [ ] Journal errors appear in the status banner.
-- [ ] Google Drive sync queue still works if signed in.
+- [ ] GitHub sync queue still works if connected.
 
 ### Transactions
 

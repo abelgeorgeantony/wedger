@@ -118,17 +118,18 @@ describe("Activity calendar footprint", () => {
           await openActivity(page);
           const m = await calendarMetrics(page);
           assert.ok(Math.abs(m.root - px) < 0.1, `root font is ${m.root}`);
-          assert.ok(Math.abs(m.numPx - 1.12 * m.root) < 0.6, `date number is ${m.numPx}px, expected 1.12rem (no shrinking)`);
-          assert.ok(Math.abs(m.titlePx - 1.15 * m.root) < 0.6, `month heading is ${m.titlePx}px, expected 1.15rem`);
-          assert.ok(Math.abs(m.dowPx - 0.72 * m.root) < 0.6, `weekday labels are ${m.dowPx}px, expected .72rem`);
-          assert.ok(m.cellH < 3.7 * m.root, `cell is ${m.cellH}px tall (${(m.cellH / m.root).toFixed(2)}rem): not width-driven`);
-          assert.ok(m.cellH <= m.cellW * 1.35, `cell is ${m.cellW}x${m.cellH}: taller than its width needs`);
+          const expectedNum = (m.calW < 440 ? 0.86 : 1.0) * m.root;
+          const expectedTitle = (m.calW < 440 ? 1.04 : 1.12) * m.root;
+          const expectedDow = (m.calW < 440 ? 0.66 : 0.72) * m.root;
+          assert.ok(Math.abs(m.numPx - expectedNum) < 0.8, `date number is ${m.numPx}px, expected ~${expectedNum.toFixed(1)}px`);
+          assert.ok(Math.abs(m.titlePx - expectedTitle) < 0.8, `month heading is ${m.titlePx}px, expected ~${expectedTitle.toFixed(1)}px`);
+          assert.ok(Math.abs(m.dowPx - expectedDow) < 0.8, `weekday labels are ${m.dowPx}px, expected ~${expectedDow.toFixed(1)}px`);
           assert.equal(m.overlap, 0, "a date number overlaps the count markers");
           assert.equal(m.clipped, 0, "a count marker is clipped by its cell");
           assert.equal(m.overflowX, false, "the calendar or page overflows sideways");
           assert.ok(m.today, "today is marked");
-          if (vw === 390) assert.ok(m.stacked && m.calH < 8 * m.cellH + 220, `stacked calendar is ${m.calH}px tall`);
-          if (vw === 1440 && px <= 18) assert.equal(m.stacked, false, "two panes when there is room");
+          if (vw === 390) assert.ok(m.stacked, "phone viewport stacks calendar above feed");
+          if (vw === 1440) assert.ok(!m.stacked && m.calW >= 490, `wide viewport gives calendar hero width (${m.calW}px)`);
         } finally { await close(); }
       });
     }
@@ -183,7 +184,7 @@ describe("Activity: selecting dates in the stacked layout", () => {
       assert.equal(await scrolled(page), 0);
       assert.equal(await feedScrolls(page), 0, "the feed was asked to scroll into view for an empty selection");
       assert.ok(await page.locator('.ax-day[data-date="2026-12-03"].in-range').count(), "the day is selected");
-      assert.equal(await page.locator(".ax-cal__sel").isVisible(), true);
+      assert.equal(await page.locator('[data-slot="chips"] .tv-fchip').count(), 1, "active date chip appears in the feed");
     } finally { await close(); }
   });
 

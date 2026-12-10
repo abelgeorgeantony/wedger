@@ -19,6 +19,7 @@ import {
   bindSearch, bindFilters, bindSort, bindReports, paintChips, paintSelection, bindRowSelection, bindSelectionActions, syncRow, shortDate,
 } from "../js/shell/time-controls.js";
 import { bindShortcutHints } from "../js/shell/keyboard-shortcuts.js";
+import { bindRowSwipe } from "../js/shell/row-swipe.js";
 
 const NOUN = { one: "entry", many: "entries", Select: "Select entries" };
 const entriesWord = (n) => (n === 1 ? "entry" : "entries");
@@ -130,9 +131,10 @@ export function mount({ root, view, host, menubar }) {
         h("span", { class: "tv-dur" }, bad ? "—" : p.seconds.isZero() ? "0m" : formatDuration(p.seconds)),
         h("span", { class: "tv-row__sub" }, bad ? (p.valid ? "unreadable date" : "unreadable amount") : `${formatHours(p.seconds)} h`)),
       h("div", { class: "tv-row__actions" },
-        h("button", { class: "icon-btn", type: "button", title: "Edit entry", "aria-label": `Edit ${full}`, onclick: () => editEntryDialog(p) }, icon("edit")),
-        h("button", { class: "icon-btn", type: "button", title: "Show in Raw view", "aria-label": `Show ${p.account} in Raw view`, onclick: () => shell.gotoLine(p.line) }, icon("file")),
-        h("button", { class: "icon-btn icon-btn--danger", type: "button", title: "Delete entry", "aria-label": `Delete ${full}`, onclick: () => removeEntry(p) }, icon("trash"))));
+        h("div", { class: "row-ctl" },
+          h("button", { class: "icon-btn row-ctl__btn row-ctl__btn--edit", type: "button", title: "Edit entry", "aria-label": `Edit ${full}`, onclick: () => editEntryDialog(p) }, icon("edit"), h("span", {}, "Edit")),
+          h("button", { class: "icon-btn row-ctl__btn row-ctl__btn--delete", type: "button", title: "Delete entry", "aria-label": `Delete ${full}`, onclick: () => removeEntry(p) }, icon("trash"), h("span", {}, "Delete")),
+          h("button", { class: "icon-btn row-ctl__btn row-ctl__btn--aux", type: "button", title: "Show in Raw view", "aria-label": `Show ${p.account} in Raw view`, onclick: () => shell.gotoLine(p.line) }, icon("file"), h("span", {}, "Raw")))));
   }
 
   /* ----- what is narrowing the list ----- */
@@ -173,6 +175,7 @@ export function mount({ root, view, host, menubar }) {
   function paintSelectionUI() {
     paintSelection({ bar, root, selection, shown, noun: NOUN, ready: shell.mode === "rendered", busy });
     $s("list").classList.toggle("is-selecting", selection.mode);
+    if (selection.mode) rowSwipe.closeAll();
   }
   function toggleMode() { selection.setMode(!selection.mode); shell.renderNow(); }
   function selectAllVisible() {
@@ -207,6 +210,7 @@ export function mount({ root, view, host, menubar }) {
     if (session.save()) host.notify(`${res.deleted} ${entriesWord(res.deleted)} deleted`, "ok");
   }
 
+  const rowSwipe = bindRowSwipe($s("list"), { rowSelector: ".tv-row", drawerSelector: ".tv-row__actions", isDisabled: () => selection.mode });
   bindRowSelection({ list: $s("list"), selection, find: (rid) => shown.find((p) => p.id === rid), shown: () => shown, paint: paintSelectionUI });
   const selActions = bindSelectionActions({ root, bar, menu: shell.menu, actions: { toggle: toggleMode, selectAll: selectAllVisible, clear: clearSelection, deleteSelected, exit: exitSelect } });
 
@@ -360,11 +364,13 @@ export function mount({ root, view, host, menubar }) {
     onShow() { shell.onShow(); },
     onHide() { shell.onHide(); },
     save: () => shell.save(),
+    flush: () => shell.flush(),
+    reloadFromStore: () => shell.reloadFromStore(),
     canFocusSearch: () => shell.mode === "rendered",
     focusSearch() { shell.menu.open("search", { focusFirst: true }); search.input.focus({ preventScroll: true }); search.input.select(); },
     canToggleView: () => true,
     toggleView() { shell.setMode(shell.mode === "rendered" ? "raw" : "rendered"); },
-    dispose() { selActions?.dispose(); search.dispose(); filter.dispose(); offHints?.(); shell.dispose(); },
+    dispose() { rowSwipe.dispose(); selActions?.dispose(); search.dispose(); filter.dispose(); offHints?.(); shell.dispose(); },
   };
 }
 

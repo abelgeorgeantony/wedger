@@ -9,13 +9,14 @@
  */
 import { h, icon, parseUri, extOf, debounce } from "../core.js";
 import { initMenubar } from "../menubar.js";
-import { fmtDate, fmtDateLong, fmtDayParts, txnMaxAbs, txnHeadlineSigned, isNegativeText } from "../format.js";
+import { fmtDate, fmtDateLong, fmtDayParts, txnMaxAbs, isNegativeText } from "../format.js";
 import { compileQuery, stepRange } from "../find.js";
 import { bindShortcutHints } from "../keyboard-shortcuts.js";
 import { createBoundEditor } from "../../codemirror/bundle.js";
 import { textRev, journalMatchKey } from "../record-identity.js";
 import { splitLines } from "../time-format.js";
 import { revealElement } from "../reveal.js";
+import { bindRowSwipe } from "../row-swipe.js";
 
 const SORTS = {
   "date-desc": (a, b) => b.date.localeCompare(a.date) || b.index - a.index,
@@ -103,6 +104,7 @@ export default {
       text = ta.value;
       markDirty();
       updatePos(); renderStatus();
+      host.sync.noteActivity?.();
       if (host.settings.get("autoSave")) autosave();
     });
     editor.wrapper.addEventListener("focusout", () => {
@@ -125,7 +127,18 @@ export default {
 
     /* ---------------------------------------------------------- status bar */
     // An editor status line: raw view only. In rendered view the list speaks for itself and the footer is hidden.
-    const SYNC_TEXT = { local: "Saved on this device", pending: "Syncing to Drive…", synced: "Synced to Drive", error: "Drive sync failed" };
+    function syncStatusText(st) {
+      const p = host.sync.providerName || "cloud";
+      const isGh = host.auth.provider === "github";
+      if (st === "local") return "Saved on this device";
+      if (st === "pending") {
+        if (host.sync.syncing) return isGh ? "Pushing to GitHub…" : `Syncing to ${p}…`;
+        return isGh ? "Uncommitted changes" : `Waiting to sync to ${p}`;
+      }
+      if (st === "synced") return `Synced to ${p}`;
+      if (st === "conflict") return `${p} sync conflict`;
+      return `${p} sync failed`;
+    }
     function renderStatus() {
       const footer = slot("status");
       footer.hidden = mode !== "raw";
@@ -134,17 +147,25 @@ export default {
       slot("status-lines").textContent = `${n} ${n === 1 ? "line" : "lines"}`;
       const st = host.sync.statusOf(name());
       const syncEl = slot("status-sync");
-      syncEl.textContent = SYNC_TEXT[st];
-      syncEl.classList.toggle("statusbar__warn", st === "error");
-      syncEl.title = st === "error" ? (host.sync.errorOf(name()) ?? "") : "";
+      syncEl.textContent = syncStatusText(st);
+      syncEl.classList.toggle("statusbar__warn", st === "error" || st === "conflict");
+      syncEl.title = (st === "error" || st === "conflict")
+        ? (host.sync.errorOf(name()) ?? "")
+        : (host.auth.user ? "Open GitHub sync" : "");
+      syncEl.style.cursor = host.auth.user ? "pointer" : "";
       slot("status-saved").textContent = isDirty() ? "Unsaved changes" : "Saved";
     }
+    slot("status-sync")?.addEventListener("click", () => { if (host.auth.user) host.open("wedger:cloud-sync"); });
 
     /* ---------------------------------------------------------------- data */
     const decorate = (data) => data.map((t, index) => ({
-      id: t.id ?? index, index, date: String(t.date ?? ""), description: String(t.description ?? ""),
+      id: t.id ?? index, index, date: String(t.date ?? ""), date2: t.date2 ?? null,
+      status: t.status ?? null, code: t.code ?? "", description: String(t.description ?? ""),
       postings: (t.postings ?? []).map((p) => ({ account: String(p.account ?? ""), amount: p.amount == null ? "" : String(p.amount) })),
       rawText: t.rawText ?? "", maxAbs: 0,
+      sourceSpan: t.sourceSpan ?? null,
+      isGenerated: !!t.isGenerated,
+      isModified: !!t.isModified,
       editable: t.editable !== false, blockedReason: t.blockedReason ?? null, source: t.source ?? null,
     })).map((t) => ({ ...t, maxAbs: txnMaxAbs(t) }));
 
@@ -191,7 +212,9 @@ export default {
             h("button", { class: "btn", type: "button", onclick: () => setMode("raw") }, "Edit raw text")));
       } else {
         el.append(h("div", { class: "banner banner--error", role: "alert" }, h("strong", {}, "hledger couldn't read this journal."), h("pre", {}, loadError)),
-          h("div", { class: "jv__state-actions" }, h("button", { class: "btn btn--primary", type: "button", onclick: () => setMode("raw") }, "Fix it in raw text")));
+          h("div", { class: "jv__state-actions" },
+            h("button", { class: "btn btn--primary", type: "button", onclick: () => setMode("raw") }, "Fix it in raw text"),
+            h("button", { class: "btn", type: "button", onclick: () => host.open("wedger:help", { params: { topic: "journals/checks-and-errors" } }) }, "Help with errors")));
       }
     }
 
@@ -237,15 +260,37 @@ export default {
       }).sort(SORTS[sort]);
     }
 
-    const lockLabel = (t) => (t.source && t.source !== "input" ? `From ${t.source}` : /forecast/i.test(t.blockedReason ?? "") ? "Forecast" : null);
+    const lockLabel = (t) => (t.source && t.source !== "input" ? `From ${t.source}` : (t.isGenerated || /forecast/i.test(t.blockedReason ?? "")) ? "Forecast" : null);
 
-    function actionBtn(label, iconName, t, onclick, extra = "") {
-      const locked = !t.editable;
+    const isOwnTxn = (t) => (!t.source || t.source === "input") && !t.isGenerated;
+    const findRawSpan = (t) => {
+      if (!isOwnTxn(t)) return null;
+      const sp = t.sourceSpan;
+      if (sp && Number.isInteger(sp.startLine) && Number.isInteger(sp.endLine) && sp.startLine >= 1 && sp.endLine >= sp.startLine) {
+        return { startLine: sp.startLine, endLine: sp.endLine };
+      }
+      const needle = String(t.rawText ?? "").replace(/\r\n?/g, "\n").trim();
+      if (!needle) return null;
+      const normText = text.replace(/\r\n?/g, "\n");
+      const idx = normText.indexOf(needle);
+      if (idx < 0) return null;
+      const startLine = normText.slice(0, idx).split("\n").length;
+      return { startLine, endLine: startLine + needle.split("\n").length - 1 };
+    };
+
+    function showTxnInRaw(t) {
+      const span = findRawSpan(t);
+      if (!span) { setMode("raw"); return; }
+      revealRawLine(span.startLine, span.endLine);
+    }
+
+    function actionBtn(label, iconName, kind, t, onclick, { allowLocked = false } = {}) {
+      const locked = !allowLocked && !t.editable;
       return h("button", {
-        class: `icon-btn${extra}${locked ? " is-disabled" : ""}`, type: "button", title: locked ? (t.blockedReason ?? "Can't be changed here") : label,
+        class: `row-ctl__btn row-ctl__btn--${kind}${locked ? " is-disabled" : ""}`, type: "button", title: locked ? (t.blockedReason ?? "Can't be changed here") : label,
         "aria-label": `${label} ${t.description || "transaction"}`, "aria-disabled": locked ? "true" : null,
         onclick: () => (locked ? host.notify(t.blockedReason ?? "This transaction can't be changed here.", "info") : onclick(t)),
-      }, icon(iconName));
+      }, icon(iconName), h("span", {}, label));
     }
 
     function txnRow(t) {
@@ -253,7 +298,7 @@ export default {
       const note = !t.editable ? lockLabel(t) : null;
       const blocked = !t.editable ? (t.blockedReason ?? "Can't be changed here") : "";
       const long = longDate(t.date), parts = fmtDayParts(t.date);
-      const headline = txnHeadlineSigned(t);               // the biggest posting as the engine printed it: a scan aid, not a total
+      const hasRaw = !!findRawSpan(t);
       return h("article", { class: `txn${isSel ? " is-selected" : ""}${t.editable ? "" : " is-locked"}`, dataset: { id: t.id } },
         selectMode && h("label", { class: "txn__select" },
           h("input", {
@@ -269,15 +314,16 @@ export default {
           h("div", { class: "txn__head" },
             h("div", { class: `txn__desc${t.description ? "" : " is-empty"}` }, t.description || "(no description)",
               note && h("span", { class: "txn__note", title: blocked }, note),
-              note && h("span", { class: "sr-only" }, `. ${blocked}`)),
-            headline && h("div", { class: `txn__headline${isNegativeText(headline) ? " is-neg" : ""}` }, headline)),
+              note && h("span", { class: "sr-only" }, `. ${blocked}`))),
           h("ul", { class: "txn__postings" }, ...t.postings.map((p) =>
             h("li", { class: "txn__posting" },
               h("span", { class: "txn__account" }, p.account),
               h("span", { class: `txn__amount${isNegativeText(p.amount) ? " is-neg" : ""}` }, p.amount))))),
         h("div", { class: "txn__actions" },
-          actionBtn("Edit", "edit", t, editTxn),
-          actionBtn("Delete", "trash", t, deleteTxn, " icon-btn--danger")));
+          h("div", { class: "row-ctl" },
+            actionBtn("Edit", "edit", "edit", t, editTxn),
+            actionBtn("Delete", "trash", "delete", t, deleteTxn),
+            hasRaw ? actionBtn("Raw", "file", "aux", t, showTxnInRaw, { allowLocked: true }) : null)));
     }
 
     function drawChips() {
@@ -333,6 +379,7 @@ export default {
       const grouped = sort === "date-desc" || sort === "date-asc";
       list.classList.toggle("ledger--grouped", grouped);
       list.classList.toggle("is-selecting", selectMode);
+      rowSwipe.closeAll();
       list.hidden = !rows.length;
       if (!rows.length) {
         empty.hidden = false;
@@ -355,8 +402,7 @@ export default {
             const n = counts.get(t.date);
             day = h("section", { class: "day" },
               h("h3", { class: "day__pill" }, longDate(t.date),
-                h("span", { class: "day__count", "aria-hidden": "true" }, String(n)),
-                h("span", { class: "sr-only" }, `, ${n} ${n === 1 ? "transaction" : "transactions"}`)));
+                h("span", { class: "day__count" }, `${n} ${n === 1 ? "transaction" : "transactions"}`)));
             frag.append(day); lastDate = t.date;
           }
           day.append(txnRow(t));
@@ -471,6 +517,7 @@ export default {
     resizeWatch?.observe(slot("selbar"));
 
     // One delegated listener: the checkbox, or (in selection mode) anywhere on a row.
+    const rowSwipe = bindRowSwipe(slot("list"), { rowSelector: ".txn", drawerSelector: ".txn__actions", isDisabled: () => selectMode });
     slot("list").addEventListener("click", (e) => {
       if (!selectMode) return;
       const row = e.target.closest(".txn");
@@ -524,6 +571,7 @@ export default {
             if (!res.ok) return res.error;
             if (!(await commit(res.text))) return "Couldn't save the file.";
             host.notify("Transaction added", "ok");
+            if (res.warnings?.length) host.notify(res.warnings.join(" "), "info");
             return null;
           },
         },
@@ -543,6 +591,7 @@ export default {
             if (!res.ok) return res.error;
             if (!(await commit(res.text))) return "Couldn't save the file.";
             host.notify("Transaction updated", "ok");
+            if (res.warnings?.length) host.notify(res.warnings.join(" "), "info");
             return null;
           },
         },
@@ -786,7 +835,7 @@ export default {
       runSearch.flush();                                                 // mounting scheduled a debounced redraw: take it now, so no second render replaces the rows once one is revealed
       let t = byId.get(String(loc.id));
       if (!t || !t.editable || journalMatchKey(t) !== loc.match.key) {   // ids belong to one engine read (e.g. forecasts shift them): re-find by content
-        const same = txns.filter((x) => (!x.source || x.source === "input") && x.editable !== false && !/forecast/i.test(x.blockedReason ?? "") && journalMatchKey(x) === loc.match.key);
+        const same = txns.filter((x) => (!x.source || x.source === "input") && !x.isGenerated && x.editable !== false && !/forecast/i.test(x.blockedReason ?? "") && journalMatchKey(x) === loc.match.key);
         if (same.length !== loc.match.total) return { ok: false, reason: same.length ? "ambiguous" : "missing", message: "This view can't tell which transaction you meant (turn off forecast transactions, or open the file in Raw view)." };
         t = same[Math.min(loc.match.ordinal, same.length - 1)];
       }
@@ -824,6 +873,17 @@ export default {
     ];
 
     const flushNow = () => { if (host.settings.get("autoSave") && host.files.exists(name())) autosave.flush(); };
+    const reloadFromStore = () => {
+      autosave.cancel();
+      const f = host.files.get(name());
+      if (!f) return;
+      savedText = text = f.content;
+      ta.value = text;
+      markDirty();
+      selected.clear(); anchorId = null; updateSelectionUI();
+      if (mode === "rendered") refreshSoon();
+      renderStatus();
+    };
     const onHidden = () => { if (document.visibilityState === "hidden") flushNow(); };
     window.addEventListener("pagehide", flushNow);
     document.addEventListener("visibilitychange", onHidden);
@@ -847,10 +907,13 @@ export default {
       toggleView() { if (!isJournal()) return; setMode(mode === "rendered" ? "raw" : "rendered"); },
       onShow() { syncMenuUI(); showEditor(); if (mode === "raw") { editor.focus(); updatePos(); } },
       save,
+      flush: flushNow,
+      reloadFromStore,
+      hasParseError: () => isJournal() && loadState === "parse-error",
       dispose() {
         disposed = true; settleLoad();
         if (host.settings.get("autoSave") && host.files.exists(name())) autosave.flush(); else autosave.cancel();
-        offs.forEach((off) => off()); menu.dispose(); resizeWatch?.disconnect(); editor.destroy(); refreshSoon.cancel(); runSearch.cancel(); token++;
+        offs.forEach((off) => off()); menu.dispose(); rowSwipe.dispose(); resizeWatch?.disconnect(); editor.destroy(); refreshSoon.cancel(); runSearch.cancel(); token++;
       },
     };
   },

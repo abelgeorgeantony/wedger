@@ -75,9 +75,16 @@ function base({ file, format, kind, id, order, rev, line = null, endLine = null 
 /** Where each transaction starts in the file's text (1-based line), or null when that can't be proven. */
 export function locateJournalLines(text, txns) {
   const norm = String(text ?? "").replace(/\r\n?/g, "\n");
+  const totalLines = norm ? norm.split("\n").length : 0;
   const lineAt = (offset) => { let n = 1; for (let i = norm.indexOf("\n"); i !== -1 && i < offset; i = norm.indexOf("\n", i + 1)) n++; return n; };
   const out = new Map(), groups = new Map();
   for (const t of txns) {
+    // Bridge v4 provides exact 1-based inclusive sourceSpan directly from hledger's parser.
+    const sp = t.sourceSpan;
+    if (sp && Number.isInteger(sp.startLine) && Number.isInteger(sp.endLine) && sp.startLine >= 1 && sp.endLine >= sp.startLine && sp.startLine <= totalLines) {
+      out.set(t, { line: sp.startLine, endLine: Math.min(sp.endLine, totalLines) });
+      continue;
+    }
     const needle = String(t.rawText ?? "").replace(/\r\n?/g, "\n").replace(/\s+$/, "");
     if (!needle) { out.set(t, null); continue; }
     if (!groups.has(needle)) groups.set(needle, []);
@@ -104,7 +111,7 @@ export function locateJournalLines(text, txns) {
  *   listed under their own file, so counting them here too would show every one of them twice.
  */
 export function readJournal(name, text, txns, rev = textRev(text)) {
-  const own = txns.filter((t) => !t.source || t.source === "input");
+  const own = txns.filter((t) => (!t.source || t.source === "input") && !t.isGenerated);
   const lines = locateJournalLines(text, own);
   const records = own.map((t, order) => {
     const id = t.id ?? order;

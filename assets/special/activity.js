@@ -58,6 +58,7 @@ export function mount({ root, view, host, menubar }) {
   let cur = { all: [], filtered: [], calRecords: [], calCounts: new Map(), range: { from: "", to: "" }, feed: { groups: [], attention: [] }, issues: [], invalidSearch: false, byKey: new Map() };
   let nav = null;                       // { message, file } — why the last "open this record" didn't happen
   let fileSig = null;
+  let savedScrollTop = null;
 
   /* ------------------------------------------------------------------ menu bar controls */
   const lazyMenu = { close: (o) => menu.close(o) };
@@ -182,6 +183,8 @@ export function mount({ root, view, host, menubar }) {
     computeCurrent();
     drawMenu();
     drawNotices();
+    const btn = (f) => root.querySelector(`.ax-key__toggle[data-fmt="${f}"]`);
+    for (const f of M.FORMATS) btn(f)?.setAttribute("aria-pressed", String(!excluded.formats.has(f)));
     drawCalendar();
     drawFeed();
   }
@@ -320,7 +323,9 @@ export function mount({ root, view, host, menubar }) {
       const parts = c ? M.FORMATS.filter((f) => c[f] > 0).map((f) => fmtLabel(f, c[f])) : [];
       const label = `${formatDateLong(d.iso)}, ${parts.length ? parts.join(", ") : "no records"}${isToday ? ", today" : ""}`;
       const fmts = c ? M.FORMATS.filter((f) => c[f] > 0).map((f) =>
-        h("span", { class: `ax-fmt ax-fmt--${f}`, dataset: { digits: String(String(c[f]).length) }, title: fmtLabel(f, c[f]) }, String(c[f]))) : [];
+        h("span", { class: `ax-fmt ax-fmt--${f}`, dataset: { digits: String(String(c[f]).length) }, title: fmtLabel(f, c[f]) },
+          fileIconEl(`x.${f}`, { className: "ax-fmt__icon" }),
+          String(c[f]))) : [];
       const btn = h("button", {
         class: `ax-day${n ? ` has-records lv-${level}` : ""}${isToday ? " is-today" : ""}`, type: "button", style: n ? `--fill:${fill}` : "",
         tabindex: d.iso === tabStop ? "0" : "-1", "aria-label": label, dataset: { date: d.iso },
@@ -334,10 +339,35 @@ export function mount({ root, view, host, menubar }) {
     while (cells.length % 7) cells.push(blank());                   // keep the last week a full row
     const rows = [head];
     for (let i = 0; i < cells.length; i += 7) rows.push(h("div", { class: "ax-cal__row", role: "row" }, ...cells.slice(i, i + 7)));
+    gridEl.style.setProperty("--weeks", String(cells.length / 7));
     gridEl.replaceChildren(...rows);
     paintSelection();
-    drawRangeNote();
+    drawPresets();
     if (!$s("picker").hidden) paintPicker();
+  }
+
+  /** Computes the From..To range for one of the quick preset pills, respecting weekStart. */
+  function presetBounds(id) {
+    const today = todayLocal();
+    if (id === "this-week") {
+      const start = M.moveDay(today, -((weekdayOf(today) - startsOn() + 7) % 7));
+      return { from: start, to: M.moveDay(start, 6) };
+    }
+    if (id === "this-month") {
+      const { first, last } = M.monthBounds(+today.slice(0, 4), +today.slice(5, 7));
+      return { from: first, to: last };
+    }
+    if (id === "last-30") return { from: M.moveDay(today, -29), to: today };
+    return null;
+  }
+
+  function drawPresets() {
+    const r = cur.range;
+    for (const b of root.querySelectorAll("[data-preset]")) {
+      const p = presetBounds(b.dataset.preset);
+      const active = !!p && r.from === p.from && r.to === p.to;
+      b.setAttribute("aria-pressed", String(active));
+    }
   }
 
   /** Marks the selected days (and the one being dragged) on the existing cells. Cheap, and safe to call mid-gesture. */
@@ -356,24 +386,6 @@ export function mount({ root, view, host, menubar }) {
     }
   }
 
-  /** The line under the grid: what is selected, in words, with a way to clear it. */
-  function drawRangeNote() {
-    const note = $s("cal-sel"), { from, to } = cur.range;
-    if (cur.issues.length && !from && !to) {                        // e.g. From after To: neither applies
-      note.hidden = false;
-      note.replaceChildren(h("span", { role: "status" }, cur.issues.join(" ")), h("button", { class: "btn btn--small", type: "button", "data-act": "clear-range" }, "Clear dates"));
-      return;
-    }
-    if (!from && !to) { note.hidden = true; note.replaceChildren(); return; }
-    let text;
-    if (from && to) {
-      const days = daysFromIso(to) - daysFromIso(from) + 1;
-      text = from === to ? [h("b", {}, formatDateLabel(from))] : [h("b", {}, formatDateLabel(from)), " – ", h("b", {}, formatDateLabel(to)), h("span", { style: "white-space:nowrap" }, ` · ${word(days, "day", "days")}`)];
-    } else text = from ? ["From ", h("b", {}, formatDateLabel(from)), " onward"] : ["Up to ", h("b", {}, formatDateLabel(to))];
-    note.hidden = false;
-    note.replaceChildren(h("span", { role: "status" }, "Selected: ", ...text), h("button", { class: "btn btn--small", type: "button", "data-act": "clear-range", title: "Clear the From and To dates" }, "Clear"));
-  }
-
   // preventScroll: the focused day is the one just pressed, so it is already on screen. Letting focus() scroll would fight the
   // deliberate feed scroll (stacked layout) and bounce the page back to the calendar.
   const focusDay = (iso) => gridEl.querySelector(`[data-date="${iso}"]`)?.focus({ preventScroll: true });
@@ -383,11 +395,17 @@ export function mount({ root, view, host, menubar }) {
     drawCalendar();
     focusDay(iso);
   }
-  function stepMonth(delta) {
+  function stepMonth(delta, { animate = false } = {}) {
     const n = M.shiftMonth(year, month, delta);
-    if (n.year < M.MIN_YEAR || n.year > M.MAX_YEAR) return;
+    if (n.year < M.MIN_YEAR || n.year > M.MAX_YEAR) return false;
     year = n.year; month = n.month; userMoved = true; focusIso = null;
     drawCalendar();
+    if (animate) {
+      gridEl.classList.remove("is-enter-next", "is-enter-prev");
+      void gridEl.offsetWidth;
+      gridEl.classList.add(delta > 0 ? "is-enter-next" : "is-enter-prev");
+    }
+    return true;
   }
 
   /* ------------------------------------------------------------------ selecting days */
@@ -395,7 +413,12 @@ export function mount({ root, view, host, menubar }) {
   // Stacked layout: bring the records into view, but only when the selection left some to show (cur is already the result of
   // the new range under the current filters and search). With nothing to show the page stays where the user is.
   const showFeed = () => {
-    if (!cur.filtered.length || !isStacked()) return;
+    if (!cur.filtered.length) return;
+    if (!isStacked()) {
+      const feedPane = root.querySelector(".ax-feed");
+      if (feedPane) feedPane.scrollTop = 0;
+      return;
+    }
     const behavior = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
     $s("meta").scrollIntoView?.({ block: "start", behavior });
   };
@@ -428,27 +451,32 @@ export function mount({ root, view, host, menubar }) {
   /* ---- pointer gestures: scoped to the grid, one gesture at a time, always reset ----
    * A press records where it started and captures the pointer on the GRID (not the document), so moves and the release
    * arrive here even outside the calendar or the window. Nothing is selected until the press is known to be a drag:
-   *   mouse / pen   the pointer reaches a different day
-   *   touch         the finger rests on a day for a moment without moving (a quick swipe scrolls the page instead)
-   * A press that never becomes a drag is a tap and selects one day (or applies Shift / Ctrl / Cmd). A completed drag
-   * writes the range once, on release. Every other ending (cancel, lost capture, Escape, blur, teardown) just discards the
-   * gesture. Pointer-initiated `click` events are ignored (the pointer events above already acted); a `click` with
-   * detail 0 comes from the keyboard or assistive technology and is handled below. */
+   *   mouse / pen   dragging across days selects a date range
+   *   touch         resting briefly on a day starts a range drag; swiping horizontally changes months (left = next,
+   *                 right = previous, standard calendar feel); swiping vertically scrolls the page cleanly
+   * A press that never becomes a drag or swipe is a tap and selects one day (or applies Shift / Ctrl / Cmd). Every
+   * other ending (cancel, lost capture, Escape, blur, teardown) discards the gesture cleanly. */
   const dayOf = (el) => (el?.closest?.("[data-date]") && gridEl.contains(el) ? el.closest("[data-date]").dataset.date : null);
   const dayAtPoint = (x, y) => dayOf(document.elementFromPoint(x, y));
+
+  function clearMonthSwipeVisual() {
+    gridEl.classList.remove("is-month-swiping");
+    gridEl.style.removeProperty("--cal-swipe");
+  }
 
   function endGesture() {
     const g = gesture;
     if (!g) return;
     gesture = null;                                                  // first: the release below fires lostpointercapture
     clearTimeout(g.timer);
+    clearMonthSwipeVisual();
     window.removeEventListener("keydown", onGestureKey, true);
     try { if (gridEl.hasPointerCapture?.(g.id)) gridEl.releasePointerCapture(g.id); } catch { /* already released */ }
     paintSelection();
   }
   function activateGesture() {
     const g = gesture;
-    if (!g || g.active || g.dead) return;
+    if (!g || g.active || g.dead || g.swiping || !g.startIso) return;
     g.active = true;
     window.addEventListener("keydown", onGestureKey, true);
     navigator.vibrate?.(8);
@@ -456,22 +484,58 @@ export function mount({ root, view, host, menubar }) {
   }
   function onGestureKey(e) { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); endGesture(); } }
 
+  gridEl.addEventListener("animationend", () => {
+    gridEl.classList.remove("is-enter-next", "is-enter-prev");
+  });
+
   gridEl.addEventListener("pointerdown", (e) => {
     if (gesture) endGesture();                                       // stray state from an interrupted press: start clean
     if (e.pointerType === "mouse" ? e.button !== 0 : !e.isPrimary) return;
     const iso = dayOf(e.target);
-    if (!iso) return;
+    // Mouse/pen only starts on day cells; touch can also start on blank cells or weekday header to swipe months.
+    if (!iso && e.pointerType !== "touch") return;
     try { gridEl.setPointerCapture(e.pointerId); } catch { /* the pointer is already gone */ }
-    gesture = { id: e.pointerId, type: e.pointerType, startIso: iso, curIso: iso, x: e.clientX, y: e.clientY, active: false, dead: false, timer: 0 };
-    if (e.pointerType !== "mouse") gesture.timer = setTimeout(activateGesture, TOUCH_HOLD_MS);
+    gesture = {
+      id: e.pointerId, type: e.pointerType, startIso: iso, curIso: iso,
+      x: e.clientX, y: e.clientY, t0: performance.now(),
+      active: false, dead: false, swiping: false, dx: 0, timer: 0,
+    };
+    if (e.pointerType !== "mouse" && iso) gesture.timer = setTimeout(activateGesture, TOUCH_HOLD_MS);
   });
 
   gridEl.addEventListener("pointermove", (e) => {
     const g = gesture;
-    if (!g || e.pointerId !== g.id) return;
+    if (!g || e.pointerId !== g.id || g.dead) return;
+    if (g.swiping) {
+      const dx = e.clientX - g.x;
+      const n = M.shiftMonth(year, month, dx < 0 ? 1 : -1);
+      const bounded = n.year >= M.MIN_YEAR && n.year <= M.MAX_YEAR;
+      g.dx = dx;
+      gridEl.style.setProperty("--cal-swipe", `${Math.round(dx * (bounded ? 0.85 : 0.25))}px`);
+      e.preventDefault();
+      return;
+    }
     if (!g.active) {
-      if (g.type !== "mouse") {                                      // moved before the hold finished: this is a swipe or a scroll, not a drag
-        if (Math.hypot(e.clientX - g.x, e.clientY - g.y) > TOUCH_SLOP_PX) { g.dead = true; clearTimeout(g.timer); }
+      if (g.type !== "mouse") {                                      // touch moved before hold finished: horizontal = change month, vertical = scroll page
+        const dx = e.clientX - g.x;
+        const dy = e.clientY - g.y;
+        if (Math.hypot(dx, dy) > TOUCH_SLOP_PX) {
+          clearTimeout(g.timer);
+          if (g.type === "touch" && Math.abs(dx) > Math.abs(dy) * 1.25) {
+            closePicker();
+            g.swiping = true;
+            g.dx = dx;
+            gridEl.classList.remove("is-enter-next", "is-enter-prev");
+            gridEl.classList.add("is-month-swiping");
+            const n = M.shiftMonth(year, month, dx < 0 ? 1 : -1);
+            const bounded = n.year >= M.MIN_YEAR && n.year <= M.MAX_YEAR;
+            gridEl.style.setProperty("--cal-swipe", `${Math.round(dx * (bounded ? 0.85 : 0.25))}px`);
+            e.preventDefault();
+          } else {
+            g.dead = true;
+            try { if (gridEl.hasPointerCapture?.(g.id)) gridEl.releasePointerCapture(g.id); } catch { /* ignore */ }
+          }
+        }
         return;
       }
       const over = dayAtPoint(e.clientX, e.clientY);
@@ -495,12 +559,23 @@ export function mount({ root, view, host, menubar }) {
   gridEl.addEventListener("pointerup", (e) => {
     const g = gesture;
     if (!g || e.pointerId !== g.id) return;
-    const { startIso, active, dead } = g;
+    const { startIso, active, dead, swiping, x, t0 } = g;
+    const dx = e.clientX - x;
+    const elapsed = Math.max(1, performance.now() - t0);
+    const width = gridEl.getBoundingClientRect().width || 320;
     const endIso = dayAtPoint(e.clientX, e.clientY) ?? g.curIso;
     const mods = { shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey };
     const preview = g.curIso;
     endGesture();
     if (dead) return;
+    if (swiping) {
+      suppressClick = true;
+      const dist = Math.abs(dx);
+      const velocity = dist / elapsed;
+      const commit = dist >= Math.min(72, width * 0.22) || (dist >= 32 && velocity >= 0.35);
+      if (commit) stepMonth(dx < 0 ? 1 : -1, { animate: true });
+      return;
+    }
     if (active) {                                                    // a drag: both ends inclusive, everything between
       suppressClick = true;
       const next = M.rangeBetween(startIso, preview);
@@ -510,7 +585,7 @@ export function mount({ root, view, host, menubar }) {
       showFeed();
       return;
     }
-    if (endIso === startIso) { suppressClick = true; selectDay(startIso, mods); }   // a tap (suppress follow-up click in case showFeed scrolled a record under the pointer)
+    if (startIso && endIso === startIso) { suppressClick = true; selectDay(startIso, mods); }   // a tap (suppress follow-up click in case showFeed scrolled a record under the pointer)
   });
 
   // Every other way a gesture can end discards it: the browser took the pointer (scroll, system gesture), capture was
@@ -523,8 +598,8 @@ export function mount({ root, view, host, menubar }) {
   document.addEventListener("visibilitychange", onVisibility);
   gridEl.addEventListener("contextmenu", (e) => { if (gesture && gesture.type !== "mouse") e.preventDefault(); });   // the long-press menu must not open mid-drag
   gridEl.addEventListener("dragstart", (e) => e.preventDefault());
-  // Once a touch drag has begun, the page must not scroll under the finger. (Before it begins, scrolling is left alone.)
-  gridEl.addEventListener("touchmove", (e) => { if (gesture?.active && gesture.type === "touch") e.preventDefault(); }, { passive: false });
+  // Prevent page scrolling once a touch range-drag or horizontal month-swipe has locked in.
+  gridEl.addEventListener("touchmove", (e) => { if (gesture && gesture.type === "touch" && (gesture.active || gesture.swiping)) e.preventDefault(); }, { passive: false });
 
   gridEl.addEventListener("click", (e) => {
     if (e.detail !== 0) return;                                      // from a pointer: already handled on pointerup
@@ -535,6 +610,11 @@ export function mount({ root, view, host, menubar }) {
   gridEl.addEventListener("keydown", (e) => {
     const iso = e.target.closest?.("[data-date]")?.dataset.date;
     if (!iso || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key === "t" || e.key === "T") {
+      e.preventDefault();
+      goTo(todayLocal());
+      return;
+    }
     const [y, m, d] = iso.split("-").map(Number);
     const monthShift = (delta) => { const n = M.shiftMonth(y, m, delta); return isoFromParts(n.year, n.month, Math.min(d, daysInMonth(n.year, n.month))); };
     const weekStartOf = () => M.moveDay(iso, -((weekdayOf(iso) - startsOn() + 7) % 7));
@@ -625,6 +705,28 @@ export function mount({ root, view, host, menubar }) {
   pickerEl.addEventListener("focusout", (e) => { if (e.relatedTarget && !pickerEl.contains(e.relatedTarget) && !titleBtn.contains(e.relatedTarget)) closePicker(); });
 
   root.addEventListener("click", (e) => {
+    const fmtBtn = e.target.closest("[data-fmt]");
+    if (fmtBtn) {
+      const f = fmtBtn.dataset.fmt;
+      if (excluded.formats.has(f)) excluded.formats.delete(f); else excluded.formats.add(f);
+      shownDays = PAGE_DAYS;
+      render();
+      return;
+    }
+    const presetBtn = e.target.closest("[data-preset]");
+    if (presetBtn) {
+      const p = presetBounds(presetBtn.dataset.preset);
+      if (!p) return;
+      const r = cur.range;
+      if (r.from === p.from && r.to === p.to) {
+        clearRange();
+      } else {
+        revealRangeMonth(p);
+        setRange(p.from, p.to, { anchorIso: p.from });
+        showFeed();
+      }
+      return;
+    }
     const act = e.target.closest("[data-act]")?.dataset.act;
     if (act === "prev") stepMonth(-1);
     else if (act === "next") stepMonth(1);
@@ -635,6 +737,47 @@ export function mount({ root, view, host, menubar }) {
   });
 
   /* ------------------------------------------------------------------ feed */
+  function hl(text) {
+    const s = String(text ?? "");
+    if (!search.query || !search.compiled?.ok) return [s];
+    const rs = search.compiled.ranges(s);
+    if (!rs.length) return [s];
+    const out = [];
+    let pos = 0;
+    for (const { from, to } of rs) {
+      if (to <= from || from < pos) continue;
+      if (from > pos) out.push(s.slice(pos, from));
+      out.push(h("mark", { class: "ax-hl" }, s.slice(from, to)));
+      pos = to;
+    }
+    if (pos < s.length) out.push(s.slice(pos));
+    return out.length ? out : [s];
+  }
+
+  /** Per-format summary ("9 journal · 4 timeclock · 3 timedot"), never mashing formats into one total. */
+  function formatCounts(records) {
+    const counts = { journal: 0, timeclock: 0, timedot: 0 };
+    for (const r of records) if (r.format in counts) counts[r.format]++;
+    return M.FORMATS.filter((f) => counts[f] > 0).map((f) => [f, counts[f]]);
+  }
+  const formatSummary = (records) => formatCounts(records).map(([f, n]) => `${n} ${M.FORMAT_LABEL[f].toLowerCase()}`).join(" · ");
+
+  function drawLiveBanner() {
+    const box = $s("live");
+    if (!box) return;
+    const running = cur.all.filter((r) => r.format === "timeclock" && r.detail?.running && !excluded.formats.has("timeclock") && !excluded.files.has(r.file));
+    if (!running.length) { box.hidden = true; box.replaceChildren(); return; }
+    box.hidden = false;
+    box.replaceChildren(...running.map((r) =>
+      h("button", { class: "ax-live__card", type: "button", title: `Open running session in ${r.file}`, onclick: () => openRecord(r) },
+        h("span", { class: "ax-live__dot", "aria-hidden": "true" }),
+        h("span", { class: "ax-live__title" }, r.title),
+        h("span", { class: "ax-live__file" }, r.file),
+        h("span", { class: "ax-live__time" },
+          h("span", { dataset: { liveWall: r.detail.liveWall } }, "…"),
+          h("small", {}, "so far")))));
+  }
+
   function drawChips() {
     const f = cur.range;
     const items = [];
@@ -651,8 +794,9 @@ export function mount({ root, view, host, menubar }) {
   }
 
   function drawFeed() {
+    drawLiveBanner();
     drawChips();
-    const feed = $s("feed"), state = $s("state"), meta = $s("meta");
+    const feed = $s("feed"), state = $s("state"), meta = $s("meta"), metaSub = $s("meta-sub");
     const { groups, attention } = cur.feed;
     const total = cur.all.length;
     const shown = groups.reduce((n, g) => n + g.count, 0) + attention.length;
@@ -661,6 +805,12 @@ export function mount({ root, view, host, menubar }) {
     const ranged = !!(cur.range.from || cur.range.to);
 
     meta.textContent = !total ? "" : shown === total ? word(total, "record", "records") : `${shown} of ${word(total, "record", "records")}`;
+    const subPairs = shown ? formatCounts(cur.filtered) : [];
+    if (metaSub) {
+      metaSub.hidden = !subPairs.length;
+      metaSub.replaceChildren(...subPairs.map(([f, n]) =>
+        h("span", { class: "ax-meta__pill" }, fileIconEl(`x.${f}`, { className: "ax-meta__icon" }), `${n} ${M.FORMAT_LABEL[f].toLowerCase()}`)));
+    }
     state.hidden = true; state.replaceChildren();
 
     if (!shown) {
@@ -668,15 +818,22 @@ export function mount({ root, view, host, menubar }) {
       state.hidden = false;
       const say = (text, ...actions) => state.replaceChildren(h("p", {}, text), actions.length ? h("div", { class: "ax-state__actions" }, ...actions) : null);
       const btn = (label, fn, primary = false) => h("button", { class: `btn${primary ? " btn--primary" : ""}`, type: "button", onclick: fn }, label);
+      const files = dataFiles();
       if (!loaded && stillReading) state.replaceChildren(h("div", { class: "spinner", "aria-hidden": "true" }), h("p", {}, "Reading your files…"));
       else if (!anyFiles) say("You don't have any journal, timeclock or timedot files yet.", btn("Create a file", () => host.open("wedger:create-file"), true), btn("Import a file", () => host.open("wedger:import-file")));
       else if (!total) say(stillReading ? "Reading your files…" : "Your files don't contain any records yet.");
       else if (cur.invalidSearch) say("That search pattern isn't valid.", btn("Clear search", () => { search.clear(); render(); }));
-      else if (ranged && cur.calRecords.length) say(cur.range.from && cur.range.from === cur.range.to ? `No records on ${formatDateLong(cur.range.from)}.` : "No records in the selected dates.", btn("Clear dates", clearRange, true));
-      else say("No records match the current filters or search.", btn("Reset everything", resetAll, true));
+      else if (ranged && cur.calRecords.length) {
+        const msg = cur.range.from && cur.range.from === cur.range.to ? `No records on ${formatDateLong(cur.range.from)}.` : "No records in the selected dates.";
+        const extra = files.length === 1 ? [btn(`Open ${files[0].name}`, () => host.open(fileUri(files[0].name)))] : [];
+        say(msg, btn("Clear dates", clearRange, true), ...extra);
+      } else say("No records match the current filters or search.", btn("Reset everything", resetAll, true));
+      tick();
       return;
     }
 
+    const today = todayLocal();
+    const yesterday = M.moveDay(today, -1);
     const frag = document.createDocumentFragment();
     if (attention.length) {
       frag.append(h("section", { class: "ax-group ax-attn", "aria-label": "Needs attention" },
@@ -686,13 +843,18 @@ export function mount({ root, view, host, menubar }) {
     const lone = cur.range.from && cur.range.from === cur.range.to ? cur.range.from : null;
     for (const g of groups.slice(0, shownDays)) {
       const long = formatDateLong(g.date);
+      const dayTag = g.date === today ? "Today" : g.date === yesterday ? "Yesterday" : null;
+      const dayRecords = [...g.timed, ...g.untimed];
       const parts = g.timed.map(recRow);
       if (g.untimed.length) {
         if (g.timed.length) parts.push(h("p", { class: "ax-sub" }, "Time not recorded"));
         parts.push(...g.untimed.map(recRow));
       }
       frag.append(h("section", { class: `ax-group${g.date === lone ? " is-selected" : ""}`, "aria-label": long, dataset: { date: g.date } },
-        h("div", { class: "ax-group__head" }, h("h3", { class: "ax-group__date" }, long), h("span", { class: "ax-group__count" }, word(g.count, "record", "records"))),
+        h("div", { class: "ax-group__head" },
+          h("h3", { class: "ax-group__date" }, long),
+          dayTag ? h("span", { class: "ax-group__tag" }, dayTag) : null,
+          h("span", { class: "ax-group__count" }, formatSummary(dayRecords) || word(g.count, "record", "records"))),
         h("div", { class: "ax-list" }, ...parts)));
     }
     if (groups.length > shownDays) {
@@ -709,45 +871,44 @@ export function mount({ root, view, host, menubar }) {
       : bad ? h("span", { class: "tv-status tv-status--error" }, "Problem")
         : r.status === "warn" ? h("span", { class: "tv-status tv-status--warn" }, "Check") : null;
 
-    let when;
+    const lines = [];
     if (r.timed) {
       const gap = r.endDate ? daysFromIso(r.endDate) - daysFromIso(r.date) : 0;
-      when = h("span", { class: "ax-rec__when" }, h("b", {}, shortClock(r.startSec)),
-        d.running ? "running" : r.endSec != null ? `→ ${shortClock(r.endSec)}${gap ? ` +${gap}d` : ""}` : "");
-    } else when = h("span", { class: "ax-rec__when is-none" }, "No time");
-
-    const lines = [];
+      const spanText = d.running ? `${shortClock(r.startSec)} – running` : r.endSec != null ? `${shortClock(r.startSec)} → ${shortClock(r.endSec)}${gap ? ` +${gap}d` : ""}` : shortClock(r.startSec);
+      lines.push(h("span", { class: "ax-rec__time" }, spanText));
+    }
     let amount = null;
     if (r.format === "journal") {
       const p = d.postings;
       lines.push(h("span", { class: "ax-posts" },
-        ...p.slice(0, MAX_POSTINGS).map((x) => h("span", { class: "ax-post" }, h("span", { class: "ax-post__acct" }, x.account), h("span", { class: `ax-post__amt${isNegativeText(x.amount) ? " is-neg" : ""}` }, x.amount))),
+        ...p.slice(0, MAX_POSTINGS).map((x) => h("span", { class: "ax-post" },
+          h("span", { class: "ax-post__acct" }, ...hl(x.account)),
+          h("span", { class: `ax-post__amt${isNegativeText(x.amount) ? " is-neg" : ""}` }, x.amount))),
         p.length > MAX_POSTINGS ? h("span", { class: "ax-post ax-post--more" }, `+${word(p.length - MAX_POSTINGS, "more posting", "more postings")}`) : null));
     } else if (r.format === "timeclock") {
-      if (d.description) lines.push(h("span", { class: "ax-rec__line", title: d.description }, d.description));
+      if (d.description) lines.push(h("span", { class: "ax-rec__line", title: d.description }, ...hl(d.description)));
       if (r.endDate) lines.push(h("span", { class: "ax-rec__line" }, `Crosses midnight · ends ${formatDateLabel(r.endDate)}`));
-      if (d.comment) lines.push(h("span", { class: "ax-rec__line" }, d.comment.split("\n")[0]));
-      if (d.orphan) lines.push(h("span", { class: "ax-rec__line" }, d.lineText));
+      if (d.comment) lines.push(h("span", { class: "ax-rec__line" }, ...hl(d.comment.split("\n")[0])));
+      if (d.orphan) lines.push(h("span", { class: "ax-rec__line" }, ...hl(d.lineText)));
       amount = d.running ? h("span", { class: "ax-rec__amount" }, h("b", { dataset: { liveWall: d.liveWall }, title: "Time so far: an estimate, not a recorded duration" }, "…"), h("small", {}, "so far"))
         : d.seconds != null ? h("span", { class: "ax-rec__amount" }, h("b", {}, formatDuration(d.seconds)))
           : bad ? h("span", { class: "ax-rec__amount" }, h("b", {}, "—")) : null;
     } else {
       if (d.types.length) lines.push(h("span", { class: "tv-types", "aria-label": "Time by type" }, ...d.types.map((t) => h("span", { class: "tv-type" }, h("b", {}, t.type), formatDuration(t.seconds)))));
-      if (d.comment) lines.push(h("span", { class: "ax-rec__line" }, d.comment.split("\n")[0]));
-      if (d.dayDescription) lines.push(h("span", { class: "ax-rec__line", title: "The day's description" }, d.dayDescription));
+      if (d.comment) lines.push(h("span", { class: "ax-rec__line" }, ...hl(d.comment.split("\n")[0])));
+      if (d.dayDescription) lines.push(h("span", { class: "ax-rec__line", title: "The day's description" }, ...hl(d.dayDescription)));
       const shown = d.seconds == null ? "—" : d.seconds.isZero() ? "0m" : formatDuration(d.seconds);
       amount = h("span", { class: "ax-rec__amount" }, h("b", {}, shown),
-        !d.raw ? h("small", {}, "no amount") : d.raw !== shown ? h("small", { title: "As written in the file" }, d.raw) : null);   // the notation, only when it tells you something the duration doesn't
+        !d.raw ? h("small", {}, "no amount") : d.raw !== shown ? h("small", { title: "As written in the file" }, d.raw) : null);
     }
     if ((bad || r.status === "warn") && r.problems[0]) lines.push(h("span", { class: "ax-rec__problem" }, r.problems[0]));
 
-    return h("button", { class: `ax-rec${bad ? " is-problem" : ""}`, type: "button", dataset: { key: r.key }, "aria-label": `${M.describeRecord(r)}. Opens in ${r.file}.`, title: `Open in ${r.file}` },
-      when,
+    return h("button", { class: `ax-rec${amount ? "" : " ax-rec--no-amt"}${bad ? " is-problem" : ""}`, type: "button", dataset: { key: r.key }, "aria-label": `${M.describeRecord(r)}. Opens in ${r.file}.`, title: `Open in ${r.file}` },
       h("span", { class: "ax-rec__main" },
-        h("span", { class: `ax-rec__title${r.format === "journal" && !d.hasDescription ? " is-empty" : ""}` }, h("span", { title: r.title }, r.title), status),
+        h("span", { class: `ax-rec__title${r.format === "journal" && !d.hasDescription ? " is-empty" : ""}` }, h("span", { title: r.title }, ...hl(r.title)), status),
         ...lines,
-        h("span", { class: "ax-rec__src" }, fileIconEl(r.file), `${r.file} · ${M.FORMAT_LABEL[r.format]}`)),
-      amount ?? h("span", {}));
+        h("span", { class: "ax-rec__src" }, fileIconEl(r.file), ...hl(r.file))),
+      amount);
   }
 
   $s("feed").addEventListener("click", (e) => {
@@ -816,14 +977,42 @@ export function mount({ root, view, host, menubar }) {
     host.settings.on("weekStart", () => drawCalendar()),
   ];
 
+  const fmtToggles = $s("fmt-toggles");
+  if (fmtToggles) {
+    fmtToggles.replaceChildren(...M.FORMATS.map((f) =>
+      h("li", {},
+        h("button", { class: "ax-key__toggle", type: "button", dataset: { fmt: f }, "aria-pressed": "true", title: `Show or hide ${M.FORMAT_LABEL[f]} records` },
+          fileIconEl(`x.${f}`, { className: "ax-key__icon" }),
+          h("span", {}, M.FORMAT_LABEL[f])))));
+  }
+
   render();
   refresh();
+
+  const findScroller = () => {
+    const feedPane = root.querySelector(".ax-feed");
+    if (feedPane && !isStacked()) {
+      const o = getComputedStyle(feedPane).overflowY;
+      if (o === "auto" || o === "scroll") return feedPane;
+    }
+    for (let p = root.parentElement; p; p = p.parentElement) {
+      const o = getComputedStyle(p).overflowY;
+      if (o === "auto" || o === "scroll") return p;
+    }
+    return null;
+  };
 
   return {
     canFocusSearch: () => true,
     focusSearch() { menu.open("search", { focusFirst: true }); search.input.focus({ preventScroll: true }); search.input.select(); },
-    onShow() { visible = true; tick(); },
-    onHide() { visible = false; closePicker(); endGesture(); if (ticker) { clearInterval(ticker); ticker = null; } },
+    onShow() {
+      visible = true; tick();
+      if (savedScrollTop != null) { const sc = findScroller(); if (sc) sc.scrollTop = savedScrollTop; }
+    },
+    onHide() {
+      const sc = findScroller(); if (sc) savedScrollTop = sc.scrollTop;
+      visible = false; closePicker(); endGesture(); if (ticker) { clearInterval(ticker); ticker = null; }
+    },
     dispose() {
       disposed = true; token++;
       endGesture(); closePicker();

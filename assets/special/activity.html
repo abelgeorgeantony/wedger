@@ -1,218 +1,697 @@
 <style>
-  /* width: 100% — an inline-size container has no intrinsic width, so it must not depend on its parent shrink-wrapping */
-  .sf-activity { width: 100%; max-width: 76rem; box-sizing: border-box; }
-  .ax { container: ax / inline-size; }
-  .ax__layout { display: grid; gap: 1.25rem; grid-template-columns: minmax(0, 1fr); align-items: start; }
+  /* ==========================================================================
+     Activity — crisp architectural calendar matrix + hairline ledger feed.
+     Matches Wedger's understated editorial design language (base.css / journal.html):
+     neutral surfaces, 1px hairline geometry, tabular figures, monochrome file-type
+     SVG icons (single source of truth in file-icons.js), neutral-grey activity
+     bars, and an unmistakable steel-blue range selection layer.
+     ========================================================================== */
 
-  /* Stacked (narrow container): the calendar takes the available width up to a sensible maximum and is CENTERED.
-     A grid item with only a max-width stretches to that width and sits at the start of its track, which is what pushed
-     it to the left; width + justify-self + auto margins keep it in the middle at every width and orientation. */
-  .ax-cal { width: 100%; max-width: 360px; justify-self: center; margin-inline: auto; }
+  .sf-activity {
+    --sel: #244880;
 
-  /* Calendar geometry is measured in pixels and container widths, never in rem: the reading font size (the root size) must
-     scale the calendar's TEXT, not its footprint. Side by side: a calendar column of 300-352px, and the feed still gets at
-     least ~30rem of its own (text-sized) room, so only the feed's share grows with the font. The switch point is a
-     CONTAINER width (this page's own pane), not the window, so it holds with the sidebar open or closed. */
-  @container ax (min-width: calc(352px + 1.75rem + 30rem)) {
-    .ax__layout { grid-template-columns: clamp(300px, 30cqi, 352px) minmax(0, 1fr); gap: 1.75rem; }
-    .ax-cal { position: sticky; top: .75rem; max-width: none; margin-inline: 0; justify-self: stretch; }
+    width: 100%;
+    max-width: none;
+    height: 100%;
+    min-height: 100%;
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
   }
 
-  /* ---------- calendar ---------- */
-  .ax-cal { --gap: 3px; container: cal / inline-size; position: relative; padding: 10px 10px 9px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
-  /* The heading keeps its full size. When it and the buttons cannot share a line (large text, narrow calendar) the buttons
-     drop to their own line, right-aligned, instead of squeezing the month name into an ellipsis. */
-  .ax-cal__nav { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem .3rem; margin-bottom: .65rem; }
-  .ax-cal__nav-btns { display: flex; align-items: center; gap: .3rem; margin-left: auto; }
+  html.dark-mode .sf-activity {
+    --sel: #7aa6f7;
+  }
 
-  /* The heading is a control, but it must not look like a big button: plain text, a small chevron, an underline on hover/focus. */
+  .ax { container: ax / inline-size; height: 100%; }
+
+  /* Stacked (< 860px pane): outer view scrolls; calendar and feed align to a centered measure up to 700px */
+  .ax__layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.4rem;
+    align-items: start;
+    padding: .6rem clamp(.75rem, 3vw, 1.5rem) 2.5rem;
+  }
+  .ax-cal, .ax-feed {
+    width: 100%;
+    max-width: 700px;
+    margin-inline: auto;
+  }
+
+  /* Side-by-side (>= 860px pane): calendar stays fixed on the left and fits the screen; ONLY the right feed scrolls */
+  @container ax (min-width: 860px) {
+    .ax__layout {
+      height: 100%;
+      overflow: hidden;
+      grid-template-columns: minmax(500px, 1.38fr) minmax(320px, 1fr);
+      column-gap: 0;
+      padding: 0;
+      align-items: stretch;
+    }
+    .ax-cal {
+      display: flex;
+      flex-direction: column;
+      width: auto;
+      max-width: none;
+      margin: .55rem 1.15rem .7rem clamp(.85rem, 1.8vw, 1.35rem);
+      height: calc(100% - 1.25rem);
+      max-height: 860px;
+      min-height: 0;
+    }
+    .ax-cal__head, .ax-cal__foot { flex: none; }
+    .ax-cal__grid {
+      flex: 1 1 auto;
+      min-height: 0;
+      grid-template-rows: auto repeat(var(--weeks, 5), minmax(0, 1fr));
+    }
+    .ax-day { min-height: 0; }
+    .ax-feed {
+      max-width: none;
+      margin-inline: 0;
+      height: 100%;
+      min-height: 0;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding: .55rem clamp(1rem, 2vw, 1.65rem) 2.5rem 1.25rem;
+      border-left: 1px solid var(--border);
+    }
+  }
+
+  /* ---------- calendar container ---------- */
+  .ax-cal {
+    container: cal / inline-size;
+    position: relative;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+
+  /* Clean single-tier header bar */
+  .ax-cal__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .45rem .65rem;
+    padding: 9px 13px;
+    border-bottom: 1px solid var(--border);
+  }
+
   .ax-cal__title {
-    flex: 1 1 auto; min-width: 0; max-width: 100%; display: inline-flex; align-items: center; justify-content: flex-start; gap: .4rem; margin: 0; padding: .2rem .3rem; border: 0; border-radius: var(--radius-sm);
-    background: transparent; color: var(--text); cursor: pointer; text-align: left;
-    font-family: var(--font-read); font-size: 1.15rem; font-weight: 650; letter-spacing: -.005em; line-height: 1.2;
+    flex: 0 1 auto;
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: .4rem;
+    margin: 0;
+    padding: 2px 6px;
+    margin-left: -6px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text);
+    cursor: pointer;
+    text-align: left;
+    font-family: var(--font-read);
+    font-size: 1.12rem;
+    font-weight: 650;
+    letter-spacing: -.015em;
+    line-height: 1.2;
+    transition: background-color .12s ease;
   }
   .ax-cal__title > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .ax-cal__title:hover > span:first-child, .ax-cal__title[aria-expanded="true"] > span:first-child { text-decoration: underline dotted; text-underline-offset: .22em; text-decoration-thickness: 1px; }
   .ax-cal__title:hover { background: var(--hover); }
-  .ax-cal__title:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
-  .ax-cal__chev { flex: none; width: .45rem; height: .45rem; margin-top: -.18rem; border-right: 2px solid var(--text-muted); border-bottom: 2px solid var(--text-muted); transform: rotate(45deg); transition: transform .15s ease; }
+  .ax-cal__title:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .ax-cal__chev {
+    flex: none;
+    width: .4rem; height: .4rem;
+    margin-top: -.14rem;
+    border-right: 1.6px solid var(--text-muted);
+    border-bottom: 1.6px solid var(--text-muted);
+    transform: rotate(45deg);
+    transition: transform .15s ease;
+  }
   .ax-cal__title[aria-expanded="true"] .ax-cal__chev { transform: rotate(225deg); margin-top: .12rem; }
-  .ax-cal .btn--small { min-width: 2.1rem; }
-  .ax-cal__grid { --cell: calc((100cqw - 6 * var(--gap)) / 7); display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: var(--gap); user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+
+  .ax-cal__controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-left: auto;
+  }
+
+  /* Flat, understated range presets (no pill bubbles) */
+  .ax-presets {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .ax-preset {
+    padding: 4px 7px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-muted);
+    font-family: var(--font-ui);
+    font-size: .78rem;
+    font-weight: 500;
+    line-height: 1.2;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color .12s ease, color .12s ease;
+  }
+  .ax-preset:hover { background: var(--hover); color: var(--text); }
+  .ax-preset:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .ax-preset[aria-pressed="true"] {
+    background: var(--selected);
+    color: var(--text);
+    font-weight: 600;
+  }
+
+  .ax-cal__sep {
+    width: 1px;
+    height: 16px;
+    background: var(--border);
+    flex: none;
+  }
+
+  /* Crisp segmented month stepper */
+  .ax-cal__nav-btns {
+    display: inline-flex;
+    align-items: stretch;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    overflow: hidden;
+    flex: none;
+  }
+  .ax-cal__nav-btn {
+    padding: 4px 9px;
+    border: 0;
+    border-right: 1px solid var(--border);
+    background: transparent;
+    color: var(--text);
+    font-family: var(--font-ui);
+    font-size: .78rem;
+    font-weight: 500;
+    line-height: 1.2;
+    cursor: pointer;
+    transition: background-color .12s ease;
+  }
+  .ax-cal__nav-btn:last-child { border-right: 0; }
+  .ax-cal__nav-btn:hover { background: var(--hover); }
+  .ax-cal__nav-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .ax-cal__nav-btn--arrow { padding-inline: 8px; font-size: .92rem; color: var(--text-muted); }
+  .ax-cal__nav-btn--arrow:hover { color: var(--text); }
+
+  /* ---------- hairline calendar matrix ---------- */
+  .ax-cal__grid {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 1px;
+    background: var(--border);
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    transform: translateX(var(--cal-swipe, 0px));
+    transition: transform .2s cubic-bezier(.22, 1, .36, 1);
+  }
+  .ax-cal__grid.is-month-swiping { transition: none; }
+  .ax-cal__grid.is-enter-next { animation: ax-cal-in-next .2s cubic-bezier(.22, 1, .36, 1); }
+  .ax-cal__grid.is-enter-prev { animation: ax-cal-in-prev .2s cubic-bezier(.22, 1, .36, 1); }
+  @keyframes ax-cal-in-next {
+    from { transform: translateX(26%); opacity: .65; }
+    to { transform: translateX(0); opacity: 1; }
+  }
+  @keyframes ax-cal-in-prev {
+    from { transform: translateX(-26%); opacity: .65; }
+    to { transform: translateX(0); opacity: 1; }
+  }
+  @media (hover: none), (pointer: coarse) {
+    .ax-cal__grid, .ax-day { touch-action: pan-y; }
+  }
   .ax-cal__row { display: contents; }
-  .ax-dow { padding: .15rem 0 .35rem; text-align: center; font-family: var(--font-read); font-size: .72rem; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--text-faint); }
+
+  .ax-dow {
+    padding: 6px 9px;
+    text-align: left;
+    background: var(--surface-2);
+    font-family: var(--font-ui);
+    font-size: .72rem;
+    font-weight: 650;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+  }
   .ax-dow__short { display: none; }
-  .ax-cell { min-width: 0; }
-  .ax-blank { pointer-events: none; }
 
-  /* One day: the activity fill rises from the bottom, full width, behind the date and the counts. */
+  .ax-cell { min-width: 0; background: var(--surface); }
+  .ax-blank { background: var(--surface-2); pointer-events: none; }
+
+  /* Spacious, razor-sharp calendar cell */
   .ax-day {
-    --fill: 0; --fill-color: transparent; --num: 1.12rem;
-    --shape: clamp(10px, calc((var(--cell) - 6px) / 3), 16px);                    /* three shapes + two gaps + the border fit in one row, whatever the font size */
-    position: relative; display: block; width: 100%; aspect-ratio: 1; padding: 0;
-    /* A square sized by the calendar's width. The only floor is what the (readable, unshrunk) date number, its today ring
-       and the count row need, so large text can make a cell a little taller than wide, never the old fixed 3.9rem. */
-    min-height: calc(var(--num) * 1.35 + var(--shape) + 8px); overflow: hidden; isolation: isolate;
-    font: inherit; color: var(--text); background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); cursor: pointer;
+    --fill: 0;
+    --fill-color: transparent;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    align-items: stretch;
+    gap: 6px;
+    width: 100%;
+    height: 100%;
+    min-height: 76px;
+    padding: 7px 9px 7px;
+    overflow: hidden;
+    isolation: isolate;
+    text-align: left;
+    font: inherit;
+    color: var(--text);
+    background: var(--surface);
+    border: 0;
+    border-radius: 0;
+    cursor: pointer;
     touch-action: manipulation;
+    transition: background-color .12s ease;
   }
-  .ax-day:hover { border-color: var(--border-strong); }
-  .ax-day:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; z-index: 3; }
+  .ax-day:hover { background: var(--hover); }
+  .ax-day:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; z-index: 3; }
 
-  .ax-day__fill { position: absolute; inset: auto 0 0 0; z-index: 0; height: calc(var(--fill) * 100%); background: var(--fill-color); border-top: 1px solid color-mix(in srgb, var(--fill-edge, var(--info)) 55%, transparent); transition: height .18s ease; }
-  /* Colour steps: quiet to busy. Blue-slate, not green: green is reserved for meaning elsewhere in Wedger. The darkest
-     step is still light enough for the date number (checked in tests/browser) in both themes. */
-  .ax-day.lv-1 { --fill-color: color-mix(in srgb, var(--info) 16%, var(--surface)); }
-  .ax-day.lv-2 { --fill-color: color-mix(in srgb, var(--info) 30%, var(--surface)); }
-  .ax-day.lv-3 { --fill-color: color-mix(in srgb, var(--info) 44%, var(--surface)); }
-  .ax-day.lv-4 { --fill-color: color-mix(in srgb, var(--info) 58%, var(--surface)); }
+  /* Neutral monochrome bottom-rising activity wash — never competes with selection colour */
+  .ax-day__fill {
+    position: absolute;
+    inset: auto 0 0 0;
+    z-index: 0;
+    height: calc(var(--fill) * 100%);
+    background: var(--fill-color);
+    pointer-events: none;
+    transition: height .18s ease;
+  }
+  .ax-day.lv-1 { --fill-color: color-mix(in srgb, var(--text) 6%, var(--surface)); }
+  .ax-day.lv-2 { --fill-color: color-mix(in srgb, var(--text) 11%, var(--surface)); }
+  .ax-day.lv-3 { --fill-color: color-mix(in srgb, var(--text) 17%, var(--surface)); }
+  .ax-day.lv-4 { --fill-color: color-mix(in srgb, var(--text) 23%, var(--surface)); }
 
-  /* The date number: larger, bolder, centred in the cell. A soft halo keeps it readable on every fill. */
+  html.dark-mode .ax-day.lv-1 { --fill-color: color-mix(in srgb, var(--text) 6%, var(--surface)); }
+  html.dark-mode .ax-day.lv-2 { --fill-color: color-mix(in srgb, var(--text) 11%, var(--surface)); }
+  html.dark-mode .ax-day.lv-3 { --fill-color: color-mix(in srgb, var(--text) 16%, var(--surface)); }
+  html.dark-mode .ax-day.lv-4 { --fill-color: color-mix(in srgb, var(--text) 22%, var(--surface)); }
+
+  /* Date number: aligned flush-left on the same Swiss grid axis as weekday labels & file icons */
   .ax-day__num {
-    position: absolute; inset: 0 0 calc(var(--shape) + 3px) 0; z-index: 2; display: grid; place-items: center; pointer-events: none;   /* centred above the count row */
-    font-family: var(--font-read); font-size: var(--num); font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums;
-    text-shadow: 0 0 .22rem var(--surface), 0 0 .12rem var(--surface);
+    position: relative;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    min-height: 1.55em;
+    pointer-events: none;
+    font-family: var(--font-read);
+    font-size: 1rem;
+    font-weight: 700;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
   }
-  .ax-day__num > span { display: grid; place-items: center; border-radius: 999px; }
-  /* Today: a ring round the number (not a filled disc, which would look like a Timeclock circle). It stays small
-     enough that, centred, it never reaches the count shapes along the bottom of the cell. */
-  .ax-day.is-today .ax-day__num > span { min-width: 1.35em; height: 1.35em; box-shadow: 0 0 0 2px var(--text); }
+  .ax-day__num > span {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-start;
+  }
+  .ax-day:not(.has-records):not(.is-today) .ax-day__num { color: var(--text-muted); font-weight: 500; }
+  .ax-day.is-today .ax-day__num > span {
+    justify-content: center;
+    min-width: 1.65em;
+    height: 1.65em;
+    margin: -.1em 0 -.1em -.32em;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--accent-contrast);
+    font-weight: 700;
+  }
 
-  /* Format counts: one shape per format that has records that day. Same size, same colours; only the shape differs. */
-  .ax-day__fmts { position: absolute; left: 0; right: 0; bottom: 2px; z-index: 2; display: flex; flex-wrap: nowrap; justify-content: center; align-items: center; gap: 1px; padding: 0; pointer-events: none; }
+  /* Per-format counts: monochrome file-type SVG icon (same as sidebar Files) + tabular count */
+  .ax-day__fmts {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 9px;
+    pointer-events: none;
+  }
   .ax-fmt {
-    --n: 1; display: inline-grid; place-items: center; flex: none; width: var(--shape, .92rem); height: var(--shape, .92rem);
-    background: var(--text); color: var(--bg); font-family: var(--font-ui); font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; letter-spacing: -.02em;
-    font-size: calc(var(--shape, .92rem) * .68); overflow: hidden; white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-family: var(--font-read);
+    font-size: 13px;
+    font-weight: 650;
+    line-height: 1.15;
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+    white-space: nowrap;
   }
-  .ax-fmt[data-digits="2"] { font-size: calc(var(--shape, .92rem) * .54); }
-  .ax-fmt[data-digits="3"] { font-size: calc(var(--shape, .92rem) * .42); letter-spacing: -.06em; }
-  .ax-fmt[data-digits="4"], .ax-fmt[data-digits="5"] { font-size: calc(var(--shape, .92rem) * .32); letter-spacing: -.08em; }
-  .ax-fmt--journal { border-radius: 2px; }                                                        /* square */
-  .ax-fmt--timeclock { border-radius: 50%; }                                                      /* circle */
-  .ax-fmt--timedot { border-radius: 0; clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); }   /* hexagon */
+  .ax-fmt__icon {
+    width: 13px;
+    height: 13px;
+    vertical-align: 0;
+    color: var(--text);
+    opacity: .84;
+  }
 
-  /* Selection: an outline round every selected day (solid ends, a lighter line between), plus fine diagonal stripes so
-     it never depends on colour alone. A drag in progress shows the same thing dashed until you let go. */
+  /* Authoritative steel-blue selection band: every day in the range (start, middle, end) carries
+     a clear tinted wash + continuous top/bottom rails so selection pops even over busy lv-4 fills. */
   .ax-day.in-range::after, .ax-day.in-preview::after {
-    content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none; border-radius: inherit;
-    background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--text) 13%, transparent) 0 2px, transparent 2px 7px);
-    box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--text) 62%, transparent);
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+    background: color-mix(in srgb, var(--sel) 15%, transparent);
+    box-shadow:
+      inset 0 3px 0 0 var(--sel),
+      inset 0 -2px 0 0 var(--sel);
   }
-  .ax-day.is-range-start::after, .ax-day.is-range-end::after { box-shadow: inset 0 0 0 3px var(--text); }
-  .ax-day.in-preview::after { box-shadow: inset 0 0 0 2px var(--text); }
-  .ax-day.in-preview:not(.in-range)::after { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--text) 18%, transparent) 0 2px, transparent 2px 6px); }
-  .ax-cal__grid.is-previewing .ax-day.in-range:not(.in-preview)::after { opacity: .35; }       /* the old range recedes while a new one is being dragged */
-  .ax-cal__grid.is-dragging { cursor: grabbing; }
-  .ax-cal__grid.is-dragging .ax-day { cursor: grabbing; }
+  .ax-day.is-range-start::after {
+    background: color-mix(in srgb, var(--sel) 20%, transparent);
+    box-shadow:
+      inset 0 3px 0 0 var(--sel),
+      inset 0 -2px 0 0 var(--sel),
+      inset 3px 0 0 0 var(--sel);
+  }
+  .ax-day.is-range-end::after {
+    background: color-mix(in srgb, var(--sel) 20%, transparent);
+    box-shadow:
+      inset 0 3px 0 0 var(--sel),
+      inset 0 -2px 0 0 var(--sel),
+      inset -3px 0 0 0 var(--sel);
+  }
+  .ax-day.is-range-start.is-range-end::after {
+    background: color-mix(in srgb, var(--sel) 19%, transparent);
+    box-shadow: inset 0 0 0 2.5px var(--sel);
+  }
+  .ax-day.in-preview::after {
+    background: color-mix(in srgb, var(--sel) 17%, transparent);
+    box-shadow:
+      inset 0 3px 0 0 var(--sel),
+      inset 0 -2px 0 0 var(--sel);
+  }
+  html.dark-mode .ax-day.in-range::after { background: color-mix(in srgb, var(--sel) 17%, transparent); }
+  html.dark-mode .ax-day.is-range-start::after,
+  html.dark-mode .ax-day.is-range-end::after { background: color-mix(in srgb, var(--sel) 22%, transparent); }
+  html.dark-mode .ax-day.in-preview::after { background: color-mix(in srgb, var(--sel) 19%, transparent); }
+  .ax-cal__grid.is-previewing .ax-day.in-range:not(.in-preview)::after { opacity: .28; }
+  .ax-cal__grid.is-dragging, .ax-cal__grid.is-dragging .ax-day { cursor: grabbing; }
 
-  .ax-cal__sel { display: flex; align-items: center; gap: .5rem; min-height: 2rem; margin: .65rem 0 0; font-size: .85rem; color: var(--text-muted); }
-  .ax-cal__sel[hidden] { display: none; }
-  .ax-cal__sel b { color: var(--text); font-weight: 650; }
-  .ax-cal__sel .btn { margin-left: auto; }
+  /* Quiet footer bar: flat inline format filter toggles */
+  .ax-cal__foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 6px 12px;
+    padding: 8px 13px;
+    background: var(--surface-2);
+    border-top: 1px solid var(--border);
+  }
 
-  /* ---------- key ---------- */
-  .ax-key { margin-top: .7rem; padding-top: .65rem; border-top: 1px solid var(--border); font-size: .8rem; color: var(--text-muted); }
-  .ax-key__formats { display: flex; flex-wrap: wrap; gap: .3rem .9rem; margin: 0; padding: 0; list-style: none; }
-  .ax-key__formats li { display: inline-flex; align-items: center; gap: .35rem; }
-  .ax-key__formats .ax-fmt { --shape: 1rem; }
-  .ax-key summary { display: inline-flex; align-items: center; gap: .35rem; margin-top: .5rem; padding: .25rem 0; cursor: pointer; font-weight: 600; color: var(--text); list-style: none; border-radius: var(--radius-sm); }
-  .ax-key summary::-webkit-details-marker { display: none; }
-  .ax-key summary::before { content: ""; width: .4rem; height: .4rem; border-right: 2px solid var(--text-muted); border-bottom: 2px solid var(--text-muted); transform: rotate(-45deg); transition: transform .15s ease; }
-  .ax-key details[open] summary::before { transform: rotate(45deg); }
-  .ax-key summary:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-  .ax-key__body p { margin: .35rem 0 0; line-height: 1.45; }
-  .ax-key__scale { display: flex; align-items: stretch; gap: 3px; margin: .5rem 0 .15rem; }
-  .ax-key__step { flex: 1; min-width: 0; text-align: center; }
-  .ax-key__swatch { position: relative; display: block; height: 2rem; overflow: hidden; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); }
-  .ax-key__swatch > i { position: absolute; inset: auto 0 0 0; height: calc(var(--fill) * 100%); background: var(--fill-color); border-top: 1px solid color-mix(in srgb, var(--info) 55%, transparent); }
-  .ax-key__step small { display: block; margin-top: .2rem; font-size: .7rem; color: var(--text-faint); }
-  .lv-1 { --fill-color: color-mix(in srgb, var(--info) 16%, var(--surface)); }
-  .lv-2 { --fill-color: color-mix(in srgb, var(--info) 30%, var(--surface)); }
-  .lv-3 { --fill-color: color-mix(in srgb, var(--info) 44%, var(--surface)); }
-  .lv-4 { --fill-color: color-mix(in srgb, var(--info) 58%, var(--surface)); }
-
-  /* Dark theme: the same steps, but lighter text sits on the fill, so the fill is kept darker (every step passes 4.5:1 for the date number). */
-  html.dark-mode .lv-1 { --fill-color: color-mix(in srgb, var(--info) 12%, var(--surface)); }
-  html.dark-mode .lv-2 { --fill-color: color-mix(in srgb, var(--info) 20%, var(--surface)); }
-  html.dark-mode .lv-3 { --fill-color: color-mix(in srgb, var(--info) 28%, var(--surface)); }
-  html.dark-mode .lv-4 { --fill-color: color-mix(in srgb, var(--info) 36%, var(--surface)); }
+  .ax-key__formats {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .ax-key__formats li { display: inline-flex; }
+  .ax-key__toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 7px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text);
+    font-family: var(--font-ui);
+    font-size: .8rem;
+    font-weight: 500;
+    line-height: 1.25;
+    cursor: pointer;
+    transition: background-color .12s ease, color .12s ease, opacity .12s ease;
+  }
+  .ax-key__icon {
+    width: 14px;
+    height: 14px;
+    vertical-align: 0;
+    color: var(--text);
+    opacity: .84;
+  }
+  .ax-key__toggle:hover { background: var(--hover); color: var(--text); }
+  .ax-key__toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .ax-key__toggle[aria-pressed="false"] { opacity: .42; }
+  .ax-key__toggle[aria-pressed="false"] > span:last-child { text-decoration: line-through; }
 
   /* ---------- month / year picker ---------- */
-  .ax-picker { position: absolute; left: .6rem; right: .6rem; top: 3.2rem; z-index: 6; padding: .6rem; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow); }
+  .ax-picker {
+    position: absolute;
+    left: 12px;
+    top: 48px;
+    width: min(296px, calc(100% - 24px));
+    z-index: 6;
+    padding: .75rem;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+  }
   .ax-picker[hidden] { display: none; }
   .ax-picker__year { display: flex; align-items: center; gap: .35rem; margin-bottom: .5rem; }
   .ax-picker__year .input { flex: 1; min-width: 0; text-align: center; font-weight: 650; font-variant-numeric: tabular-nums; -moz-appearance: textfield; appearance: textfield; }
   .ax-picker__year .input::-webkit-outer-spin-button, .ax-picker__year .input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
-  .ax-picker__year .btn { min-width: 2.6rem; min-height: 2.4rem; }
+  .ax-picker__year .btn { min-width: 2.3rem; min-height: 2.2rem; }
   .ax-picker__months { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .3rem; }
-  .ax-picker__month { position: relative; min-height: 2.6rem; padding: .3rem .2rem; font: inherit; font-weight: 600; color: var(--text); background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); cursor: pointer; }
+  .ax-picker__month {
+    position: relative; min-height: 2.4rem; padding: .25rem .2rem;
+    font: inherit; font-weight: 550; color: var(--text);
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); cursor: pointer;
+    transition: background-color .12s ease, border-color .12s ease;
+  }
   .ax-picker__month:hover { background: var(--hover); border-color: var(--border-strong); }
-  .ax-picker__month:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
-  .ax-picker__month[aria-current="date"] { box-shadow: inset 0 0 0 2px var(--text-faint); }
+  .ax-picker__month:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .ax-picker__month[aria-current="date"] { box-shadow: inset 0 0 0 1.5px var(--accent); }
   .ax-picker__month[aria-pressed="true"] { background: var(--primary); color: var(--primary-contrast); border-color: var(--primary); }
-  .ax-picker__month.has-records::after { content: ""; position: absolute; top: .3rem; right: .3rem; width: .38rem; height: .38rem; border-radius: 50%; background: var(--info); box-shadow: 0 0 0 1px var(--surface); }
-  .ax-picker__hint { margin: .5rem 0 0; font-size: .75rem; color: var(--text-faint); }
+  .ax-picker__month.has-records::after {
+    content: ""; position: absolute; top: .28rem; right: .28rem; width: .35rem; height: .35rem;
+    border-radius: 50%; background: var(--info);
+  }
+  .ax-picker__month[aria-pressed="true"].has-records::after { background: var(--primary-contrast); opacity: .88; }
+  .ax-picker__hint { margin: .5rem 0 0; font-size: .74rem; color: var(--text-faint); }
 
-  @container cal (max-width: 17rem) {
+  /* Compact calendar container (< 440px, phones): crisp tighter cells with zero clipping */
+  @container cal (max-width: 439px) {
+    .ax-cal__head { padding: 8px 10px; gap: 6px; }
+    .ax-cal__title { font-size: 1.04rem; }
+    .ax-cal__sep { display: none; }
+    .ax-cal__controls { width: 100%; justify-content: space-between; gap: 6px; }
+    .ax-dow { padding: 5px 4px; text-align: center; font-size: .66rem; }
+    .ax-day { min-height: 58px; padding: 5px 4px 5px; gap: 4px; }
+    .ax-day__num { justify-content: center; font-size: .86rem; min-height: 1.5em; }
+    .ax-day__num > span { justify-content: center; }
+    .ax-day.is-today .ax-day__num > span { min-width: 1.55em; height: 1.55em; margin: 0; }
+    .ax-day__fmts { justify-content: center; gap: 2px 4px; }
+    .ax-fmt { gap: 2px; font-size: 10.5px; }
+    .ax-fmt__icon { width: 10.5px; height: 10.5px; }
+    .ax-cal__foot { padding: 7px 10px; }
+  }
+  @container cal (max-width: 310px) {
     .ax-dow__long { display: none; }
     .ax-dow__short { display: inline; }
-  }
-  @container cal (max-width: 300px) {                              /* a very narrow phone: tighter gaps only. Text and cell shape are untouched. */
-    .ax-cal__grid { --gap: 2px; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .ax-day__fill, .ax-cal__chev, .ax-key summary::before { transition: none; }
+    .ax-day { padding: 4px 2px 4px; }
+    .ax-day__fmts { gap: 1px 2px; }
+    .ax-fmt { gap: 1.5px; font-size: 9px; }
+    .ax-fmt__icon { width: 8.5px; height: 8.5px; }
   }
 
-  /* ---------- feed ---------- */
-  .ax-feed { min-width: 0; }
-  .ax-meta { margin: 0 0 .5rem; font-family: var(--font-read); font-size: .85rem; color: var(--text-muted); }
+  @media (prefers-reduced-motion: reduce) {
+    .ax-day, .ax-day__fill, .ax-cal__chev, .ax-rec, .ax-preset, .ax-key__toggle, .ax-cal__nav-btn, .ax-cal__grid { transition: none; animation: none; }
+  }
+
+  /* ---------- ledger-style feed column (matches journal.html: hairlines, not cards) ---------- */
+  .ax-feed { min-width: 0; font-family: var(--font-read); }
+
+  /* Subtle live running-session strip */
+  .ax-live { display: flex; flex-direction: column; gap: .4rem; margin-bottom: .9rem; }
+  .ax-live[hidden] { display: none; }
+  .ax-live__card {
+    display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .65rem;
+    width: 100%; padding: 8px 12px; text-align: left; font: inherit; color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition: background-color .12s ease, border-color .12s ease;
+  }
+  .ax-live__card:hover { background: var(--hover); border-color: var(--border-strong); border-left-color: var(--accent); }
+  .ax-live__card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .ax-live__dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
+  .ax-live__title { font-weight: 600; font-size: .9rem; }
+  .ax-live__file { font-size: .76rem; color: var(--text-faint); }
+  .ax-live__time { margin-left: auto; font-variant-numeric: tabular-nums; font-weight: 650; font-size: .86rem; color: var(--accent); }
+  .ax-live__time small { font-weight: 450; color: var(--text-muted); margin-left: .25rem; }
+
+  /* Quiet feed summary bar */
+  .ax-feed__bar {
+    display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+    gap: .3rem .75rem;
+    padding-bottom: .55rem;
+    margin-bottom: .55rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .ax-meta { margin: 0; font-size: .86rem; font-weight: 600; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+  .ax-meta__sub {
+    display: inline-flex; flex-wrap: wrap; align-items: center; gap: .6rem;
+    margin: 0; font-size: .76rem; color: var(--text-faint); font-variant-numeric: tabular-nums;
+  }
+  .ax-meta__sub[hidden] { display: none; }
+  .ax-meta__pill { display: inline-flex; align-items: center; gap: 4px; }
+  .ax-meta__icon { width: 13px; height: 13px; vertical-align: 0; color: var(--text-muted); }
+
+  .ax-feed .tv-chips { margin-bottom: .65rem; }
+
   .ax-notices { display: flex; flex-direction: column; gap: .5rem; margin-bottom: .75rem; }
   .ax-notices .banner { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .75rem; margin: 0; }
-  .ax-notices .banner > span { flex: 1 1 16rem; min-width: 0; }
+  .ax-notices .banner > span { flex: 1 1 14rem; min-width: 0; }
   .ax-notices .banner__actions { display: flex; gap: .4rem; }
-  .ax-group { margin-bottom: 1.1rem; }
-  .ax-group__head { position: sticky; top: 0; z-index: 2; display: flex; align-items: baseline; gap: .6rem; padding: .5rem .5rem .4rem; background: var(--bg); border-bottom: 1px solid var(--border-strong); }
-  .ax-group__date { margin: 0; font-family: var(--font-read); font-size: .98rem; font-weight: 650; }
-  .ax-group__count { font-size: .8rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
-  .ax-group.is-selected .ax-group__head { border-bottom: 2px solid var(--text); }
-  .ax-sub { margin: 0; padding: .6rem .5rem .15rem; font-size: .7rem; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: var(--text-faint); }
-  .ax-list { margin: 0; padding: 0; list-style: none; }
-  .ax-attn .ax-group__head { border-bottom-color: var(--danger); }
 
-  .ax-rec {
-    display: grid; grid-template-columns: 4.6rem minmax(0, 1fr) auto; column-gap: .85rem; align-items: start;
-    width: 100%; padding: .65rem .5rem; text-align: left; font: inherit; color: var(--text);
-    background: transparent; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; cursor: pointer;
+  /* Day groups: clean sticky ledger header + hairline rows */
+  .ax-group { margin-bottom: 1.4rem; }
+  .ax-group__head {
+    position: sticky; top: 0; z-index: 2;
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem .6rem;
+    padding: .5rem 0 .4rem;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border-strong);
   }
-  .ax-rec:hover { background: var(--hover); }
-  .ax-rec:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
-  .ax-rec.is-problem { box-shadow: inset 3px 0 0 var(--danger); }
-  .ax-rec__when { display: block; font-size: .8rem; line-height: 1.35; color: var(--text-muted); font-variant-numeric: tabular-nums; }
-  .ax-rec__when b { display: block; font-size: .9rem; font-weight: 600; color: var(--text); }
-  .ax-rec__when.is-none { font-size: .72rem; color: var(--text-faint); padding-top: .15rem; }
-  .ax-rec__main { display: block; min-width: 0; }
-  .ax-rec__title { display: flex; align-items: center; gap: .5rem; min-width: 0; font-family: var(--font-read); font-weight: 600; }
-  .ax-rec__title > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .ax-rec__title.is-empty > span:first-child { font-weight: 400; font-style: italic; color: var(--text-faint); }
-  .ax-rec__line { display: block; margin-top: .1rem; font-size: .84rem; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .ax-rec__problem { display: block; margin-top: .15rem; font-size: .8rem; color: var(--danger); }
-  .ax-posts { display: block; max-width: 30rem; margin-top: .2rem; }
-  .ax-post { display: flex; justify-content: space-between; gap: 1rem; font-size: .84rem; color: var(--text-muted); }
-  .ax-post__acct { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .ax-post__amt { white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .ax-post__amt.is-neg { color: var(--neg); }
-  .ax-post--more { font-size: .78rem; color: var(--text-faint); }
-  .ax-rec__src { display: flex; align-items: center; gap: .35rem; margin-top: .35rem; font-size: .76rem; color: var(--text-faint); }
-  .ax-rec__src .file-icon, .ax-rec__src .file-icon-fallback { width: .95rem; height: .95rem; flex: none; }
-  .ax-rec__amount { display: block; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .ax-rec__amount b { display: block; font-weight: 600; }
-  .ax-rec__amount small { display: block; font-size: .74rem; color: var(--text-faint); }
-  .ax-more { display: block; margin: .5rem auto 0; }
+  .ax-group__date {
+    margin: 0; font-size: .88rem; font-weight: 650;
+    color: var(--text); letter-spacing: -.005em;
+  }
+  .ax-group__tag {
+    font-family: var(--font-ui); font-size: .72rem; font-weight: 600;
+    color: var(--accent); text-transform: uppercase; letter-spacing: .04em;
+  }
+  .ax-group__count { margin-left: auto; font-size: .75rem; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+  .ax-group.is-selected .ax-group__head { border-bottom: 2px solid var(--sel); }
+  .ax-attn .ax-group__head { border-bottom-color: var(--danger); }
+  .ax-attn .ax-group__date { color: var(--danger); }
 
-  .ax-state { padding: 2.5rem 1rem; text-align: center; font-family: var(--font-read); color: var(--text-muted); }
-  .ax-state p { margin: 0 0 .75rem; }
+  .ax-list { margin: 0; padding: 0; list-style: none; }
+
+  .ax-sub {
+    margin: 0; padding: .5rem 0 .2rem;
+    font-family: var(--font-ui); font-size: .66rem; font-weight: 600;
+    letter-spacing: .07em; text-transform: uppercase;
+    color: var(--text-faint);
+  }
+
+  /* Clean hairline row (consistent with journal.html — file-type SVG sits with source filename) */
+  .ax-rec {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 12px;
+    align-items: start;
+    width: 100%;
+    padding: .68rem .4rem;
+    text-align: left;
+    font: inherit;
+    color: var(--text);
+    background: transparent;
+    border: 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+    border-radius: 0;
+    cursor: pointer;
+    transition: background-color .12s ease;
+  }
+  .ax-rec--no-amt { grid-template-columns: minmax(0, 1fr); }
+  .ax-rec:hover { background: var(--hover); }
+  .ax-rec:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .ax-rec.is-problem { box-shadow: inset 2.5px 0 0 var(--danger); padding-left: .65rem; }
+
+  .ax-rec__main { display: block; min-width: 0; }
+  .ax-rec__title {
+    display: flex; align-items: baseline; gap: .5rem; min-width: 0;
+    font-weight: 600; font-size: .94rem; line-height: 1.35;
+  }
+  .ax-rec__title > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ax-rec__title.is-empty > span:first-child { font-weight: 450; font-style: italic; color: var(--text-faint); }
+  .ax-rec .tv-status--running {
+    font-family: var(--font-ui);
+    font-size: .7rem;
+    font-weight: 600;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    color: var(--accent);
+  }
+
+  .ax-rec__time {
+    display: block;
+    margin-top: 2px;
+    font-size: .78rem;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .ax-rec__line {
+    display: block;
+    margin-top: 2px;
+    font-size: .83rem;
+    line-height: 1.4;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ax-rec__problem { display: block; margin-top: 3px; font-size: .78rem; color: var(--danger); }
+
+  .ax-posts { display: block; width: 100%; margin-top: 4px; }
+  .ax-post {
+    display: flex; justify-content: space-between; gap: 1rem;
+    font-size: .85rem; line-height: 1.45; color: var(--text-muted);
+  }
+  .ax-post__acct { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ax-post__amt { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--text); }
+  .ax-post__amt.is-neg { color: var(--neg); }
+  .ax-post--more { font-size: .76rem; color: var(--text-faint); margin-top: 2px; }
+
+  .ax-rec__src {
+    display: flex; align-items: center; gap: 5px;
+    margin-top: 5px;
+    font-family: var(--font-ui); font-size: .75rem; color: var(--text-muted);
+  }
+  .ax-rec__src .file-icon, .ax-rec__src .file-icon-fallback { width: .95rem; height: .95rem; flex: none; vertical-align: 0; }
+
+  .ax-rec__amount {
+    display: block; text-align: right; font-variant-numeric: tabular-nums;
+    white-space: nowrap; padding-top: 1px;
+  }
+  .ax-rec__amount b { display: block; font-size: .92rem; font-weight: 600; color: var(--text); }
+  .ax-rec__amount small { display: block; font-size: .72rem; color: var(--text-faint); }
+
+  .ax-hl { background: var(--warn-soft); color: var(--text); border-radius: 2px; padding: 0 1px; }
+  .ax-more { display: block; margin: .75rem auto .25rem; }
+
+  .ax-state {
+    padding: 2.5rem 1.25rem; text-align: center;
+    border: 1px dashed var(--border-strong); border-radius: var(--radius);
+    color: var(--text-muted);
+  }
+  .ax-state p { margin: 0 0 .85rem; line-height: 1.5; }
   .ax-state__actions { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: center; }
   .ax-state .spinner { margin: 0 auto .75rem; }
 
@@ -221,28 +700,34 @@
   .ax-files { display: flex; flex-direction: column; max-height: 11rem; overflow: auto; }
   .ax-files .menubar__check { overflow-wrap: anywhere; }
 
-  @container ax (max-width: 34rem) {
-    .ax-rec { grid-template-columns: 3.9rem minmax(0, 1fr); column-gap: .65rem; }
-    .ax-rec__amount { grid-column: 2; text-align: left; margin-top: .2rem; }
+  @container ax (max-width: 420px) {
+    .ax-rec { grid-template-columns: minmax(0, 1fr); padding: .62rem .25rem; }
+    .ax-rec__amount { text-align: left; margin-top: 3px; }
     .ax-rec__amount b, .ax-rec__amount small { display: inline; }
     .ax-rec__amount small { margin-left: .4rem; }
   }
 </style>
 <div class="ax" data-slot="ax">
-  <!--<h1 class="sf__title">Activity</h1>
-  <p class="sf__subtitle">Everything you've recorded, across all your journals, timeclock and timedot files. Pick days on the calendar to narrow the list, and open any record to jump to it.</p>-->
-
   <div class="ax__layout">
     <section class="ax-cal" aria-label="Calendar" data-slot="cal">
-      <div class="ax-cal__nav">
+      <div class="ax-cal__head">
         <button class="ax-cal__title" type="button" id="ax-cal-title" data-act="picker" aria-haspopup="dialog" aria-expanded="false"
           aria-controls="ax-picker" title="Choose a month and year"><span data-slot="cal-title"></span><span class="ax-cal__chev" aria-hidden="true"></span></button>
-        <div class="ax-cal__nav-btns">
-          <button class="btn btn--small btn--ghost" type="button" data-act="today" title="Go to this month">Today</button>
-          <button class="btn btn--small" type="button" data-act="prev" aria-label="Previous month">‹</button>
-          <button class="btn btn--small" type="button" data-act="next" aria-label="Next month">›</button>
+        <div class="ax-cal__controls">
+          <div class="ax-presets" role="group" aria-label="Quick date ranges" data-slot="presets">
+            <button class="ax-preset" type="button" data-preset="this-week" aria-pressed="false">Week</button>
+            <button class="ax-preset" type="button" data-preset="this-month" aria-pressed="false">Month</button>
+            <button class="ax-preset" type="button" data-preset="last-30" aria-pressed="false">30d</button>
+          </div>
+          <span class="ax-cal__sep" aria-hidden="true"></span>
+          <div class="ax-cal__nav-btns" role="group" aria-label="Month navigation">
+            <button class="ax-cal__nav-btn ax-cal__nav-btn--arrow" type="button" data-act="prev" aria-label="Previous month">‹</button>
+            <button class="ax-cal__nav-btn" type="button" data-act="today" title="Go to this month">Today</button>
+            <button class="ax-cal__nav-btn ax-cal__nav-btn--arrow" type="button" data-act="next" aria-label="Next month">›</button>
+          </div>
         </div>
       </div>
+
       <p class="sr-only" role="status" aria-live="polite" data-slot="cal-status"></p>
 
       <div class="ax-picker" id="ax-picker" role="dialog" aria-label="Choose a month and year" data-slot="picker" hidden>
@@ -256,34 +741,19 @@
       </div>
 
       <div class="ax-cal__grid" data-slot="grid" role="grid" aria-labelledby="ax-cal-title" aria-multiselectable="true"></div>
-      <p class="ax-cal__sel" data-slot="cal-sel" hidden></p>
 
-      <div class="ax-key" data-slot="key" aria-label="Key to the calendar">
-        <ul class="ax-key__formats" aria-label="Record formats">
-          <li><span class="ax-fmt ax-fmt--journal" data-digits="1" aria-hidden="true">n</span> Journal</li>
-          <li><span class="ax-fmt ax-fmt--timeclock" data-digits="1" aria-hidden="true">n</span> Timeclock</li>
-          <li><span class="ax-fmt ax-fmt--timedot" data-digits="1" aria-hidden="true">n</span> Timedot</li>
-        </ul>
-        <details>
-          <summary>What the numbers and colours mean</summary>
-          <div class="ax-key__body">
-            <p>Each shape holds the exact number of records of that format on that day (square, circle and hexagon). A format with no records that day isn't shown, and there is no combined total.</p>
-            <div class="ax-key__scale" role="img" aria-label="Fill from quiet to busy: a short, light fill up to a full, deeper one">
-              <span class="ax-key__step lv-1"><span class="ax-key__swatch" style="--fill:.22"><i></i></span><small>Quiet</small></span>
-              <span class="ax-key__step lv-2"><span class="ax-key__swatch" style="--fill:.45"><i></i></span><small></small></span>
-              <span class="ax-key__step lv-3"><span class="ax-key__swatch" style="--fill:.7"><i></i></span><small></small></span>
-              <span class="ax-key__step lv-4"><span class="ax-key__swatch" style="--fill:1"><i></i></span><small>Busy</small></span>
-            </div>
-            <p>The shaded fill rises from the bottom of the day. Taller and deeper means more records (all formats together), compared with the busier days of the month shown. An empty day has no fill. Filters and search change what is counted.</p>
-            <p>An outlined day is part of the selected dates. Drag across days, or use Shift-click or Ctrl/Cmd-click to extend. The selection is the From and To date in Filters.</p>
-          </div>
-        </details>
+      <div class="ax-cal__foot" data-slot="key" aria-label="Record format filters">
+        <ul class="ax-key__formats" aria-label="Record formats" data-slot="fmt-toggles"></ul>
       </div>
     </section>
 
     <section class="ax-feed" aria-label="Records">
       <div class="ax-notices" data-slot="notices"></div>
-      <p class="ax-meta" data-slot="meta" role="status"></p>
+      <div class="ax-live" data-slot="live" hidden></div>
+      <div class="ax-feed__bar">
+        <p class="ax-meta" data-slot="meta" role="status"></p>
+        <div class="ax-meta__sub" data-slot="meta-sub" hidden></div>
+      </div>
       <div class="tv-chips" data-slot="chips" hidden></div>
       <div data-slot="feed"></div>
       <div class="ax-state" data-slot="state" hidden></div>

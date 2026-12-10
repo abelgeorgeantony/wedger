@@ -1,0 +1,234 @@
+<style>
+  .cs-head { display: flex; align-items: center; gap: .55rem; margin-bottom: .35rem; }
+  .cs-head .dialog__title { margin: 0; }
+  .cs-back { margin-left: -.35rem; }
+  .cs-sub { font-family: var(--font-read); color: var(--text-muted); font-size: .9rem; line-height: 1.5; margin: 0 0 1.05rem; }
+
+  .cs-loading { display: flex; align-items: center; gap: .75rem; padding: 1.5rem 0; font-family: var(--font-read); color: var(--text-muted); }
+
+  .cs-err { margin-top: .75rem; }
+  .cs-info { margin-bottom: .85rem; }
+  .cs-foot-note { margin-right: auto; font-size: .8rem; color: var(--text-faint); font-family: var(--font-read); }
+
+  .cs-token-row { display: flex; gap: .4rem; align-items: center; }
+  .cs-token-row .input { flex: 1; min-width: 0; font-family: var(--font-raw); font-size: .88rem; }
+
+  .cs-remember {
+    display: flex; align-items: center; gap: .5rem; margin-top: .55rem;
+    font-family: var(--font-read); font-size: .84rem; color: var(--text-muted); cursor: pointer; user-select: none;
+  }
+  .cs-remember input { margin: 0; }
+
+  .cs-guide {
+    margin-top: .85rem; padding: .7rem .85rem;
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm);
+    font-family: var(--font-read); font-size: .84rem; color: var(--text-muted);
+  }
+  .cs-guide summary { cursor: pointer; font-weight: 600; color: var(--text); user-select: none; }
+  .cs-guide__body { margin-top: .6rem; line-height: 1.5; }
+  .cs-guide__body ol { margin: .35rem 0 0 1.2rem; padding: 0; }
+  .cs-guide__body li { margin-bottom: .4rem; }
+  .cs-guide__body li:last-child { margin-bottom: 0; }
+  .cs-guide__link {
+    display: inline-flex; align-items: center; gap: .3rem;
+    color: var(--accent); font-weight: 600; text-decoration: none;
+  }
+  .cs-guide__link:hover { text-decoration: underline; }
+  .cs-guide__classic { margin-top: .55rem; padding-top: .55rem; border-top: 1px solid var(--border); font-size: .8rem; }
+  .cs-guide__classic summary { font-weight: 550; color: var(--text-muted); }
+
+  .cs-who {
+    display: flex; align-items: center; gap: .7rem;
+    padding: .55rem .75rem; margin-bottom: .9rem;
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  }
+  .cs-who__avatar {
+    width: 2rem; height: 2rem; border-radius: 50%; overflow: hidden; flex: none;
+    background: var(--selected); display: inline-flex; align-items: center; justify-content: center;
+    font-weight: 650; font-size: .9rem;
+  }
+  .cs-who__avatar img { width: 100%; height: 100%; object-fit: cover; }
+  .cs-who__meta { flex: 1; min-width: 0; line-height: 1.25; }
+  .cs-who__name { font-family: var(--font-read); font-weight: 650; font-size: .9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cs-who__sub { font-family: var(--font-ui); font-size: .76rem; color: var(--text-muted); }
+
+  .cs-repo-toolbar { display: flex; gap: .45rem; align-items: center; margin-bottom: .45rem; }
+  .cs-repo-toolbar .input { flex: 1; min-width: 0; }
+  .cs-repolist {
+    max-height: 11.5rem; overflow: auto;
+    border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface);
+  }
+  .cs-repo {
+    display: flex; align-items: center; gap: .5rem; width: 100%;
+    padding: .52rem .7rem; border: 0; border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+    background: transparent; color: var(--text); text-align: left; cursor: pointer;
+    font-family: var(--font-read); font-size: .88rem;
+  }
+  .cs-repo:last-child { border-bottom: 0; }
+  .cs-repo:hover { background: var(--hover); }
+  .cs-repo[aria-selected="true"] { background: var(--selected); font-weight: 600; }
+  .cs-repo__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cs-repo__tag {
+    flex: none; font-family: var(--font-ui); font-size: .7rem; font-weight: 600;
+    padding: .08rem .4rem; border-radius: 999px;
+    background: var(--surface-2); border: 1px solid var(--border); color: var(--text-muted);
+  }
+  .cs-repo__tag--warn { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); background: var(--danger-soft); }
+  .cs-repo__tag--public { color: var(--warn, #9a6700); border-color: color-mix(in srgb, var(--warn, #9a6700) 40%, var(--border)); background: color-mix(in srgb, var(--warn, #9a6700) 10%, var(--surface)); }
+  .cs-repolist__empty { padding: .85rem .75rem; font-size: .85rem; color: var(--text-muted); text-align: center; font-family: var(--font-read); display: flex; flex-direction: column; align-items: center; gap: .5rem; }
+
+  .cs-manual-row { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-top: .45rem; font-size: .8rem; color: var(--text-muted); font-family: var(--font-read); flex-wrap: wrap; }
+  .cs-manual-row a { color: var(--accent); text-decoration: none; font-weight: 550; }
+  .cs-manual-row a:hover { text-decoration: underline; }
+
+  .cs-advanced {
+    margin-top: .85rem; padding: .6rem .8rem;
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm);
+    font-family: var(--font-read); font-size: .84rem;
+  }
+  .cs-advanced summary {
+    cursor: pointer; user-select: none; color: var(--text); font-weight: 600;
+    display: flex; align-items: center; justify-content: space-between; gap: .5rem;
+  }
+  .cs-advanced__meta { font-weight: 400; font-size: .78rem; color: var(--text-muted); font-family: var(--font-raw); }
+  .cs-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: .7rem; margin-top: .75rem; }
+  .cs-hint { margin: .25rem 0 0; font-size: .78rem; color: var(--text-muted); font-family: var(--font-read); }
+  @media (max-width: 520px) {
+    .cs-grid2 { grid-template-columns: 1fr; }
+    .cs-foot-note { display: none; }
+  }
+</style>
+
+<!-- Loading state (used when reconfiguring an existing GitHub connection) -->
+<div data-step="loading" hidden>
+  <div class="dialog__body">
+    <div class="cs-head">
+      <h2 class="dialog__title">GitHub sync</h2>
+    </div>
+    <div class="cs-loading" role="status">
+      <span class="spinner" aria-hidden="true"></span>
+      <span>Loading your GitHub repositories…</span>
+    </div>
+  </div>
+  <div class="dialog__actions">
+    <button type="button" class="btn" data-act="cancel">Cancel</button>
+  </div>
+</div>
+
+<!-- Step 1: GitHub Personal Access Token -->
+<form data-step="gh-token" hidden>
+  <div class="dialog__body">
+    <div class="cs-head">
+      <h2 class="dialog__title" data-slot="gh-token-title">GitHub sync</h2>
+    </div>
+    <p class="cs-sub">Sync your plain-text files directly to a private GitHub repository. Your token stays in this browser and is sent only to GitHub — no Wedger server ever sees your files.</p>
+
+    <div class="banner cs-info" data-slot="gh-reconnect-info" role="status" hidden></div>
+
+    <label class="field">
+      <span class="field__label">GitHub personal access token</span>
+      <div class="cs-token-row">
+        <input class="input" type="password" name="token" placeholder="github_pat_… or ghp_…" autocomplete="off" spellcheck="false" required>
+        <button type="button" class="btn btn--small" data-act="toggle-token-vis">Show</button>
+      </div>
+    </label>
+
+    <label class="cs-remember">
+      <input type="checkbox" name="remember" checked>
+      <span>Remember token on this device (uncheck on shared computers)</span>
+    </label>
+
+    <details class="cs-guide" data-slot="gh-guide" open>
+      <summary>How to create a token (takes 1 minute)</summary>
+      <div class="cs-guide__body">
+        <ol>
+          <li>
+            Have a private repository ready — or
+            <a class="cs-guide__link" href="https://github.com/new?name=wedger-ledger&visibility=private&description=Plain-text+accounting+files+for+Wedger" target="_blank" rel="noopener noreferrer">create one on GitHub ↗</a>
+            (keep it <strong>Private</strong>).
+          </li>
+          <li>
+            <a class="cs-guide__link" href="https://github.com/settings/personal-access-tokens/new?name=Wedger+Sync&description=Sync+plain-text+accounting+files+with+Wedger&contents=write" target="_blank" rel="noopener noreferrer">Open GitHub's token page (prefilled) ↗</a>,
+            pick <strong>Only select repositories</strong> → your ledger repo, and verify <strong>Contents: Read and write</strong>.
+          </li>
+          <li>Click <strong>Generate token</strong> and paste it above.</li>
+        </ol>
+
+        <details class="cs-guide__classic">
+          <summary>Using a classic token instead?</summary>
+          <div style="margin-top:.35rem;">
+            <a class="cs-guide__link" href="https://github.com/settings/tokens/new?scopes=repo&description=Wedger+Sync" target="_blank" rel="noopener noreferrer">Create a classic token with <code>repo</code> scope ↗</a>
+            (grants access to all your private repos; a fine-grained token above is safer).
+          </div>
+        </details>
+      </div>
+    </details>
+
+    <div class="banner banner--error cs-err" data-slot="gh-token-err" role="alert" hidden></div>
+  </div>
+  <div class="dialog__actions">
+    <span class="cs-foot-note">You can also stay local-only on this device.</span>
+    <button type="button" class="btn" data-act="cancel">Cancel</button>
+    <button type="submit" class="btn btn--primary" data-slot="gh-verify-btn">Continue</button>
+  </div>
+</form>
+
+<!-- Step 2: Choose GitHub Repository -->
+<form data-step="gh-repo" hidden>
+  <div class="dialog__body">
+    <div class="cs-head">
+      <button type="button" class="icon-btn cs-back" data-act="back-token" aria-label="Back to token" title="Back">‹</button>
+      <h2 class="dialog__title">Choose repository</h2>
+    </div>
+
+    <div class="cs-who">
+      <div class="cs-who__avatar" data-slot="gh-avatar" aria-hidden="true"></div>
+      <div class="cs-who__meta">
+        <div class="cs-who__name" data-slot="gh-name"></div>
+        <div class="cs-who__sub" data-slot="gh-sub"></div>
+      </div>
+      <button type="button" class="btn btn--small" data-act="back-token">Change token</button>
+    </div>
+
+    <div class="field">
+      <span class="field__label">Repository</span>
+      <div class="cs-repo-toolbar">
+        <input class="input" type="search" data-slot="repo-filter" placeholder="Filter repositories or type owner/repo…" autocomplete="off" spellcheck="false" aria-label="Filter repositories">
+        <button type="button" class="btn btn--small" data-act="lookup-repo" data-slot="lookup-repo-btn" hidden>Look up</button>
+        <button type="button" class="btn btn--small" data-act="refresh-repos" title="Reload repository list"><span class="icon icon--refresh" aria-hidden="true"></span>Refresh</button>
+      </div>
+      <div class="cs-repolist" role="listbox" aria-label="Repositories" data-slot="repo-list"></div>
+      <div class="cs-manual-row">
+        <span data-slot="selected-repo-hint">Select a repository above or type <code>owner/repo</code> and click Look up.</span>
+        <a href="https://github.com/new?name=wedger-ledger&visibility=private&description=Plain-text+accounting+files+for+Wedger" target="_blank" rel="noopener noreferrer">New private repo ↗</a>
+      </div>
+    </div>
+
+    <details class="cs-advanced" data-slot="repo-advanced">
+      <summary>
+        <span>Branch &amp; folder <span style="font-weight:400;color:var(--text-faint)">(optional)</span></span>
+        <span class="cs-advanced__meta" data-slot="repo-advanced-summary">main · root</span>
+      </summary>
+      <div class="cs-grid2">
+        <label class="field">
+          <span class="field__label">Branch</span>
+          <input class="input" type="text" name="branch" value="main" list="cs-gh-branches" autocomplete="off" spellcheck="false" required>
+          <datalist id="cs-gh-branches" data-slot="branch-list"></datalist>
+          <p class="cs-hint" data-slot="branch-hint">Uses the repository's default branch.</p>
+        </label>
+
+        <label class="field">
+          <span class="field__label">Folder</span>
+          <input class="input" type="text" name="folder" placeholder="Repository root" autocomplete="off" spellcheck="false">
+          <p class="cs-hint">Leave blank for root, or a subfolder like <code>ledger</code>.</p>
+        </label>
+      </div>
+    </details>
+
+    <div class="banner banner--error cs-err" data-slot="gh-repo-err" role="alert" hidden></div>
+  </div>
+  <div class="dialog__actions">
+    <button type="button" class="btn" data-act="cancel">Cancel</button>
+    <button type="submit" class="btn btn--primary" data-slot="gh-connect-btn">Connect &amp; sync</button>
+  </div>
+</form>

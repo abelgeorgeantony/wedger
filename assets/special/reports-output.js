@@ -4,6 +4,7 @@
  * The menu bar has View, Filter, Search and Output (re-run, copy, download, clear).
  */
 import { h, icon, relativeTime } from "../js/shell/core.js";
+import { fileIconEl } from "../js/shell/file-icons.js";
 import { initMenubar } from "../js/shell/menubar.js";
 import { bindShortcutHints } from "../js/shell/keyboard-shortcuts.js";
 import { buildModel, rawText, modelToCsv } from "../js/shell/report-model.js";
@@ -17,8 +18,19 @@ export function mount({ root, host, menubar }) {
 
   const view = { mode: "rendered", order: "newest", types: new Set(), file: "", search: "" };
   const collapsed = new Set();
+  const closedBranches = new Map();           // entry.id -> Set<branchKey> (survives re-renders & mode switches)
+  const entryNodes = new Map();               // entry.id -> { el, toggleBtn, metaEl, bodyEl, rerunBtn, copyBtn, downloadBtn, rawEditor, renderKey }
+  let activeId = null;
   let cachedGrouping = grouping();
   let modelCache = new WeakMap();             // entry.result -> model (cleared whenever numberGrouping changes)
+  let resultSeq = 0;
+  const resultIds = new WeakMap();            // entry.result -> monotonic id for stable renderKey comparison
+
+  const resultKey = (r) => {
+    if (!r) return 0;
+    if (!resultIds.has(r)) resultIds.set(r, ++resultSeq);
+    return resultIds.get(r);
+  };
 
   const modelOf = (entry) => {
     if (!entry.result) return null;
@@ -27,10 +39,31 @@ export function mount({ root, host, menubar }) {
     if (!modelCache.has(entry.result)) modelCache.set(entry.result, buildModel(entry.type, entry.result, { format: entry.format, grouping: g }));
     return modelCache.get(entry.result);
   };
-  // Raw view: one read-only CodeMirror editor per VISIBLE raw entry. They are destroyed whenever the list is redrawn.
-  let rawEditors = [];
-  const destroyRawEditors = () => { rawEditors.forEach((ed) => ed.destroy()); rawEditors = []; };
+
+  const destroyEntryEditor = (rec) => {
+    if (rec?.rawEditor) { rec.rawEditor.destroy(); rec.rawEditor = null; }
+  };
+  const destroyAllEditors = () => {
+    for (const rec of entryNodes.values()) destroyEntryEditor(rec);
+  };
   const raw = (entry) => (entry.status === "error" ? `Error: ${entry.error}` : entry.result ? rawText(entry.result) : "");
+
+  function pruneState(all) {
+    const live = new Set(all.map((e) => e.id));
+    for (const id of [...collapsed]) if (!live.has(id)) collapsed.delete(id);
+    for (const id of [...closedBranches.keys()]) if (!live.has(id)) closedBranches.delete(id);
+    for (const [id, rec] of [...entryNodes.entries()]) {
+      if (!live.has(id)) {
+        destroyEntryEditor(rec);
+        rec.el.remove();
+        entryNodes.delete(id);
+      }
+    }
+    const liveTypes = new Set(all.map((e) => e.type));
+    for (const t of [...view.types]) if (!liveTypes.has(t)) view.types.delete(t);
+    const liveFiles = new Set(all.map((e) => e.file));
+    if (view.file && !liveFiles.has(view.file)) view.file = "";
+  }
 
   function shown() {
     const q = view.search.trim().toLowerCase();
@@ -42,41 +75,189 @@ export function mount({ root, host, menubar }) {
   }
 
   /* ----------------------------------------------------------------- entries */
-  function entryBody(entry) {
-    if (entry.status === "running") return h("div", { class: "ro-entry__status" }, h("span", { class: "spinner spinner--inline" }), host.engine.ready ? "Running…" : "Waiting for the accounting engine…");
-    if (entry.status === "error") return h("div", { class: "banner banner--error", role: "alert" }, h("strong", {}, "This report failed."), h("pre", { class: "banner__pre" }, entry.error));
-    if (view.mode === "raw") {
-      if (collapsed.has(entry.id)) return h("div", { class: "ro-raw" });          // hidden body: no editor until it is expanded
-      const ta = h("textarea", { class: "ro-raw__text", readonly: "", spellcheck: "false", wrap: "off", "aria-label": `${entry.label} output` });
-      ta.value = raw(entry);
-      const box = h("div", { class: "ro-raw" }, ta);
-      rawEditors.push(createBoundEditor(ta, { editable: false, lineWrapping: false, lineNumbers: !!host.settings.get("lineNumbers") }));
-      return box;
+  const metaText = (entry) => [
+    entry.file,
+    entry.forecast ? "with forecast" : null,
+    entry.status === "running" || entry.ms == null ? null : `${entry.ms} ms`,
+    relativeTime(entry.at),
+  ].filter(Boolean).join(" · ");
+
+  const bodyRenderKey = (entry) => {
+    const isCollapsed = collapsed.has(entry.id);
+    const rawVisible = view.mode === "raw" && !isCollapsed;
+    return [
+      entry.status,
+      entry.status === "running" ? host.engine.ready : "",
+      view.mode,
+      rawVisible ? "raw-open" : "raw-closed",
+      view.mode === "rendered" ? grouping() : "",
+      resultKey(entry.result),
+      entry.error ?? "",
+    ].join("|");
+  };
+
+  function snapshotBranches(entryId, bodyEl) {
+    const branches = bodyEl.querySelectorAll("details.rv-tree__branch[data-branch]");
+    if (!branches.length) return;
+    let set = closedBranches.get(entryId);
+    for (const d of branches) {
+      const key = d.dataset.branch;
+      if (d.open) set?.delete(key);
+      else {
+        if (!set) { set = new Set(); closedBranches.set(entryId, set); }
+        set.add(key);
+      }
     }
-    return renderModel(modelOf(entry), { grouping: grouping() });
   }
 
-  function entryEl(entry) {
-    const isCollapsed = collapsed.has(entry.id);
-    const meta = [entry.file, entry.forecast ? "with forecast" : null, entry.status === "running" ? null : `${entry.ms} ms`, relativeTime(entry.at)].filter(Boolean).join(" · ");
-    const btn = (label, name, onclick, extra = "") => h("button", { class: `icon-btn${extra}`, type: "button", "aria-label": label, title: label, onclick }, icon(name));
-    return h("article", { class: `ro-entry${isCollapsed ? " is-collapsed" : ""}`, dataset: { id: entry.id } },
-      h("header", { class: "ro-entry__head" },
-        h("button", {
-          class: "ro-entry__toggle", type: "button", "aria-expanded": String(!isCollapsed), "aria-label": `${isCollapsed ? "Expand" : "Collapse"} ${entry.label}`,
-          onclick: () => { collapsed.has(entry.id) ? collapsed.delete(entry.id) : collapsed.add(entry.id); paint(); }
-        },
-          h("span", { class: "ro-entry__chev" }, icon("chevron")),
-          h("span", { class: "ro-entry__title" }, entry.label),
-          entry.query && h("span", { class: "ro-entry__query", title: "Query" }, entry.query),
-          h("span", { class: "ro-entry__meta" }, meta)),
-        h("div", { class: "ro-entry__actions" },
-          btn("Run again", "refresh", () => host.reports.rerun(entry.id)),
-          btn("Copy", "copy", () => copy(textFor(entry))),
-          btn("Download", "download", () => downloadEntry(entry)),
-          btn("Remove", "close", () => host.reports.remove(entry.id)))),
-      h("div", { class: "ro-entry__body" }, entryBody(entry)));
+  function paintEntryBody(entry, rec) {
+    snapshotBranches(entry.id, rec.bodyEl);
+    destroyEntryEditor(rec);
+    let node;
+    if (entry.status === "running") {
+      node = h("div", { class: "ro-entry__status" }, h("span", { class: "spinner spinner--inline" }), host.engine.ready ? "Running…" : "Waiting for the accounting engine…");
+    } else if (entry.status === "error") {
+      node = h("div", { class: "banner banner--error", role: "alert" }, h("strong", {}, "This report failed."), h("pre", { class: "banner__pre" }, entry.error));
+    } else if (view.mode === "raw") {
+      if (collapsed.has(entry.id)) {
+        node = h("div", { class: "ro-raw" });          // hidden body: no editor until it is expanded
+      } else {
+        const ta = h("textarea", { class: "ro-raw__text", readonly: "", spellcheck: "false", wrap: "off", "aria-label": `${entry.label} output` });
+        ta.value = raw(entry);
+        node = h("div", { class: "ro-raw" }, ta);
+        rec.rawEditor = createBoundEditor(ta, { editable: false, lineWrapping: false, lineNumbers: !!host.settings.get("lineNumbers") });
+      }
+    } else {
+      node = renderModel(modelOf(entry), { grouping: grouping(), closedBranches: closedBranches.get(entry.id) });
+    }
+    rec.bodyEl.replaceChildren(node);
+    rec.renderKey = bodyRenderKey(entry);
+    syncFoldButton(entry, rec);
+    if (rec.rawEditor) requestAnimationFrame(() => rec.rawEditor?.refresh());
   }
+
+  function syncFoldButton(entry, rec) {
+    if (!rec.foldBtn) return;
+    const branches = view.mode === "rendered" && entry.status === "ok" && !collapsed.has(entry.id)
+      ? [...rec.bodyEl.querySelectorAll("details.rv-tree__branch")]
+      : [];
+    rec.foldBtn.hidden = !branches.length;
+    if (!branches.length) return;
+    const anyOpen = branches.some((d) => d.open);
+    rec.foldBtn.textContent = anyOpen ? "Fold tree" : "Unfold tree";
+    rec.foldBtn.title = anyOpen ? "Collapse all account branches in this report" : "Expand all account branches in this report";
+  }
+
+  function toggleEntryBranches(id) {
+    const entry = host.reports.entries.find((e) => e.id === id);
+    const rec = entryNodes.get(id);
+    if (!entry || !rec) return;
+    const branches = [...rec.bodyEl.querySelectorAll("details.rv-tree__branch")];
+    if (!branches.length) return;
+    const nextOpen = !branches.some((d) => d.open);
+    branches.forEach((d) => { d.open = nextOpen; });
+    snapshotBranches(id, rec.bodyEl);
+    syncFoldButton(entry, rec);
+  }
+
+  function applyCollapseState(entry, rec) {
+    const isCollapsed = collapsed.has(entry.id);
+    rec.el.classList.toggle("is-collapsed", isCollapsed);
+    rec.el.classList.toggle("is-error", entry.status === "error");
+    rec.toggleBtn.setAttribute("aria-expanded", String(!isCollapsed));
+    rec.toggleBtn.setAttribute("aria-label", `${isCollapsed ? "Expand" : "Collapse"} ${entry.label}`);
+    // In raw mode, mount/unmount the CodeMirror editor lazily when expanding/collapsing ONLY this entry.
+    const nextKey = bodyRenderKey(entry);
+    if (nextKey !== rec.renderKey) paintEntryBody(entry, rec);
+    else syncFoldButton(entry, rec);
+  }
+
+  function toggleEntry(id) {
+    const entry = host.reports.entries.find((e) => e.id === id);
+    const rec = entryNodes.get(id);
+    if (!entry || !rec) return;
+    if (collapsed.has(id)) collapsed.delete(id); else collapsed.add(id);
+    activeId = id;
+    applyCollapseState(entry, rec);
+    paintRail(shown());
+  }
+
+  function jumpToEntry(id) {
+    const entry = host.reports.entries.find((e) => e.id === id);
+    const rec = entryNodes.get(id);
+    if (!entry || !rec) return;
+    activeId = id;
+    if (collapsed.has(id)) {
+      collapsed.delete(id);
+      applyCollapseState(entry, rec);
+    }
+    paintRail(shown());
+    const behavior = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+    rec.el.scrollIntoView?.({ block: "start", behavior });
+  }
+
+  function createEntryNode(entry) {
+    const btn = (label, name, onclick, extra = "") => h("button", { class: `icon-btn${extra}`, type: "button", "aria-label": label, title: label, onclick }, icon(name));
+    const metaTextEl = h("span", {}, metaText(entry));
+    const metaEl = h("span", { class: "ro-entry__meta" }, fileIconEl(entry.file), metaTextEl);
+    const toggleBtn = h("button", {
+      class: "ro-entry__toggle", type: "button",
+      onclick: () => toggleEntry(entry.id),
+    },
+      h("span", { class: "ro-entry__chev" }, icon("chevron")),
+      h("span", { class: "ro-entry__heading" },
+        h("span", { class: "ro-entry__title-row" },
+          h("span", { class: "ro-entry__title" }, entry.label),
+          entry.query && h("span", { class: "ro-entry__query", title: "Query" }, entry.query)),
+        metaEl));
+    const foldBtn = h("button", { class: "ro-entry__fold", type: "button", hidden: true, onclick: () => toggleEntryBranches(entry.id) }, "Fold tree");
+    const rerunBtn = btn("Run again", "refresh", () => host.reports.rerun(entry.id));
+    const copyBtn = btn("Copy", "copy", () => copy(textFor(entry)));
+    const downloadBtn = btn("Download", "download", () => downloadEntry(entry));
+    const removeBtn = btn("Remove", "close", () => host.reports.remove(entry.id), " icon-btn--danger");
+    const bodyEl = h("div", { class: "ro-entry__body" });
+    const el = h("article", { class: "ro-entry", dataset: { id: entry.id } },
+      h("header", { class: "ro-entry__head" },
+        toggleBtn,
+        h("div", { class: "ro-entry__controls" },
+          foldBtn,
+          h("div", { class: "ro-entry__actions" }, rerunBtn, copyBtn, downloadBtn, removeBtn))),
+      bodyEl);
+    const rec = { el, toggleBtn, metaEl: metaTextEl, bodyEl, foldBtn, rerunBtn, copyBtn, downloadBtn, rawEditor: null, renderKey: null };
+    entryNodes.set(entry.id, rec);
+    return rec;
+  }
+
+  function syncEntryNode(entry) {
+    const rec = entryNodes.get(entry.id) ?? createEntryNode(entry);
+    rec.metaEl.textContent = metaText(entry);
+    const running = entry.status === "running";
+    rec.rerunBtn.disabled = running;
+    rec.copyBtn.disabled = running;
+    rec.downloadBtn.disabled = running;
+    applyCollapseState(entry, rec);
+    return rec;
+  }
+
+  // Persist each individual report's tree-branch open/closed state (toggle doesn't bubble, so capture it).
+  slot("list").addEventListener("toggle", (e) => {
+    const details = e.target;
+    if (details?.tagName !== "DETAILS" || !details.classList.contains("rv-tree__branch")) return;
+    const key = details.dataset.branch;
+    const article = details.closest(".ro-entry");
+    const id = article ? Number(article.dataset.id) : NaN;
+    if (!key || !Number.isFinite(id)) return;
+    let set = closedBranches.get(id);
+    if (details.open) {
+      set?.delete(key);
+    } else {
+      if (!set) { set = new Set(); closedBranches.set(id, set); }
+      set.add(key);
+    }
+    const entry = host.reports.entries.find((en) => en.id === id);
+    const rec = entryNodes.get(id);
+    if (entry && rec) syncFoldButton(entry, rec);
+  }, true);
 
   /* -------------------------------------------------------------- export helpers */
   const stamp = (e) => `${e.label}${e.query ? ` — ${e.query}` : ""} (${e.file})`;
@@ -117,13 +298,95 @@ export function mount({ root, host, menubar }) {
     sel.value = files.includes(view.file) ? view.file : "";
   }
 
-  function paint() {
-    const all = host.reports.entries, list = shown();
-    const filtered = view.types.size || view.file || view.search.trim();
-    destroyRawEditors();                                      // before the DOM is replaced; entryEl() makes new ones
-    slot("list").replaceChildren(...list.map(entryEl));
-    requestAnimationFrame(() => rawEditors.forEach((ed) => ed.refresh()));
+  function paintSearchHint(matchCount) {
+    const hint = slot("search-count", menubar);
+    if (!hint) return;
+    hint.textContent = view.search.trim()
+      ? `${matchCount} matching ${matchCount === 1 ? "report" : "reports"}`
+      : "Shows only reports whose output contains the text.";
+  }
 
+  function paintRail(list) {
+    const rail = slot("rail");
+    if (!rail) return;
+    if (!list.length) { rail.hidden = true; rail.replaceChildren(); return; }
+    if (!list.some((e) => e.id === activeId)) activeId = list[0].id;
+    rail.hidden = false;
+    rail.replaceChildren(
+      h("div", { class: "ro-rail__head" }, h("span", {}, "Bookmarks"), h("span", {}, String(list.length))),
+      ...list.map((e) => {
+        const tag = e.status === "running" ? h("span", { class: "ro-rail__tag ro-rail__tag--run" }, "Running")
+          : e.status === "error" ? h("span", { class: "ro-rail__tag ro-rail__tag--err" }, "Error")
+            : collapsed.has(e.id) ? h("span", { class: "ro-rail__tag" }, "Hidden") : null;
+        return h("button", {
+          class: `ro-rail__item${e.id === activeId ? " is-active" : ""}${collapsed.has(e.id) ? " is-collapsed" : ""}`,
+          type: "button",
+          dataset: { id: e.id },
+          onclick: () => jumpToEntry(e.id),
+        },
+          h("span", { class: "ro-rail__top" }, h("span", { class: "ro-rail__name" }, e.label), tag),
+          h("span", { class: "ro-rail__sub" }, fileIconEl(e.file), h("span", { class: "ro-rail__file" }, e.file)),
+          e.query ? h("span", { class: "ro-rail__q", title: e.query }, e.query) : null);
+      }),
+    );
+  }
+
+  // Lightweight scroll-spy: highlights whichever report is currently near the top of the scroll area.
+  let spyRaf = 0;
+  const scroller = slot("scroll");
+  function updateScrollSpy() {
+    spyRaf = 0;
+    const cards = [...slot("list").querySelectorAll(".ro-entry")];
+    if (!cards.length) return;
+    const topEdge = scroller.getBoundingClientRect().top + 36;
+    let best = cards[0];
+    for (const card of cards) {
+      if (card.getBoundingClientRect().top <= topEdge) best = card;
+      else break;
+    }
+    const id = Number(best.dataset.id);
+    if (Number.isFinite(id) && id !== activeId) {
+      activeId = id;
+      for (const btn of slot("rail").querySelectorAll(".ro-rail__item")) {
+        btn.classList.toggle("is-active", Number(btn.dataset.id) === activeId);
+      }
+    }
+  }
+  const onScroll = () => { if (!spyRaf) spyRaf = requestAnimationFrame(updateScrollSpy); };
+  scroller.addEventListener("scroll", onScroll, { passive: true });
+
+  function paint() {
+    const all = host.reports.entries;
+    pruneState(all);
+    const list = shown();
+    const listEl = slot("list");
+    const visibleIds = new Set(list.map((e) => e.id));
+
+    // Detach entries that are currently filtered out (destroying raw editors for hidden entries),
+    // while keeping visible entries' DOM nodes & tree states completely intact in place.
+    for (const [id, rec] of entryNodes) {
+      if (!visibleIds.has(id)) {
+        if (rec.rawEditor) { destroyEntryEditor(rec); rec.renderKey = null; }
+        if (rec.el.parentNode === listEl) rec.el.remove();
+      }
+    }
+
+    let cursor = listEl.firstElementChild;
+    for (const entry of list) {
+      const rec = syncEntryNode(entry);
+      if (rec.el === cursor) {
+        cursor = cursor.nextElementSibling;
+      } else {
+        listEl.insertBefore(rec.el, cursor);
+      }
+    }
+    while (cursor) {
+      const next = cursor.nextElementSibling;
+      cursor.remove();
+      cursor = next;
+    }
+
+    const filtered = view.types.size || view.file || view.search.trim();
     const empty = slot("empty");
     empty.hidden = list.length > 0;
     empty.replaceChildren();
@@ -141,6 +404,8 @@ export function mount({ root, host, menubar }) {
     const n = view.types.size + (view.file ? 1 : 0);
     badge.hidden = !n; badge.textContent = n;
 
+    paintRail(list);
+    paintSearchHint(list.length);
     slot("status-count").textContent = filtered ? `${list.length} of ${all.length} reports` : `${all.length} ${all.length === 1 ? "report" : "reports"}`;
     slot("status-mode").textContent = view.mode === "rendered" ? "Rendered" : "Raw";
     slot("status-engine").textContent = host.engine.status === "ready" ? "" : host.engine.status === "error" ? "Engine unavailable" : "Engine loading…";
@@ -164,23 +429,46 @@ export function mount({ root, host, menubar }) {
   menubar.querySelector("[name=search]").addEventListener("input", (e) => {
     view.search = e.target.value;
     paint();
-    slot("search-count", menubar).textContent = view.search.trim() ? `${shown().length} matching reports` : "Shows only reports whose output contains the text.";
   });
 
   menubar.addEventListener("click", async (e) => {
     const act = e.target.closest("[data-act]")?.dataset.act;
     if (!act) return;
     const list = shown();
-    if (act === "expand-all") { collapsed.clear(); paint(); root.querySelectorAll(".rv-tree").forEach((t) => setAllOpen(t, true)); menu.close(); }
-    else if (act === "collapse-all") { list.forEach((en) => collapsed.add(en.id)); paint(); menu.close(); }
-    else if (act === "reset-filters") resetFilters();
+    if (act === "expand-all") {
+      for (const en of list) {
+        collapsed.delete(en.id);
+        closedBranches.delete(en.id);
+        const rec = entryNodes.get(en.id);
+        if (rec) {
+          applyCollapseState(en, rec);
+          rec.el.querySelectorAll(".rv-tree").forEach((t) => setAllOpen(t, true));
+        }
+      }
+      paintRail(list);
+      menu.close();
+    } else if (act === "collapse-all") {
+      for (const en of list) {
+        collapsed.add(en.id);
+        const rec = entryNodes.get(en.id);
+        if (rec) applyCollapseState(en, rec);
+      }
+      paintRail(list);
+      menu.close();
+    } else if (act === "reset-filters") resetFilters();
     else if (act === "rerun-all") { menu.close(); await Promise.all(list.map((en) => host.reports.rerun(en.id))); }
     else if (act === "copy-all") { menu.close(); copy(combined(list), `Copied ${list.length} ${list.length === 1 ? "report" : "reports"}`); }
     else if (act === "download-all") { menu.close(); host.download("wedger-reports.txt", combined(list)); }
     else if (act === "clear") {
       menu.close();
       const ok = await host.dialogs.confirm({ title: "Clear all report output?", message: `${host.reports.entries.length} ${host.reports.entries.length === 1 ? "report" : "reports"} will be removed from this list. Your files aren't affected.`, confirmLabel: "Clear output", danger: true });
-      if (ok) { host.reports.clear(); collapsed.clear(); }
+      if (ok) {
+        view.types.clear(); view.file = ""; view.search = "";
+        menubar.querySelector("[name=search]").value = "";
+        collapsed.clear();
+        closedBranches.clear();
+        host.reports.clear();
+      }
     }
   });
 
@@ -191,7 +479,7 @@ export function mount({ root, host, menubar }) {
     host.settings.on("numberGrouping", paint),
     host.settings.on("lineNumbers", () => {
       const on = !!host.settings.get("lineNumbers");
-      rawEditors.forEach((ed) => ed.setLineNumbers(on));
+      for (const rec of entryNodes.values()) rec.rawEditor?.setLineNumbers(on);
     }),
     bindShortcutHints(menubar),
   ];
@@ -200,6 +488,10 @@ export function mount({ root, host, menubar }) {
   function syncMenuUI() {
     for (const r of menubar.querySelectorAll("[name=mode]")) r.checked = r.value === view.mode;
     for (const r of menubar.querySelectorAll("[name=order]")) r.checked = r.value === view.order;
+    for (const entry of host.reports.entries) {
+      const rec = entryNodes.get(entry.id);
+      if (rec) rec.metaEl.textContent = metaText(entry);
+    }
   }
 
   return {
@@ -211,6 +503,10 @@ export function mount({ root, host, menubar }) {
       input?.focus();
       input?.select();
     },
-    dispose() { offs.forEach((o) => o()); menu.dispose(); destroyRawEditors(); },
+    dispose() {
+      if (spyRaf) cancelAnimationFrame(spyRaf);
+      scroller.removeEventListener("scroll", onScroll);
+      offs.forEach((o) => o()); menu.dispose(); destroyAllEditors(); entryNodes.clear();
+    },
   };
 }

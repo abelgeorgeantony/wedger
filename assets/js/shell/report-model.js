@@ -43,7 +43,7 @@ function sumAmounts(lists) {
     return {
       ...c.style,
       value: c.exact ? Number(c.big) / 10 ** c.places : c.approx,
-      places: Math.max(c.style.places, c.places),
+      places: c.style.hardRound ? c.style.places : Math.max(c.style.places, c.places),
       mantissa,
       qplaces: c.places,
     };
@@ -102,8 +102,31 @@ export function treeToRows(nodes, depth = 0, out = []) {
 }
 
 /* ---------------------------------------------------------- report shapes */
-function balanceModel(result) {
+function periodicBalanceModel(payload, grouping = "auto", emptyMsg = "No balances to show.") {
+  if (!payload?.prRows?.length) return { kind: "empty", message: emptyMsg };
+  const dateHeaders = (payload.prDates ?? []).map(formatSpanHeader);
+  const showTotal = payload.prTotals?.prrTotal != null && (payload.prRows.some((r) => Array.isArray(r.prrTotal) && r.prrTotal.length) || dateHeaders.length > 1);
+  const columns = ["Account", ...dateHeaders, ...(showTotal ? ["Total"] : [])];
+  const rows = payload.prRows.map((r) => [
+    r.prrName ?? "",
+    ...(Array.isArray(r.prrAmounts) ? r.prrAmounts.map((a) => formatAmounts(amountsOf(a), grouping)) : []),
+    ...(showTotal ? [formatAmounts(amountsOf(r.prrTotal), grouping)] : []),
+  ]);
+  const totals = payload.prTotals;
+  const footer = totals ? [
+    typeof totals.prrName === "string" && totals.prrName ? totals.prrName : "Total",
+    ...(Array.isArray(totals.prrAmounts) ? totals.prrAmounts.map((a) => formatAmounts(amountsOf(a), grouping)) : []),
+    ...(showTotal ? [formatAmounts(amountsOf(totals.prrTotal), grouping)] : []),
+  ] : null;
+  return { kind: "table", columns, align: columns.map((_, i) => (i === 0 ? "left" : "right")), rows, ...(footer ? { footer } : {}) };
+}
+
+function balanceModel(result, grouping = "auto") {
   const payload = payloadOf(result);
+  if (typeof payload === "string") return textModel(result);
+  if (payload && typeof payload === "object" && !Array.isArray(payload) && Array.isArray(payload.prRows)) {
+    return periodicBalanceModel(payload, grouping);
+  }
   if (!Array.isArray(payload) || !Array.isArray(payload[0])) return { kind: "empty", message: "No balances to show." };
   const rows = payload[0].map((r) => ({ name: r[0], amounts: amountsOf(r[3]) }));
   if (!rows.length) return { kind: "empty", message: "No balances to show." };
@@ -113,10 +136,49 @@ function balanceModel(result) {
 
 export const NO_STATEMENT_DATA = "No data returned by hledger for this statement. Check the reporting period and account type declarations.";
 
-function statementModel(result, { totalLabel = "Net" } = {}) {
+function statementModel(result, { totalLabel = "Net", grouping = "auto" } = {}) {
   const payload = payloadOf(result);
+  if (typeof payload === "string") return textModel(result);
+  if (payload && typeof payload === "object" && typeof payload.svg === "string") return chartModel(result);
   const subs = payload?.cbrSubreports;
   if (!Array.isArray(subs)) return { kind: "empty", message: NO_STATEMENT_DATA };
+
+  // Multi-period statement (cbrDates.length > 1): render as a multi-column table with period headers.
+  if (Array.isArray(payload.cbrDates) && payload.cbrDates.length > 1) {
+    const dateHeaders = payload.cbrDates.map(formatSpanHeader);
+    const columns = ["Account", ...dateHeaders, "Total"];
+    const rows = [];
+    for (const sub of subs) {
+      const title = typeof sub?.[0] === "string" ? sub[0] : "";
+      const subRows = sub?.[1]?.prRows;
+      if (!Array.isArray(subRows) || !subRows.length) continue;
+      if (title) rows.push([title, ...dateHeaders.map(() => ""), ""]);
+      for (const r of subRows) {
+        rows.push([
+          r.prrName ?? "",
+          ...(Array.isArray(r.prrAmounts) ? r.prrAmounts.map((a) => formatAmounts(amountsOf(a), grouping)) : dateHeaders.map(() => "")),
+          formatAmounts(amountsOf(r.prrTotal), grouping),
+        ]);
+      }
+      const st = sub[1].prTotals;
+      if (st) {
+        rows.push([
+          `${title ? `${title} ` : ""}Total`,
+          ...(Array.isArray(st.prrAmounts) ? st.prrAmounts.map((a) => formatAmounts(amountsOf(a), grouping)) : dateHeaders.map(() => "")),
+          formatAmounts(amountsOf(st.prrTotal), grouping),
+        ]);
+      }
+    }
+    if (!rows.length) return { kind: "empty", message: NO_STATEMENT_DATA };
+    const ct = payload.cbrTotals;
+    const footer = ct ? [
+      totalLabel,
+      ...(Array.isArray(ct.prrAmounts) ? ct.prrAmounts.map((a) => formatAmounts(amountsOf(a), grouping)) : dateHeaders.map(() => "")),
+      formatAmounts(amountsOf(ct.prrTotal), grouping),
+    ] : null;
+    return { kind: "table", columns, align: columns.map((_, i) => (i === 0 ? "left" : "right")), rows, ...(footer ? { footer } : {}) };
+  }
+
   const sections = [];
   for (const sub of subs) {
     const title = typeof sub?.[0] === "string" ? sub[0] : "";
@@ -225,9 +287,181 @@ function checkModel(result) {
   const rows = payload.map((c) => [
     String(c?.name ?? ""),
     c?.valid ? "Pass" : "Fail",
-    c?.valid ? "" : String(c?.error ?? "Failed"),
+    c?.valid ? (c?.rule ? String(c.rule) : "") : String(c?.error ?? c?.rule ?? "Failed"),
   ]);
   return { kind: "table", columns: ["Check", "Status", "Details"], align: ["left", "left", "left"], rows };
+}
+
+function aregisterModel(result, grouping = "auto") {
+  const payload = payloadOf(result);
+  if (typeof payload === "string") return textModel(result);
+  const items = payload?.items;
+  if (!Array.isArray(items) || !items.length) return { kind: "empty", message: "No transactions for this account." };
+  const rows = items.map((it) => [
+    String(it?.date ?? ""),
+    String(it?.description ?? ""),
+    Array.isArray(it?.otherAccounts) ? it.otherAccounts.join(", ") : "",
+    formatAmounts(amountsOf(it?.change), grouping),
+    formatAmounts(amountsOf(it?.balance), grouping),
+  ]);
+  return { kind: "table", columns: ["Date", "Description", "Other accounts", "Change", "Balance"], align: ["left", "left", "left", "right", "right"], rows };
+}
+
+function statsModel(result) {
+  const payload = payloadOf(result);
+  if (typeof payload === "string") return textModel(result);
+  if (!payload || typeof payload !== "object") return { kind: "empty", message: "No statistics available." };
+  const span = payload.startDate && payload.endDate
+    ? `${payload.startDate} – ${payload.endDate} (${payload.daysSpanned ?? 0} days)`
+    : "—";
+  const rows = [
+    ["Main file", String(payload.mainFile ?? "")],
+    ["Files", String(payload.fileCount ?? 0)],
+    ["Date span", span],
+    ["Last transaction", String(payload.lastTransactionDate ?? "none")],
+    ["Transactions", String(payload.transactionCount ?? 0)],
+    ["Transactions (last 30 days)", String(payload.transactionsLast30Days ?? 0)],
+    ["Transactions (last 7 days)", String(payload.transactionsLast7Days ?? 0)],
+    ["Postings", String(payload.postingCount ?? 0)],
+    ["Accounts", `${payload.accountCount ?? 0} (max depth ${payload.accountMaxDepth ?? 0})`],
+    ["Unique payees", String(payload.uniquePayees ?? 0)],
+    ["Unique descriptions", String(payload.uniqueDescriptions ?? 0)],
+    ["Commodities", Array.isArray(payload.commodities) && payload.commodities.length ? payload.commodities.join(", ") : "—"],
+    ["Tags", String(payload.tagCount ?? 0)],
+    ["Market prices", String(payload.marketPriceCount ?? 0)],
+  ];
+  return { kind: "table", columns: ["Metric", "Value"], align: ["left", "right"], rows };
+}
+
+function activityModel(result) {
+  const payload = payloadOf(result);
+  if (typeof payload === "string") return textModel(result);
+  const periods = payload?.periods;
+  if (!Array.isArray(periods) || !periods.length) return { kind: "empty", message: "No activity to show." };
+  const total = periods.reduce((sum, p) => sum + (Number(p?.count) || 0), 0);
+  const countCol = payload.mode === "postings" ? "Postings" : "Transactions";
+  return {
+    kind: "table",
+    columns: ["Period", countCol],
+    align: ["left", "right"],
+    rows: periods.map((p) => [String(p?.period ?? ""), String(p?.count ?? 0)]),
+    footer: ["Total", String(total)],
+  };
+}
+
+function holdingsModel(result, grouping = "auto") {
+  const payload = payloadOf(result);
+  if (typeof payload === "string") return textModel(result);
+  const list = payload?.rows;
+  if (!Array.isArray(list) || !list.length) return { kind: "empty", message: "No holdings or lots to show." };
+  const pct = (v) => (typeof v === "number" && Number.isFinite(v) ? `${v.toFixed(2)}%` : "");
+  const rows = list.map((r) => [
+    String(r?.account ?? ""),
+    String(r?.commodity ?? ""),
+    r?.units ? formatAmounts(amountsOf([r.units]), grouping) : "",
+    formatAmounts(amountsOf(r?.costBasis), grouping),
+    r?.marketValue ? formatAmounts(amountsOf(r.marketValue), grouping) : "",
+    formatAmounts(amountsOf(r?.unrealisedGain), grouping),
+    formatAmounts(amountsOf(r?.realisedGain), grouping),
+    pct(r?.unrealisedGainPct),
+  ]);
+  const t = payload.totals;
+  const footer = t ? [
+    "Total", "", "",
+    formatAmounts(amountsOf(t.costBasis), grouping),
+    formatAmounts(amountsOf(t.marketValue), grouping),
+    formatAmounts(amountsOf(t.unrealisedGain), grouping),
+    formatAmounts(amountsOf(t.realisedGain), grouping),
+    "",
+  ] : null;
+  return {
+    kind: "table",
+    columns: ["Account", "Commodity", "Units", "Cost basis", "Market value", "Unrealised gain", "Realised gain", "Gain %"],
+    align: ["left", "left", "right", "right", "right", "right", "right", "right"],
+    rows,
+    ...(footer ? { footer } : {}),
+  };
+}
+
+function roiModel(result, grouping = "auto") {
+  const payload = payloadOf(result);
+  if (typeof payload === "string") return textModel(result);
+  if (!payload || typeof payload !== "object") return { kind: "empty", message: "No ROI data to show." };
+  const pct = (v, err) => (typeof v === "number" && Number.isFinite(v) ? `${v.toFixed(2)}%` : (err ? "n/a" : ""));
+  const toRow = (p) => [
+    String(p?.begin ?? ""),
+    String(p?.end ?? ""),
+    formatAmounts(amountsOf(p?.valueBefore), grouping),
+    formatAmounts(amountsOf(p?.cashflow), grouping),
+    formatAmounts(amountsOf(p?.valueAfter), grouping),
+    formatAmounts(amountsOf(p?.pnl), grouping),
+    pct(p?.irrPct, p?.irrError),
+    pct(p?.twrTotalPct, p?.twrError),
+    pct(p?.twrAnnualPct, p?.twrError),
+  ];
+  const periods = Array.isArray(payload.periods) && payload.periods.length ? payload.periods : [payload];
+  const rows = periods.map(toRow);
+  const footer = periods.length > 1 ? ["Total", ...toRow(payload).slice(1)] : null;
+  return {
+    kind: "table",
+    columns: ["Begin", "End", "Value before", "Cashflow", "Value after", "PnL", "IRR", "TWR total", "TWR annual"],
+    align: ["left", "left", "right", "right", "right", "right", "right", "right", "right"],
+    rows,
+    ...(footer ? { footer } : {}),
+  };
+}
+
+function closeModel(result) {
+  const payload = payloadOf(result);
+  if (typeof payload === "string") return textModel(result);
+  const text = typeof payload?.text === "string" ? payload.text : "";
+  return text.trim() ? { kind: "text", text } : { kind: "empty", message: "No balances to close." };
+}
+
+function filesModel(result) {
+  const payload = payloadOf(result);
+  const list = payload?.files;
+  if (!Array.isArray(list) || !list.length) return { kind: "empty", message: "No files." };
+  return {
+    kind: "table",
+    columns: ["File", "Depth", "Lines"],
+    align: ["left", "right", "right"],
+    rows: list.map((f) => [String(f?.path ?? ""), String(f?.depth ?? 0), String(f?.lines ?? 0)]),
+  };
+}
+
+function accountTypesModel(result) {
+  const payload = payloadOf(result);
+  if (!Array.isArray(payload) || !payload.length) return { kind: "empty", message: "No accounts found." };
+  return {
+    kind: "table",
+    columns: ["Account", "Type"],
+    align: ["left", "left"],
+    rows: payload.map((a) => [String(a?.account ?? ""), a?.type ? String(a.type) : "Unclassified"]),
+  };
+}
+
+function tagsModel(result, grouping = "auto") {
+  const payload = payloadOf(result);
+  if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+    const entries = Object.entries(payload);
+    if (!entries.length) return { kind: "empty", message: "No tags found." };
+    return {
+      kind: "table",
+      columns: ["Tag", "Values"],
+      align: ["left", "left"],
+      rows: entries.map(([k, vs]) => [k, Array.isArray(vs) ? vs.join(", ") : String(vs ?? "")]),
+    };
+  }
+  return listModel(result, "Tag", grouping);
+}
+
+function chartModel(result) {
+  const payload = payloadOf(result);
+  if (payload && typeof payload === "object" && typeof payload.svg === "string") {
+    return { kind: "svg", svg: payload.svg, csv: typeof payload.csv === "string" ? payload.csv : null };
+  }
+  return textModel(result);
 }
 
 function pricesModel(result, grouping = "auto") {
@@ -309,16 +543,32 @@ function textModel(result) {
 }
 
 const BUILDERS = {
-  balance: (r) => balanceModel(r),
+  balance: (r, g) => balanceModel(r, g),
+  multibalance: (r, g) => balanceModel(r, g),
   register: (r, g) => registerModel(r, g),
-  balancesheet: (r) => statementModel(r, { totalLabel: "Net assets" }),
-  incomestatement: (r) => statementModel(r, { totalLabel: "Net" }),
-  cashflow: (r) => statementModel(r, { totalLabel: "Net" }),
+  aregister: (r, g) => aregisterModel(r, g),
+  balancesheet: (r, g) => statementModel(r, { totalLabel: "Net assets", grouping: g }),
+  balancesheetequity: (r, g) => statementModel(r, { totalLabel: "Net", grouping: g }),
+  bse: (r, g) => statementModel(r, { totalLabel: "Net", grouping: g }),
+  incomestatement: (r, g) => statementModel(r, { totalLabel: "Net", grouping: g }),
+  cashflow: (r, g) => statementModel(r, { totalLabel: "Net", grouping: g }),
   budget: (r, g) => budgetModel(r, g),
   accounts: (r, g) => listModel(r, "Account", g),
   payees: (r, g) => listModel(r, "Payee", g),
   commodities: (r, g) => listModel(r, "Commodity", g),
-  tags: (r, g) => listModel(r, "Tag", g),
+  tags: (r, g) => tagsModel(r, g),
+  descriptions: (r, g) => listModel(r, "Description", g),
+  codes: (r, g) => listModel(r, "Code", g),
+  notes: (r, g) => listModel(r, "Note", g),
+  files: (r) => filesModel(r),
+  accounttypes: (r) => accountTypesModel(r),
+  stats: (r) => statsModel(r),
+  activity: (r) => activityModel(r),
+  holdings: (r, g) => holdingsModel(r, g),
+  lots: (r, g) => holdingsModel(r, g),
+  roi: (r, g) => roiModel(r, g),
+  close: (r) => closeModel(r),
+  chart: (r) => chartModel(r),
   prices: (r, g) => pricesModel(r, g),
   print: (r, g) => printModel(r, g),
   printtext: (r) => textModel(r),
@@ -348,8 +598,11 @@ function withHourUnit(value) {
 export function buildModel(type, result, { format = "journal", grouping = "auto" } = {}) {
   try {
     const model = (BUILDERS[type] ?? textModel)(format === "journal" ? result : withHourUnit(result), grouping);
-    const notes = result?.meta?.notes;
-    return notes?.length ? { ...model, notes } : model;
+    const notes = [
+      ...(Array.isArray(result?.meta?.notes) ? result.meta.notes : []),
+      ...(Array.isArray(result?.warnings) ? result.warnings.filter(Boolean) : []),
+    ];
+    return notes.length ? { ...model, notes } : model;
   } catch (err) {
     console.error(`Couldn't render the "${type}" report`, err);
     return textModel(result);
@@ -383,6 +636,9 @@ export function modelToCsv(model, grouping = "auto") {
     }
     if (model.total) rows.push([model.totalLabel ?? "Total", formatAmounts(model.total, grouping)]);
     return rows.map((r) => r.map(esc).join(",")).join("\n");
+  }
+  if (model.kind === "svg" && typeof model.csv === "string" && model.csv.trim()) {
+    return model.csv;
   }
   return null;
 }

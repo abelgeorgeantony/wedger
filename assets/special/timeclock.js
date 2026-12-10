@@ -20,6 +20,7 @@ import {
   bindSearch, bindFilters, bindSort, bindReports, paintChips, paintSelection, bindRowSelection, bindSelectionActions, syncRow, shortDate,
 } from "../js/shell/time-controls.js";
 import { bindShortcutHints } from "../js/shell/keyboard-shortcuts.js";
+import { bindRowSwipe } from "../js/shell/row-swipe.js";
 
 const NOUN = { one: "session", many: "sessions", Select: "Select sessions" };
 const DIALOG = "dialogs/timeclock-session.html", DIALOG_JS = "dialogs/timeclock-session.js";
@@ -137,7 +138,7 @@ export function mount({ root, view, host, menubar }) {
     const full = `${s.account || "No account"}, ${formatDateLong(s.start.date)}, ${range}${crosses ? `, ends ${formatDateLong(s.end.date)}` : ""}, ${open ? "running" : bad ? "problem" : formatDuration(s.durationSeconds)}`;
     const selected = selection.has(s.id);
     const uneditable = s.problems.includes("overlapping-session") || (!s.outEvent && bad);
-    return h("article", { class: `tv-row tv-row--clock${bad ? " is-problem" : ""}${selected ? " is-selected" : ""}`, "data-id": s.id, "aria-label": full },
+    return h("article", { class: `tv-row tv-row--clock${open ? " is-running" : ""}${bad ? " is-problem" : ""}${selected ? " is-selected" : ""}`, "data-id": s.id, "aria-label": full },
       h("label", { class: "tv-row__select", title: `Select ${s.account}` },
         h("input", { type: "checkbox", checked: selected, "aria-label": `Select ${full}` })),
       h("time", { class: "tv-row__date", datetime: s.start.date, "aria-hidden": "true" },
@@ -152,12 +153,13 @@ export function mount({ root, view, host, menubar }) {
       h("div", { class: "tv-row__amount" },
         open ? h("span", { class: "tv-dur", "data-live-wall": s.start.wall, title: "Time so far: an estimate, not a recorded duration" }, formatDuration(liveElapsed(s, now)))
           : h("span", { class: "tv-dur" }, bad ? "—" : formatDuration(s.durationSeconds)),
-        h("span", { class: "tv-row__sub" }, open ? "so far (estimate)" : bad ? "no valid duration" : `${formatHours(s.durationSeconds)} h`)),
-      h("div", { class: `tv-row__actions${open ? " has-primary" : ""}` },
-        open ? h("button", { class: "btn btn--small", type: "button", title: `Clock out of ${s.account}`, "aria-label": `Clock out of ${full}`, onclick: () => stop(s) }, "Clock out") : null,
-        h("button", { class: "icon-btn", type: "button", disabled: uneditable, title: uneditable ? "Fix this overlapping session in Raw view" : "Edit session", "aria-label": `Edit ${full}`, onclick: () => editDialog(s) }, icon("edit")),
-        h("button", { class: "icon-btn", type: "button", title: "More actions", "aria-label": `More actions for ${full}`, "aria-haspopup": "menu", onclick: (e) => rowMenu(e.currentTarget, s) }, icon("dots")),
-        h("button", { class: "icon-btn icon-btn--danger", type: "button", title: "Delete session", "aria-label": `Delete ${full}`, onclick: () => removeSession(s) }, icon("trash"))));
+        h("span", { class: "tv-row__sub" }, open ? "so far (estimate)" : bad ? "no valid duration" : `${formatHours(s.durationSeconds)} h`),
+        open ? h("button", { class: "btn btn--small tv-row__clockout", type: "button", title: `Clock out of ${s.account}`, "aria-label": `Clock out of ${full}`, onclick: () => stop(s) }, "Clock out") : null),
+      h("div", { class: "tv-row__actions" },
+        h("div", { class: "row-ctl" },
+          h("button", { class: "icon-btn row-ctl__btn row-ctl__btn--edit", type: "button", disabled: uneditable, title: uneditable ? "Fix this overlapping session in Raw view" : "Edit session", "aria-label": `Edit ${full}`, onclick: () => editDialog(s) }, icon("edit"), h("span", {}, "Edit")),
+          h("button", { class: "icon-btn row-ctl__btn row-ctl__btn--delete", type: "button", title: "Delete session", "aria-label": `Delete ${full}`, onclick: () => removeSession(s) }, icon("trash"), h("span", {}, "Delete")),
+          h("button", { class: "icon-btn row-ctl__btn row-ctl__btn--aux", type: "button", title: "More actions", "aria-label": `More actions for ${full}`, "aria-haspopup": "menu", onclick: (e) => rowMenu(e.currentTarget, s) }, icon("dots"), h("span", {}, "More")))));
   }
 
   /* ----- what is narrowing the list ----- */
@@ -199,6 +201,7 @@ export function mount({ root, view, host, menubar }) {
   function paintSelectionUI() {
     paintSelection({ bar, root, selection, shown, noun: NOUN, ready: shell.mode === "rendered", busy });
     $s("list").classList.toggle("is-selecting", selection.mode);
+    if (selection.mode) rowSwipe.closeAll();
   }
   function toggleMode() { selection.setMode(!selection.mode); shell.renderNow(); }
   function selectAllVisible() {
@@ -233,6 +236,7 @@ export function mount({ root, view, host, menubar }) {
     if (session.save()) host.notify(`${res.deleted} ${res.deleted === 1 ? "session" : "sessions"} deleted`, "ok");
   }
 
+  const rowSwipe = bindRowSwipe($s("list"), { rowSelector: ".tv-row", drawerSelector: ".tv-row__actions", isDisabled: () => selection.mode });
   bindRowSelection({ list: $s("list"), selection, find: (rid) => shown.find((s) => s.id === rid), shown: () => shown, paint: paintSelectionUI });
   const selActions = bindSelectionActions({ root, bar, menu: shell.menu, actions: { toggle: toggleMode, selectAll: selectAllVisible, clear: clearSelection, deleteSelected, exit: exitSelect } });
 
@@ -347,14 +351,14 @@ export function mount({ root, view, host, menubar }) {
   }
 
   function rowMenu(anchor, s) {
-    const uneditable = s.problems.includes("overlapping-session") || (!s.outEvent && s.status === "invalid");
     host.dialogs.menu(anchor, [
-      ...(!uneditable ? [{ label: "Edit…", onSelect: () => editDialog(s) }] : []),
-      ...(s.status === "open" ? [{ label: "Clock out now", onSelect: () => stop(s) }, { label: "Clock out at a different time…", onSelect: () => clockOutDialog(s) }] : []),
+      ...(s.status === "open" ? [{ label: "Clock out at a different time…", onSelect: () => clockOutDialog(s) }] : []),
       { label: "Show in Raw view", onSelect: () => shell.gotoLine(s.line) },
-      { separator: true },
-      ...(s.outEvent ? [{ label: "Delete only the clock-out (reopens it)…", danger: true, onSelect: () => removeEvent(s.outEvent, "clock-out") }] : []),
-      { label: s.outEvent ? "Delete only the clock-in…" : "Delete…", danger: true, onSelect: () => (s.outEvent ? removeEvent(s.inEvent, "clock-in") : removeSession(s)) },
+      ...(s.outEvent ? [
+        { separator: true },
+        { label: "Delete only the clock-out (reopens it)…", danger: true, onSelect: () => removeEvent(s.outEvent, "clock-out") },
+        { label: "Delete only the clock-in…", danger: true, onSelect: () => removeEvent(s.inEvent, "clock-in") },
+      ] : []),
     ]);
   }
 
@@ -415,11 +419,13 @@ export function mount({ root, view, host, menubar }) {
     onShow() { visible = true; shell.onShow(); startTicker(); tick(); },
     onHide() { visible = false; stopTicker(); shell.onHide(); },
     save: () => shell.save(),
+    flush: () => shell.flush(),
+    reloadFromStore: () => shell.reloadFromStore(),
     canFocusSearch: () => shell.mode === "rendered",
     focusSearch() { shell.menu.open("search", { focusFirst: true }); search.input.focus({ preventScroll: true }); search.input.select(); },
     canToggleView: () => true,
     toggleView() { shell.setMode(shell.mode === "rendered" ? "raw" : "rendered"); },
-    dispose() { stopTicker(); selActions?.dispose(); search.dispose(); filter.dispose(); offHints?.(); shell.dispose(); },
+    dispose() { stopTicker(); rowSwipe.dispose(); selActions?.dispose(); search.dispose(); filter.dispose(); offHints?.(); shell.dispose(); },
   };
 }
 

@@ -271,6 +271,11 @@ h4 {
   mask-image: url("../icons/refresh.svg");
 }
 
+.icon--github {
+  -webkit-mask-image: url("../icons/github.svg");
+  mask-image: url("../icons/github.svg");
+}
+
 /* Icons added with this redesign are drawn inline (no extra files to ship). */
 .icon--chevron {
   -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
@@ -302,6 +307,11 @@ h4 {
   mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3 2.5 20h19z'/%3E%3Cpath d='M12 10v4m0 3v.01'/%3E%3C/svg%3E");
 }
 
+.icon--help {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M9.5 9a2.5 2.5 0 0 1 5 .8c0 1.7-2.5 2.2-2.5 3.7'/%3E%3Cpath d='M12 17h.01'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M9.5 9a2.5 2.5 0 0 1 5 .8c0 1.7-2.5 2.2-2.5 3.7'/%3E%3Cpath d='M12 17h.01'/%3E%3C/svg%3E");
+}
+
 /* File-type icons are monochrome SVG masks. currentColor keeps them legible in both themes.
  * The mask URL is supplied via --file-icon by assets/js/shell/file-icons.js (single source of truth). */
 .file-icon {
@@ -328,12 +338,14 @@ h4 {
   opacity: .9;
 }
 
-.icon-google {
+.icon-github {
   display: inline-block;
   width: 1.1rem;
   height: 1.1rem;
   flex: none;
-  background: url("../icons/google.svg") center / contain no-repeat;
+  background-color: currentColor;
+  -webkit-mask: url("../icons/github.svg") center / contain no-repeat;
+  mask: url("../icons/github.svg") center / contain no-repeat;
 }
 
 .icon-btn {
@@ -580,19 +592,19 @@ h2#sidebar-left-logo {
   border-top: 1px solid var(--border);
 }
 
-/* The Google button gives way first: it shrinks and ellipsizes its label, and the Settings gear never does. */
-.sidebar__google-btn {
+/* The GitHub sync button gives way first: it shrinks and ellipsizes its label, and the Settings gear never does. */
+.sidebar__cloud-btn {
   flex: 1 1 0;
   min-width: 0;
   justify-content: center;
   overflow: hidden;
 }
 
-.sidebar__google-btn .icon-google {
+.sidebar__cloud-btn .icon {
   flex: none;
 }
 
-.sidebar__google-label {
+.sidebar__cloud-label {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -621,6 +633,30 @@ h2#sidebar-left-logo {
 
 .sidebar__account-btn:hover {
   background: var(--hover);
+}
+
+.sidebar__sync-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.3rem;
+  height: 1.2rem;
+  padding: 0 .36rem;
+  border-radius: 999px;
+  font-family: var(--font-ui);
+  font-size: .7rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: var(--selected);
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+}
+
+.sidebar__sync-badge--warn {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--border));
 }
 
 .sidebar__account-text {

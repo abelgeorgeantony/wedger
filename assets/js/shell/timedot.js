@@ -15,9 +15,8 @@
  * headings) are ignored whatever they contain; after it, a leading "* " on a date or entry line is ignored.
  *
  * Decisions where Wedger deliberately differs from hledger's implementation (all visible, none silent):
- *   - Quantities are exact seconds (BigInt rationals). hledger rounds unit quantities to 0.01 h (5m -> 0.08h).
- *   - Documented equivalences are used for mo and y. The hledger 1.50 source table holds 5040 h for 1mo and 61320 h
- *     for 1y, which is 7x the documented 30 d and 365 d.
+ *   - Quantities are exact seconds (BigInt rationals) with documented equivalences for mo (30 d) and y (365 d),
+ *     matching hledger 2.0's exact unit quantities and fixed mo/y table.
  *   - Journal directives (account, include, P, …) are not part of timedot. hledger reads such a line after the first
  *     date as an account name with 0 h; Wedger reports it as an unsupported directive and keeps the text untouched.
  *   - Only "." is a decimal mark; commas are rejected rather than guessed. Negative quantities are rejected.

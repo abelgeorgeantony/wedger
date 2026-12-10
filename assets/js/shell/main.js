@@ -23,6 +23,7 @@ function tabOptionsMenu() {
     { label: "Move tab right", disabled: !hasTabs || editors.tabs[editors.tabs.length - 1]?.id === editors.activeId, onSelect: () => editors.activeId && editors.moveBy(editors.activeId, 1) },
     { separator: true },
     { label: "Open Welcome", onSelect: () => host.open("wedger:welcome") },
+    { label: "Open Help", onSelect: () => host.open("wedger:help") },
   ]);
 }
 
@@ -38,7 +39,33 @@ function initShortcuts() {
     prevTab: { isEnabled: () => editors.tabs.length > 1, run: () => editors.activateRelative(-1) },
     closeTab: { isEnabled: () => !!editors.activeId, run: () => editors.close(editors.activeId) },   // asks first when there are unsaved changes
     openSettings: { run: () => host.open("wedger:settings") },
+    openHelp: { run: () => host.open("wedger:help") },
     toggleView: { isEnabled: () => view()?.canToggleView?.() === true, run: () => view().toggleView() },
+    githubCommit: {
+      isEnabled: () => host.auth.provider === "github" && !!host.auth.user,
+      run: async () => {
+        if (host.auth.expired) {
+          host.open("wedger:cloud-sync");
+          host.notify("Your GitHub token expired. Reconnect in GitHub sync to commit & push.", "error");
+          return;
+        }
+        if (host.sync.conflicts.length) {
+          host.open("wedger:cloud-sync");
+          host.notify("Resolve GitHub sync conflicts first.", "error");
+          return;
+        }
+        await editors.saveAllFiles();
+        if (!host.sync.pending) {
+          await host.sync.checkRemoteUpdates({ force: false });
+          return;
+        }
+        const res = await host.sync.commitAndPush();
+        if (res?.ok) {
+          if (res.created === false) host.notify("Already up to date with GitHub.", "info");
+          else host.notify(`Committed${res.commitSha ? ` ${res.commitSha.slice(0, 7)}` : ""} and pushed to GitHub.`, "ok");
+        }
+      },
+    },
   });
   shortcuts.init();
 }
@@ -59,11 +86,21 @@ async function restoreTabs() {
     return scheme === "wedger" ? !!registry.resolve(uri) : scheme === "file" && host.files.exists(path);
   };
   const rawOpen = Array.isArray(saved?.open) ? saved.open : [];
-  const uris = host.settings.get("restoreTabs") ? rawOpen.filter((u) => typeof u === "string" && valid(u)) : [];
+  const seen = new Set();
+  const uris = [];
+  if (host.settings.get("restoreTabs")) {
+    for (const raw of rawOpen) {
+      if (typeof raw !== "string") continue;
+      if (seen.has(raw) || !valid(raw)) continue;
+      seen.add(raw);
+      uris.push(raw);
+    }
+  }
   if (!uris.length) { await editors.open("wedger:welcome"); return; }
   // Tabs are added synchronously (so their order is kept) and mount in parallel.
   await Promise.all(uris.map((uri) => editors.open(uri, { focus: false })));
-  await editors.open(typeof saved?.active === "string" && valid(saved.active) ? saved.active : uris[0]);
+  const activeUri = typeof saved?.active === "string" ? saved.active : null;
+  await editors.open(activeUri && valid(activeUri) ? activeUri : uris[0]);
 }
 
 async function boot() {
@@ -114,10 +151,21 @@ async function boot() {
     editors.on("reordered", saveTabs);
     saveTabs();
 
-    // Don't lose unsaved raw edits to an accidental reload.
+    // Don't lose unsaved raw edits — or forget uncommitted GitHub changes — on an accidental close/reload.
     window.addEventListener("beforeunload", (e) => {
-      if (editors.tabs.some((t) => t.dirty)) { e.preventDefault(); e.returnValue = ""; }
+      const hasUnsavedTabs = editors.tabs.some((t) => t.dirty);
+      const hasUncommittedGitHub = host.auth.provider === "github"
+        && host.settings.get("githubWarnOnClose")
+        && (host.sync.pending > 0 || host.sync.conflicts.length > 0);
+      if (hasUnsavedTabs || hasUncommittedGitHub) { e.preventDefault(); e.returnValue = ""; }
     });
+
+    if (host.auth.provider === "github" && host.auth.expired) {
+      host.notify("Your GitHub token expired, but your local files are safe. Open GitHub sync to reconnect.", "error", 6500);
+    } else if (host.auth.provider === "github" && host.sync.restoredPendingCount > 0) {
+      const n = host.sync.restoredPendingCount;
+      host.notify(`${n} uncommitted ${n === 1 ? "change" : "changes"} restored from your last session. Open GitHub sync to commit & push.`, "info", 5500);
+    }
 
     overlay.hidden = true;
   } catch (err) {

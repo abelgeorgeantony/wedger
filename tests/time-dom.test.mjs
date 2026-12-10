@@ -432,7 +432,7 @@ if (!jsdom) {
     assert.equal(qa(".tv-status--running").length, 2, "still running after an edit");
     // clock out exactly that one
     const sideRow = qa(".tv-row").find((rw) => rw.textContent.includes("side:project"));
-    click(sideRow.querySelector(".tv-row__actions .btn")); await flush();
+    click(sideRow.querySelector(".tv-row__clockout")); await flush();
     assert.equal(qa(".tv-status--running").length, 1);
     assert.match(V.rec.notes.at(-1)[0], /Clocked out of side:project/);
     t.diagnostic('timeclock: clock in, edit keeps it running, clock out stops only the intended session');

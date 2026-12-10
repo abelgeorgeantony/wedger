@@ -1,0 +1,268 @@
+<style>
+  .gs-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.1rem; margin-top: 1rem; }
+  .gs-card--warn { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
+  .gs-card--info { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); background: color-mix(in srgb, var(--selected) 35%, var(--surface)); }
+  .gs-card__title { font-family: var(--font-read); font-size: .8rem; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--text-muted); margin-bottom: .8rem; display: flex; align-items: center; gap: .5rem; }
+  .gs-account { display: flex; align-items: center; gap: .9rem; flex-wrap: wrap; }
+  .gs-avatar { width: 3rem; height: 3rem; border-radius: 50%; background: var(--selected); display: inline-flex; align-items: center; justify-content: center; font-weight: 600; font-size: 1.2rem; overflow: hidden; flex: none; }
+  .gs-avatar img { width: 100%; height: 100%; object-fit: cover; }
+  .gs-account__text { flex: 1; min-width: 10rem; }
+  .gs-account__name { font-family: var(--font-read); font-weight: 650; font-size: 1.05rem; display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
+  .gs-account__email { font-family: var(--font-read); color: var(--text-muted); overflow-wrap: anywhere; font-size: .9rem; margin-top: .1rem; }
+  .gs-account__actions { display: flex; gap: .45rem; flex-wrap: wrap; }
+
+  .gs-repo-bar {
+    display: flex; align-items: center; flex-wrap: wrap; gap: .4rem .6rem;
+    margin-top: .85rem; padding-top: .85rem; border-top: 1px solid var(--border);
+    font-family: var(--font-read); font-size: .88rem;
+  }
+  .gs-repo-bar .icon-github { width: .95rem; height: .95rem; color: var(--text-muted); }
+  .gs-repo-link { color: var(--text); font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }
+  .gs-repo-link:hover { color: var(--accent); text-decoration: underline; }
+  .gs-meta-pill {
+    display: inline-flex; align-items: center; gap: .25rem;
+    padding: .1rem .48rem; border-radius: 4px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    font-family: var(--font-raw); font-size: .76rem; color: var(--text-muted);
+  }
+  .gs-commit-link { color: var(--text-muted); text-decoration: none; font-family: var(--font-read); font-size: .8rem; margin-left: auto; }
+  .gs-commit-link:hover { color: var(--accent); text-decoration: underline; }
+
+  .gs-status { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+  .gs-status__main { font-family: var(--font-read); font-weight: 600; }
+  .gs-status__sub { font-family: var(--font-read); color: var(--text-muted); font-size: .9rem; margin-top: .1rem; }
+
+  .gs-staged {
+    margin-top: .85rem; padding-top: .85rem; border-top: 1px solid var(--border);
+  }
+  .gs-staged__list {
+    display: flex; flex-wrap: wrap; gap: .38rem; margin: 0 0 .7rem; padding: 0; list-style: none;
+  }
+  .gs-staged__chip {
+    display: inline-flex; align-items: center; gap: .3rem;
+    padding: .16rem .5rem; border-radius: var(--radius-sm);
+    background: var(--surface-2); border: 1px solid var(--border);
+    font-family: var(--font-raw); font-size: .78rem; color: var(--text);
+  }
+  .gs-staged__tag { font-weight: 700; font-size: .72rem; }
+  .gs-staged__tag--add { color: var(--ok, #1a7f37); }
+  .gs-staged__tag--edit { color: var(--accent); }
+  .gs-staged__tag--rename { color: var(--accent); }
+  .gs-staged__tag--delete { color: var(--danger); }
+
+  .gs-commit-row {
+    display: flex; gap: .45rem; align-items: center; flex-wrap: wrap;
+  }
+  .gs-commit-row .input { flex: 1 1 14rem; min-width: 0; font-size: .88rem; }
+
+  .gs-options {
+    margin-top: .9rem; padding-top: .75rem; border-top: 1px solid var(--border);
+    font-family: var(--font-read);
+  }
+  .gs-options summary {
+    cursor: pointer; user-select: none; list-style: none;
+    display: flex; align-items: center; justify-content: space-between; gap: .75rem;
+    font-size: .86rem; font-weight: 600; color: var(--text-muted);
+  }
+  .gs-options summary::-webkit-details-marker { display: none; }
+  .gs-options summary:hover { color: var(--text); }
+  .gs-options__summary-meta { font-weight: 400; font-size: .82rem; color: var(--text-faint); }
+  .gs-policy { margin-top: .85rem; display: flex; flex-direction: column; gap: .85rem; }
+  .gs-policy__row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; font-family: var(--font-read); }
+  .gs-policy__row small { display: block; color: var(--text-muted); font-size: .84rem; margin-top: .1rem; }
+  .gs-policy__select { width: 13.5rem; }
+
+  .gs-conflicts { display: flex; flex-direction: column; gap: .7rem; }
+  .gs-conflict {
+    display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap;
+    padding: .65rem .8rem; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  }
+  .gs-conflict__name { font-family: var(--font-read); font-weight: 600; font-size: .92rem; }
+  .gs-conflict__sub { font-family: var(--font-read); font-size: .82rem; color: var(--text-muted); margin-top: .1rem; }
+  .gs-conflict__actions { display: flex; gap: .35rem; flex-wrap: wrap; }
+
+  .gs-diff-box {
+    max-height: 22rem; overflow: auto;
+    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    background: var(--surface); font-family: var(--font-raw); font-size: .78rem; line-height: 1.45;
+  }
+  .gs-diff-table { width: 100%; border-collapse: collapse; }
+  .gs-diff-table td { padding: .08rem .45rem; white-space: pre-wrap; word-break: break-word; vertical-align: top; }
+  .gs-diff-ln { width: 2.5rem; text-align: right; color: var(--text-faint); user-select: none; border-right: 1px solid var(--border); }
+  .gs-diff-sig { width: 1.2rem; text-align: center; user-select: none; font-weight: 700; }
+  .gs-diff-row--add { background: color-mix(in srgb, var(--ok, #1a7f37) 13%, transparent); }
+  .gs-diff-row--add .gs-diff-sig { color: var(--ok, #1a7f37); }
+  .gs-diff-row--del { background: color-mix(in srgb, var(--danger) 13%, transparent); }
+  .gs-diff-row--del .gs-diff-sig { color: var(--danger); }
+  .gs-diff-sep td { background: var(--surface-2); color: var(--text-faint); text-align: center; font-size: .72rem; padding: .2rem; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+
+  .gs-files { width: 100%; border-collapse: collapse; font-family: var(--font-read); }
+  .gs-files th { text-align: left; font-size: .8rem; font-weight: 600; color: var(--text-muted); padding: 0 .5rem .4rem 0; }
+  .gs-files td { padding: .5rem .5rem .5rem 0; border-top: 1px solid var(--border); vertical-align: top; }
+  .gs-files td:last-child, .gs-files th:last-child { text-align: right; padding-right: 0; white-space: nowrap; }
+  .gs-files__name { overflow-wrap: anywhere; }
+  .gs-files__muted { color: var(--text-muted); font-size: .86rem; }
+  .gs-files__err { color: var(--danger); font-size: .85rem; margin-top: .15rem; }
+  .gs-note { font-family: var(--font-read); color: var(--text-muted); font-size: .88rem; margin-top: .8rem; line-height: 1.45; }
+  .gs-note a { color: var(--accent); text-decoration: none; }
+  .gs-note a:hover { text-decoration: underline; }
+  .gs-signedout { text-align: center; padding: 2rem 1rem; }
+  .gs-signedout p { font-family: var(--font-read); color: var(--text-muted); max-width: 32rem; margin: .5rem auto 1.15rem; line-height: 1.5; }
+</style>
+
+<h1 class="sf__title">GitHub sync</h1>
+
+<div data-show="signed-out" class="gs-card gs-signedout">
+  <h2 class="sf__title" style="font-size:1.2rem">Not connected to GitHub</h2>
+  <p>Wedger works completely offline on this device. Connect a private GitHub repository to keep your plain-text journals and time logs synced across devices.</p>
+  <button class="btn btn--primary" type="button" data-action="sign-in"><span class="icon icon--github" aria-hidden="true"></span>Connect GitHub</button>
+</div>
+
+<div data-show="signed-in" hidden>
+  <section class="gs-card" aria-labelledby="gs-account-title">
+    <h2 class="gs-card__title" id="gs-account-title">Repository</h2>
+    <div class="gs-account">
+      <div class="gs-avatar" data-slot="avatar" aria-hidden="true"></div>
+      <div class="gs-account__text">
+        <div class="gs-account__name">
+          <span data-slot="name"></span>
+        </div>
+        <div class="gs-account__email" data-slot="email"></div>
+      </div>
+      <div class="gs-account__actions">
+        <button class="btn" type="button" data-act="reconfigure-gh" data-slot="reconfigure-gh">Change repository</button>
+        <button class="btn" type="button" data-act="sign-out" data-slot="sign-out-btn">Sign out</button>
+      </div>
+    </div>
+
+    <div class="gs-repo-bar" data-slot="gh-repo-bar" hidden>
+      <span class="icon-github" aria-hidden="true"></span>
+      <a class="gs-repo-link" data-slot="gh-repo-link" target="_blank" rel="noopener noreferrer"></a>
+      <span class="gs-meta-pill" data-slot="gh-branch-pill"></span>
+      <span class="gs-meta-pill" data-slot="gh-folder-pill" hidden></span>
+      <a class="gs-commit-link" data-slot="gh-commit-link" target="_blank" rel="noopener noreferrer" hidden></a>
+    </div>
+  </section>
+
+  <!-- Token expired recovery card -->
+  <section class="gs-card gs-card--warn" data-slot="expired-card" aria-labelledby="gs-expired-title" hidden>
+    <h2 class="gs-card__title" id="gs-expired-title" style="color:var(--danger)">GitHub token expired</h2>
+    <div class="gs-status">
+      <div>
+        <div class="gs-status__main">Reconnect your GitHub token to resume syncing</div>
+        <div class="gs-status__sub">Your local files and uncommitted changes are safe on this device. Paste a fresh token to continue without losing anything.</div>
+      </div>
+      <button class="btn btn--primary btn--small" type="button" data-act="reconnect-gh">Reconnect token</button>
+    </div>
+  </section>
+
+  <!-- Advance expiry warning card -->
+  <section class="gs-card gs-card--info" data-slot="expiring-card" aria-labelledby="gs-expiring-title" hidden>
+    <h2 class="gs-card__title" id="gs-expiring-title">GitHub token expiring soon</h2>
+    <div class="gs-status">
+      <div>
+        <div class="gs-status__main" data-slot="expiring-main"></div>
+        <div class="gs-status__sub">Generate a fresh token before it expires so syncing keeps working smoothly.</div>
+      </div>
+      <button class="btn btn--small" type="button" data-act="reconnect-gh">Update token</button>
+    </div>
+  </section>
+
+  <section class="gs-card gs-card--info" data-slot="restored-card" aria-labelledby="gs-restored-title" hidden>
+    <h2 class="gs-card__title" id="gs-restored-title">Carried over from your last session</h2>
+    <div class="gs-status">
+      <div>
+        <div class="gs-status__main" data-slot="restored-main"></div>
+        <div class="gs-status__sub">Your edits stayed safe on this device. Push them below whenever you're ready.</div>
+      </div>
+      <div class="gs-account__actions">
+        <button class="btn btn--primary btn--small" type="button" data-act="restored-commit" data-slot="restored-commit-btn">Commit &amp; push now</button>
+        <button class="btn btn--small" type="button" data-act="restored-dismiss">Dismiss</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="gs-card gs-card--warn" data-slot="conflicts-card" aria-labelledby="gs-conflicts-title" hidden>
+    <h2 class="gs-card__title" id="gs-conflicts-title" style="color:var(--danger)">Sync conflicts</h2>
+    <div class="gs-conflicts" data-slot="conflicts-list"></div>
+    <p class="gs-note">These files differ between this device and GitHub and can't be merged automatically. Compare and choose which version to keep — nothing is overwritten until you decide. <button type="button" class="link-btn" data-open="wedger:help" data-help-topic="cloud-sync/conflicts">Learn about conflicts</button></p>
+  </section>
+
+  <section class="gs-card" aria-labelledby="gs-sync-title">
+    <h2 class="gs-card__title" id="gs-sync-title">Sync</h2>
+    <div class="gs-status">
+      <div>
+        <div class="gs-status__main" data-slot="sync-main" role="status"></div>
+        <div class="gs-status__sub" data-slot="sync-sub"></div>
+      </div>
+      <button class="btn" type="button" data-act="sync-now"><span class="icon icon--refresh" aria-hidden="true"></span><span data-slot="sync-btn-label">Check GitHub</span></button>
+    </div>
+
+    <div class="gs-staged" data-slot="gh-commit-box" hidden>
+      <ul class="gs-staged__list" data-slot="gh-staged-list" aria-label="Staged files"></ul>
+      <form class="gs-commit-row" data-slot="gh-commit-form">
+        <input class="input" type="text" data-slot="gh-commit-msg" placeholder="Optional note (auto-generated if blank)" autocomplete="off">
+        <button class="btn btn--primary btn--small" type="submit" data-slot="gh-commit-btn">Commit &amp; push</button>
+      </form>
+    </div>
+
+    <!-- GitHub sync options tucked neatly away so the main screen stays calm -->
+    <details class="gs-options" data-slot="gh-policy">
+      <summary>
+        <span>Sync options</span>
+        <span class="gs-options__summary-meta" data-slot="gh-options-summary"></span>
+      </summary>
+      <div class="gs-policy">
+        <div class="gs-policy__row">
+          <div>
+            <strong>Auto-sync</strong>
+            <small data-slot="gh-mode-desc">Save changes to GitHub automatically after a quiet interval, or only when you click Commit &amp; push.</small>
+          </div>
+          <div class="seg" role="group" aria-label="GitHub sync mode" data-slot="gh-mode-seg">
+            <button class="seg__btn" type="button" data-gh-mode="smart" aria-pressed="false">Automatic</button>
+            <button class="seg__btn" type="button" data-gh-mode="manual" aria-pressed="false">Manual</button>
+          </div>
+        </div>
+
+        <div class="gs-policy__row" data-slot="gh-interval-row">
+          <div>
+            <strong>Auto-sync interval</strong>
+            <small>Commits once you've paused typing for 90 seconds after this window.</small>
+          </div>
+          <select class="select gs-policy__select" data-act="gh-interval" aria-label="GitHub auto-sync interval">
+            <option value="5">Every 5 minutes</option>
+            <option value="15">Every 15 minutes (recommended)</option>
+            <option value="30">Every 30 minutes</option>
+            <option value="60">Every 60 minutes</option>
+          </select>
+        </div>
+
+        <div class="gs-policy__row">
+          <div>
+            <strong>Warn before closing tab</strong>
+            <small>Ask before leaving if you have uncommitted changes.</small>
+          </div>
+          <label class="switch"><input type="checkbox" role="switch" data-act="gh-warn-close" aria-label="Warn before closing tab with uncommitted GitHub changes"><span class="switch__track" aria-hidden="true"></span></label>
+        </div>
+      </div>
+    </details>
+  </section>
+
+  <section class="gs-card" data-slot="guest-card" aria-labelledby="gs-guest-title" hidden>
+    <h2 class="gs-card__title" id="gs-guest-title">Files from before you connected</h2>
+    <div class="gs-status">
+      <div>
+        <div class="gs-status__main" data-slot="guest-main"></div>
+        <div class="gs-status__sub" data-slot="guest-names"></div>
+      </div>
+      <button class="btn" type="button" data-act="import-guest" data-slot="import-guest-btn">Add to GitHub</button>
+    </div>
+    <p class="gs-note" data-slot="guest-note">These are saved on this device only.</p>
+  </section>
+
+  <section class="gs-card" aria-labelledby="gs-files-title">
+    <h2 class="gs-card__title" id="gs-files-title">Files</h2>
+    <div data-slot="files"></div>
+    <p class="gs-note" data-slot="privacy-note"></p>
+  </section>
+</div>

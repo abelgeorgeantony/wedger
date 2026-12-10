@@ -153,7 +153,7 @@ test("running sessions are called out, as an estimate counted up to the report t
 test("no running session, no estimate note; the rounding note stays", () => {
   const notes = timeReportNotes("timeclock", CLOCK_DONE, clockMeta, "register");
   assert.equal(notes.length, 1);
-  assert.match(notes[0], /rounds each session to 0\.01 h/);
+  assert.match(notes[0], /exact session durations.*0\.01 h/);
 });
 
 test("several running sessions are counted", () => {
@@ -166,10 +166,10 @@ test("listings (accounts, tags) say nothing about hours", () => {
   assert.deepEqual(timeReportNotes("timedot", DOT, { format: "timedot", deviceOffsetMinutes: 0 }, "tags"), []);
 });
 
-test("timedot notes explain unit rounding, never mention running sessions", () => {
+test("timedot notes explain exact totals and display rounding, never mention running sessions", () => {
   const notes = timeReportNotes("timedot", DOT, { format: "timedot", deviceOffsetMinutes: 0 }, "balance");
   assert.equal(notes.length, 1);
-  assert.match(notes[0], /rounds quantities written with a unit/);
+  assert.match(notes[0], /summed exactly.*0\.01 h/);
   assert.doesNotMatch(notes[0], /running/);
 });
 
@@ -189,6 +189,6 @@ test("a timeclock report with a running session ends up with its notes on the en
   assert.equal(e.status, "ok");
   const model = buildModel(e.type, e.result, { format: e.format });
   assert.ok(model.notes.some((n) => /Includes 1 running session/.test(n)));
-  assert.ok(model.notes.some((n) => /rounds each session/.test(n)));
+  assert.ok(model.notes.some((n) => /rounded to 0\.01 h/.test(n)));
   log.reportData = () => ({ ok: true, data: [] });
 });

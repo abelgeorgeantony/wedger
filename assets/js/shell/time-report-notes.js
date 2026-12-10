@@ -45,8 +45,8 @@ export function timeReportNotes(format, text, meta = {}, type = "") {
 
   if (AMOUNT_REPORTS.has(type)) {
     notes.push(format === "timeclock"
-      ? "Hours are in decimal hours. hledger rounds each session to 0.01 h, so very short sessions can show as 0 and totals add up the rounded sessions."
-      : "Amounts are decimal hours. hledger rounds quantities written with a unit (such as 20m) to 0.01 h; dots and plain numbers are exact.");
+      ? "Hours are in decimal hours. Totals are summed from exact session durations and displayed rounded to 0.01 h."
+      : "Amounts are decimal hours. Dots, plain numbers and unit quantities (such as 20m) are summed exactly and displayed rounded to 0.01 h.");
   }
   return notes;
 }

@@ -37,7 +37,11 @@ export default {
     root.addEventListener("click", (e) => {
       const t = e.target.closest("[data-open],[data-action]");
       if (!t || !root.contains(t)) return;
-      if (t.dataset.open) { host.open(t.dataset.open); return; }
+      if (t.dataset.open) {
+        const params = t.dataset.helpTopic ? { topic: t.dataset.helpTopic } : undefined;
+        host.open(t.dataset.open, params ? { params } : undefined);
+        return;
+      }
       if (t.dataset.action === "sign-in") host.auth.signIn();
       else if (t.dataset.action === "sign-out") host.auth.signOut();
       else if (t.dataset.action === "close") view.close();

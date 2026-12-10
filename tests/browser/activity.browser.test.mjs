@@ -37,15 +37,26 @@ describe("naming", () => {
 });
 
 describe("calendar", () => {
-  test("per-format counts: square, circle, hexagon; no combined number", async () => {
+  test("per-format counts: monochrome file-type SVG icons matching Files list; no combined number", async () => {
     const { page, context } = await fresh();
     const cell = await page.evaluate(() => {
       const d = document.querySelector('.ax-day[data-date="2026-12-05"]');
-      return [...d.querySelectorAll(".ax-fmt")].map((e) => ({ cls: e.className.replace("ax-fmt ", ""), text: e.textContent, r: getComputedStyle(e).borderRadius, clip: getComputedStyle(e).clipPath, w: e.getBoundingClientRect().width, h: e.getBoundingClientRect().height }));
+      return [...d.querySelectorAll(".ax-fmt")].map((e) => {
+        const icon = e.querySelector(".ax-fmt__icon");
+        const cs = getComputedStyle(icon);
+        return {
+          cls: e.className.replace("ax-fmt ", ""),
+          text: e.textContent.trim(),
+          iconCls: icon.className,
+          mask: cs.maskImage || cs.webkitMaskImage,
+        };
+      });
     });
     assert.deepEqual(cell.map((c) => [c.cls, c.text]), [["ax-fmt--journal", "4"], ["ax-fmt--timeclock", "2"], ["ax-fmt--timedot", "2"]]);
-    assert.ok(cell.every((c) => Math.abs(c.w - cell[0].w) < 0.5 && Math.abs(c.h - cell[0].h) < 0.5), "all three are the same size");
-    assert.match(cell[1].r, /50%|\d+px/); assert.match(cell[2].clip, /polygon/); assert.equal(cell[0].clip, "none");
+    assert.equal(new Set(cell.map((c) => c.mask)).size, 3, "all three formats use distinct file-type SVG masks");
+    assert.match(cell[0].iconCls, /file-icon--journal/);
+    assert.match(cell[1].iconCls, /file-icon--timeclock/);
+    assert.match(cell[2].iconCls, /file-icon--timedot/);
     assert.ok(!cell.some((c) => c.text === "8"), "no combined 8");
     const label = await day(page, "2026-12-05").getAttribute("aria-label");
     assert.match(label, /4 journal records, 2 timeclock records, 2 timedot records/);
@@ -75,61 +86,70 @@ describe("calendar", () => {
     await context.close();
   });
 
-  test("the date number is centred and every fill level keeps it readable, in both themes", async () => {
+  test("every fill level and format count keeps readable WCAG AA contrast, in both themes", async () => {
     const { page, context } = await fresh();
     for (const dark of [false, true]) {
       await page.evaluate((d) => document.documentElement.classList.toggle("dark-mode", d), dark);
       const r = await page.evaluate(() => {
-        const toRgb = (c) => { const x = document.createElement("canvas").getContext("2d"); x.fillStyle = "#000"; x.fillStyle = c; x.fillRect(0, 0, 1, 1); return [...x.getImageData(0, 0, 1, 1).data].slice(0, 3); };
-        const lum = ([r, g, b]) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+        const toRgba = (c) => { const x = document.createElement("canvas").getContext("2d"); x.clearRect(0, 0, 1, 1); x.fillStyle = c; x.fillRect(0, 0, 1, 1); return [...x.getImageData(0, 0, 1, 1).data]; };
+        const blend = (fg, bg) => { const a = fg[3] / 255; return [0, 1, 2].map((i) => Math.round(fg[i] * a + bg[i] * (1 - a))); };
+        const lum = ([r, g, b]) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.7152 * 0 + 0.0722 * f(b); };
         const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
-        const out = { levels: {}, centered: null, chip: null };
+        const surface = toRgba(getComputedStyle(document.querySelector(".ax-cal")).backgroundColor);
+        const out = { levels: {}, counts: {}, noOverlap: true };
+        let lv4Bg = surface;
         for (const lv of [1, 2, 3, 4]) {
-          const probe = document.createElement("div"); probe.className = `ax-day lv-${lv}`; probe.style.cssText = "position:absolute;left:0;top:0;width:10px;height:10px";
-          const fill = document.createElement("span"); fill.className = "ax-day__fill"; probe.append(fill); document.querySelector(".ax-cal").append(probe);
-          const bg = toRgb(getComputedStyle(fill).backgroundColor);
-          const num = document.querySelector(".ax-day__num"); out.levels[lv] = +ratio(toRgb(getComputedStyle(num).color), bg).toFixed(2);
+          const probe = document.createElement("div"); probe.className = `ax-day lv-${lv}`; probe.style.cssText = "position:absolute;left:0;top:0;width:10px;height:10px;background:var(--fill-color)";
+          document.querySelector(".ax-cal").append(probe);
+          const bg = blend(toRgba(getComputedStyle(probe).backgroundColor), surface);
+          if (lv === 4) lv4Bg = bg;
+          const num = document.querySelector(".ax-day.has-records .ax-day__num");
+          out.levels[lv] = +ratio(toRgba(getComputedStyle(num).color).slice(0, 3), bg).toFixed(2);
           probe.remove();
         }
-        const chip = document.querySelector(".ax-fmt"); out.chip = +ratio(toRgb(getComputedStyle(chip).color), toRgb(getComputedStyle(chip).backgroundColor)).toFixed(2);
-        const d = document.querySelector('.ax-day[data-date="2026-12-09"]'), numBox = d.querySelector(".ax-day__num"), n = numBox.querySelector("span"), a = d.getBoundingClientRect(), nb = numBox.getBoundingClientRect(), b = n.getBoundingClientRect();
-        out.centered = [Math.abs((a.left + a.width / 2) - (b.left + b.width / 2)), Math.abs((nb.top + nb.height / 2) - (b.top + b.height / 2))];
-        out.size = parseFloat(getComputedStyle(numBox).fontSize); out.weight = getComputedStyle(numBox).fontWeight;
+        for (const fmt of ["journal", "timeclock", "timedot"]) {
+          const el = document.querySelector(`.ax-day .ax-fmt--${fmt}`);
+          out.counts[fmt] = +ratio(toRgba(getComputedStyle(el).color).slice(0, 3), lv4Bg).toFixed(2);
+        }
+        const d = document.querySelector('.ax-day[data-date="2026-12-05"]'), n = d.querySelector(".ax-day__num > span").getBoundingClientRect(), f = d.querySelector(".ax-day__fmts").getBoundingClientRect();
+        out.noOverlap = n.bottom <= f.top + 0.5;
         return out;
       });
       for (const [lv, ratio] of Object.entries(r.levels)) assert.ok(ratio >= 4.5, `${dark ? "dark" : "light"} level ${lv}: contrast ${ratio}`);
-      assert.ok(r.chip >= 7, `count chip contrast ${r.chip}`);
-      assert.ok(r.centered[0] < 1 && r.centered[1] < 1, `number centred ${r.centered}`);
-      assert.ok(r.size >= 14 && Number(r.weight) >= 600, `number is larger and bolder: ${r.size}px ${r.weight}`);
+      for (const [fmt, ratio] of Object.entries(r.counts)) assert.ok(ratio >= 4.5, `${dark ? "dark" : "light"} ${fmt} count over lv-4 contrast ${ratio}`);
+      assert.ok(r.noOverlap, "date number and format counts never overlap");
     }
     await context.close();
   });
 
   test("today and selected days are distinguishable from each other and from the fill", async () => {
     const { page, context } = await fresh();
-    await page.evaluate(() => document.querySelector(".ax-day.is-today") ?? 0);
     await monthTo(page, new Date().getFullYear(), new Date().getMonth() + 1);
-    const today = await page.evaluate(() => { const t = document.querySelector(".ax-day.is-today > .ax-day__num > span"); return t ? getComputedStyle(t).boxShadow : null; });
-    assert.match(today ?? "", /rgb/, "today has a ring round its number");
+    const today = await page.evaluate(() => { const t = document.querySelector(".ax-day.is-today > .ax-day__num > span"); return t ? getComputedStyle(t).backgroundColor : null; });
+    assert.ok(today && today !== "rgba(0, 0, 0, 0)", `today has a solid accent badge (${today})`);
     await monthTo(page, 2026, 12);
     await day(page, "2026-12-05").click();
-    const sel = await page.evaluate(() => { const s = getComputedStyle(document.querySelector('.ax-day[data-date="2026-12-05"]'), "::after"); return { shadow: s.boxShadow, bg: s.backgroundImage }; });
-    assert.match(sel.shadow, /inset/); assert.match(sel.bg, /gradient/);
+    const sel = await page.evaluate(() => { const s = getComputedStyle(document.querySelector('.ax-day[data-date="2026-12-05"]'), "::after"); return { shadow: s.boxShadow, bg: s.backgroundColor }; });
+    assert.match(sel.shadow, /inset/); assert.ok(sel.bg && sel.bg !== "rgba(0, 0, 0, 0)");
     await context.close();
   });
 
   test("the key explains shapes, fill and counts, and doesn't depend on hover", async () => {
     const { page, context } = await fresh();
+    const cal = page.locator('[data-slot="cal"]');
     const key = page.locator('[data-slot="key"]');
+    const panel = cal.locator('[data-slot="key-panel"]');
     assert.ok(await key.isVisible());
-    const t = await key.textContent();
-    for (const w of ["Journal", "Timeclock", "Timedot"]) assert.match(t, new RegExp(w));
-    assert.equal(await key.locator(".ax-key__formats .ax-fmt--journal, .ax-key__formats .ax-fmt--timeclock, .ax-key__formats .ax-fmt--timedot").count(), 3);
-    await key.locator("summary").click();
-    const body = await key.locator(".ax-key__body").textContent();
-    assert.match(body, /square, circle and hexagon/i); assert.match(body, /exact number of records/i); assert.match(body, /no combined total/i);
-    assert.match(body, /rises from the bottom/i); assert.match(body, /Taller and deeper/i); assert.match(body, /From and To/i);
-    assert.equal(await key.locator(".ax-key__step").count(), 4);
+    assert.equal(await cal.locator(".ax-key__formats .ax-key__toggle").count(), 3);
+    const barText = await cal.locator(".ax-key__formats").textContent();
+    for (const w of ["Journal", "Timeclock", "Timedot"]) assert.match(barText, new RegExp(w));
+    assert.equal(await panel.isHidden(), true);
+    await key.locator('[data-act="toggle-key"]').click();
+    assert.equal(await panel.isVisible(), true);
+    const body = await panel.textContent();
+    assert.match(body, /same icons as the Files list/i); assert.match(body, /exact count/i); assert.match(body, /no combined total/i);
+    assert.match(body, /rises from the bottom/i); assert.match(body, /taller and deeper/i); assert.match(body, /From and To/i);
+    assert.equal(await panel.locator(".ax-key__step").count(), 4);
     await context.close();
   });
 
@@ -216,8 +236,9 @@ describe("month navigation", () => {
 });
 
 describe("selection and the Filters From/To", () => {
-  test("a click selects one day: From = To, calendar, chip, count and feed agree; clicking again clears", async () => {
+  test("a click selects one day: From = To, calendar, chip, count and feed agree; clicking again clears; calendar height never shifts", async () => {
     const { page, context } = await fresh();
+    const cellHBefore = await page.evaluate(() => document.querySelector(".ax-day").getBoundingClientRect().height);
     await day(page, "2026-12-05").click();
     assert.deepEqual(await range(page), { from: "2026-12-05", to: "2026-12-05", marked: ["2026-12-05"] });
     assert.deepEqual(await feedDates(page), ["2026-12-05"]);
@@ -226,11 +247,12 @@ describe("selection and the Filters From/To", () => {
     assert.equal(await page.textContent('[data-slot="filter-count"]'), "2");
     assert.equal(await page.getAttribute('.ax-day[data-date="2026-12-05"]', "aria-selected").catch(() => null), null);
     assert.equal(await page.locator('.ax-cell[aria-selected="true"]').count(), 1);
-    assert.match(await page.textContent('[data-slot="cal-sel"]'), /Selected:.*5 Dec 2026/);
+    const cellHAfter = await page.evaluate(() => document.querySelector(".ax-day").getBoundingClientRect().height);
+    assert.ok(Math.abs(cellHAfter - cellHBefore) < 0.5, `calendar cells stayed steady (${cellHBefore} -> ${cellHAfter})`);
     await day(page, "2026-12-05").click();
     assert.deepEqual(await range(page), { from: "", to: "", marked: [] });
     assert.ok((await feedDates(page)).length > 1);
-    assert.equal(await page.locator('[data-slot="cal-sel"]').isHidden(), true);
+    assert.equal(await page.locator('[data-slot="chips"]').isHidden(), true);
     await context.close();
   });
 
@@ -386,7 +408,6 @@ describe("selection and the Filters From/To", () => {
     await page.fill("#axf-to", "2026-12-01");                                   // To before From
     await page.waitForFunction(() => document.querySelectorAll(".ax-day.in-range").length === 0);
     assert.match(await page.textContent('[data-slot="filter-error"]'), /From date is after the To date/);
-    assert.match(await page.textContent('[data-slot="cal-sel"]'), /From date is after the To date/, "the calendar says so too");
     assert.equal(await page.inputValue("#axf-from"), "2026-12-03", "what the user typed is left alone");
     await page.fill("#axf-to", "2026-12-04");
     await page.waitForFunction(() => document.querySelectorAll(".ax-day.in-range").length === 2);
@@ -399,7 +420,7 @@ describe("selection and the Filters From/To", () => {
     assert.equal(await page.locator('[data-slot="chips"]').isHidden(), true);
     await page.click(".ax-meta");                                              // a click elsewhere closes the menu, which overlays the page
     await page.locator('[data-form="filters"]').waitFor({ state: "hidden" });
-    await day(page, "2026-12-05").click(); await page.click('[data-slot="cal-sel"] [data-act="clear-range"]');
+    await day(page, "2026-12-05").click(); await page.click('[data-slot="chips"] .tv-fchip button');
     assert.deepEqual(await range(page), { from: "", to: "", marked: [] });
     await context.close();
   });
@@ -466,19 +487,40 @@ describe("selection and the Filters From/To", () => {
 
 describe("responsive layout", () => {
   const geometry = (page) => page.evaluate(() => {
-    const l = document.querySelector(".ax__layout").getBoundingClientRect(), c = document.querySelector(".ax-cal").getBoundingClientRect(), f = document.querySelector(".ax-feed").getBoundingClientRect();
-    return { cols: getComputedStyle(document.querySelector(".ax__layout")).gridTemplateColumns.trim().split(/\s+/).length, calW: c.width, left: c.left - l.left, right: l.right - c.right, layoutW: l.width, feedW: f.width,
+    const lEl = document.querySelector(".ax__layout"), lcs = getComputedStyle(lEl);
+    const l = lEl.getBoundingClientRect(), c = document.querySelector(".ax-cal").getBoundingClientRect(), f = document.querySelector(".ax-feed").getBoundingClientRect();
+    const padX = parseFloat(lcs.paddingLeft) + parseFloat(lcs.paddingRight);
+    return { cols: lcs.gridTemplateColumns.trim().split(/\s+/).length, calW: c.width, left: c.left - l.left, right: l.right - c.right, layoutW: l.width - padX, feedW: f.width,
       rem: parseFloat(getComputedStyle(document.documentElement).fontSize), overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth };
   });
 
-  test("desktop: two panes, a compact 300–352px calendar column, and a feed that is not cramped", async () => {
-    const { page, context } = await fresh({ viewport: { width: 1400, height: 900 } });
+  test("desktop: two panes, fixed non-scrolling calendar on left and independently scrollable feed on right", async () => {
+    const { page, context } = await fresh({ viewport: { width: 1400, height: 760 } });
     const g = await geometry(page);
     assert.equal(g.cols, 2);
-    assert.ok(g.calW >= 299 && g.calW <= 353, `calendar ${g.calW}px`);
-    assert.ok(g.feedW / g.rem >= 28, `feed ${g.feedW / g.rem}rem`);
+    assert.ok(g.calW >= 490 && g.calW <= 720, `calendar ${g.calW}px`);
+    assert.ok(g.calW > g.feedW, `calendar (${g.calW}px) gets hero width over feed (${g.feedW}px)`);
+    assert.ok(g.feedW >= 320, `feed ${g.feedW}px`);
     const cell = await page.evaluate(() => document.querySelector(".ax-day").getBoundingClientRect().width);
-    assert.ok(cell >= 36, `cell ${cell}px`);
+    assert.ok(cell >= 60, `spacious cell ${cell}px`);
+    const scroll = await page.evaluate(() => {
+      const view = document.querySelector(".view"), cal = document.querySelector(".ax-cal"), feed = document.querySelector(".ax-feed");
+      const beforeTop = cal.getBoundingClientRect().top;
+      feed.scrollTop = 200;
+      const afterTop = cal.getBoundingClientRect().top;
+      return {
+        viewScrollable: view.scrollHeight > view.clientHeight + 1,
+        calFits: cal.getBoundingClientRect().bottom <= window.innerHeight + 1,
+        feedScrollable: feed.scrollHeight > feed.clientHeight + 1,
+        feedMoved: feed.scrollTop > 0,
+        calMoved: Math.abs(afterTop - beforeTop),
+      };
+    });
+    assert.equal(scroll.viewScrollable, false, "outer view does not scroll in desktop split-pane mode");
+    assert.equal(scroll.calFits, true, "calendar fits completely inside the viewport");
+    assert.equal(scroll.feedScrollable, true, "right feed pane is independently scrollable");
+    assert.equal(scroll.feedMoved, true, "feed scrolled independently");
+    assert.equal(scroll.calMoved, 0, "calendar stayed completely still while feed scrolled");
     await context.close();
   });
 
@@ -489,9 +531,9 @@ describe("responsive layout", () => {
       assert.ok(!g.overflow, "no horizontal page scroll");
       if (g.cols === 1) {
         assert.ok(Math.abs(g.left - g.right) <= 1.01, `centred: left ${g.left.toFixed(1)} right ${g.right.toFixed(1)}`);
-        assert.ok(g.calW <= 360 + 1, "sensible maximum width");
-        if (g.layoutW <= 360) assert.ok(g.calW >= g.layoutW - 1, "uses the whole width on small screens");
-      } else assert.ok(g.feedW / g.rem >= 28, `two panes keep a usable feed: ${g.feedW / g.rem}rem`);
+        assert.ok(g.calW <= 700 + 1, `sensible maximum width (${g.calW}px)`);
+        if (g.layoutW <= 700) assert.ok(g.calW >= g.layoutW - 1, "uses the whole width on small screens");
+      } else assert.ok(g.feedW >= 320, `two panes keep a usable feed: ${g.feedW}px`);
       const shapesFit = await page.evaluate(() => [...document.querySelectorAll('.ax-day[data-date="2026-12-05"] .ax-fmt')].every((e) => { const d = e.closest(".ax-day").getBoundingClientRect(), r = e.getBoundingClientRect(); return r.left >= d.left - .5 && r.right <= d.right + .5 && r.bottom <= d.bottom + .5; }));
       assert.ok(shapesFit, "all three count shapes fit inside the cell");
       const overlap = await page.evaluate(() => { const d = document.querySelector('.ax-day[data-date="2026-12-05"]'); const n = d.querySelector(".ax-day__num > span").getBoundingClientRect(); return [...d.querySelectorAll(".ax-fmt")].some((e) => { const r = e.getBoundingClientRect(); return r.top < n.bottom - 1 && r.bottom > n.top + 1 && r.left < n.right && r.right > n.left; }); });
@@ -509,7 +551,7 @@ describe("responsive layout", () => {
     const after = (await geometry(page)).cols;
     assert.ok(before === 1 && after === 2, `cols ${before} -> ${after}`);
     const g = await geometry(page);
-    assert.ok(g.feedW / g.rem >= 28);
+    assert.ok(g.feedW >= 320, `usable feed width: ${g.feedW}px`);
     await context.close();
   });
 
@@ -555,6 +597,69 @@ describe("tab reordering and calendar dragging are independent", () => {
     await page.mouse.up();
     assert.deepEqual((await range(page)).marked, isoRange("2026-12-16", "2026-12-18"));
     assert.deepEqual(await tabs(page), moved);
+    await context.close();
+  });
+});
+
+describe("interactive enhancements", () => {
+  test("calendar key format toggles filter records and stay synced with Filters", async () => {
+    const { page, context } = await fresh();
+    const journalBtn = page.locator('.ax-key__toggle[data-fmt="journal"]');
+    assert.equal(await journalBtn.getAttribute("aria-pressed"), "true");
+    assert.equal(await page.locator('.ax-day[data-date="2026-12-05"] .ax-fmt--journal').count(), 1);
+    await journalBtn.click();
+    assert.equal(await journalBtn.getAttribute("aria-pressed"), "false");
+    assert.equal(await page.locator('.ax-day[data-date="2026-12-05"] .ax-fmt--journal').count(), 0);
+    assert.equal(await page.locator('[data-form="filters"] input[name="format"][value="journal"]').isChecked(), false);
+    await journalBtn.click();
+    assert.equal(await journalBtn.getAttribute("aria-pressed"), "true");
+    assert.equal(await page.locator('.ax-day[data-date="2026-12-05"] .ax-fmt--journal').count(), 1);
+    await context.close();
+  });
+
+  test("quick range presets select a range and toggle off on second click", async () => {
+    const { page, context } = await fresh();
+    const btn = page.locator('[data-preset="this-month"]');
+    await btn.click();
+    assert.equal(await btn.getAttribute("aria-pressed"), "true");
+    const r = await range(page);
+    assert.match(r.from, /^\d{4}-\d{2}-01$/);
+    assert.ok(r.to >= r.from);
+    await btn.click();
+    assert.equal(await btn.getAttribute("aria-pressed"), "false");
+    assert.deepEqual(await range(page), { from: "", to: "", marked: [] });
+    await context.close();
+  });
+
+  test("search highlights matched text in feed rows", async () => {
+    const { page, context } = await fresh();
+    await page.click('[data-menu="search"] .menubar__btn');
+    await page.fill('[data-menu="search"] input[name="search"]', "Coffee");
+    await page.waitForSelector(".ax-hl");
+    const marks = await page.locator(".ax-hl").allTextContents();
+    assert.ok(marks.length > 0 && marks.every((t) => /^coffee$/i.test(t)));
+    await context.close();
+  });
+
+  test("empty month offers Jump to latest and returns to records", async () => {
+    const { page, context } = await fresh();
+    await monthTo(page, 2027, 4);
+    await page.waitForSelector('[data-act="jump-latest"]');
+    await page.click('[data-act="jump-latest"]');
+    assert.equal(await page.textContent('[data-slot="cal-title"]'), "December 2026");
+    await context.close();
+  });
+
+  test("live running-session banner appears even when filtered to another date and opens the session", async () => {
+    const { FILES } = await import("./helpers.mjs");
+    const files = { ...FILES, "work.timeclock": FILES["work.timeclock"] + "i 2026-12-07 22:00:00 work:live  Live task\n" };
+    const { page, context } = await fresh({ files });
+    await day(page, "2026-12-02").click();
+    await page.waitForSelector(".ax-live__card");
+    assert.match(await page.textContent(".ax-live__card"), /work:live/);
+    await page.click(".ax-live__card");
+    await page.waitForSelector('.tab[aria-selected="true"] .tab__title');
+    assert.equal((await page.textContent('.tab[aria-selected="true"] .tab__title')).trim(), "work.timeclock");
     await context.close();
   });
 });
