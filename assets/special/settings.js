@@ -8,49 +8,25 @@
  * Keyboard shortcuts are configured here but owned by assets/js/shell/keyboard-shortcuts.js. This file adds no
  * global listener: capturing a key combination is a mode of that single service.
  */
-import { formatBytes } from "../js/shell/core.js";
+import { h, formatBytes } from "../js/shell/core.js";
+import { makeZip, readZip } from "../js/shell/zip.js";
+import { normalizeImportFilename, uniqueImportName } from "../js/shell/import-utils.js";
 
-/* ------------------------------------------------------------------ backup zip */
-const CRC_TABLE = (() => {
-  const t = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
-  return t;
-})();
-const crc32 = (bytes) => { let c = 0xFFFFFFFF; for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+export { makeZip };
 
-/** A minimal, uncompressed .zip (journals are small text files). entries: [{ name, data: Uint8Array }] */
-export function makeZip(entries, now = new Date()) {
-  const enc = new TextEncoder();
-  const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
-  const date = ((Math.max(1980, now.getFullYear()) - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
-  const parts = [], central = [];
-  let offset = 0;
-  for (const { name, data } of entries) {
-    const nameBytes = enc.encode(name), crc = crc32(data);
-    const local = new DataView(new ArrayBuffer(30));
-    local.setUint32(0, 0x04034b50, true); local.setUint16(4, 20, true); local.setUint16(6, 0x0800, true);   // 0x0800: UTF-8 names
-    local.setUint16(10, time, true); local.setUint16(12, date, true);
-    local.setUint32(14, crc, true); local.setUint32(18, data.length, true); local.setUint32(22, data.length, true);
-    local.setUint16(26, nameBytes.length, true);
-    parts.push(new Uint8Array(local.buffer), nameBytes, data);
+const STORAGE_WARN_BYTES = 3.5 * 1024 * 1024;
+const TYPICAL_QUOTA_BYTES = 5 * 1024 * 1024;
 
-    const entry = new DataView(new ArrayBuffer(46));
-    entry.setUint32(0, 0x02014b50, true); entry.setUint16(4, 20, true); entry.setUint16(6, 20, true); entry.setUint16(8, 0x0800, true);
-    entry.setUint16(12, time, true); entry.setUint16(14, date, true);
-    entry.setUint32(16, crc, true); entry.setUint32(20, data.length, true); entry.setUint32(24, data.length, true);
-    entry.setUint16(28, nameBytes.length, true); entry.setUint32(42, offset, true);
-    central.push(new Uint8Array(entry.buffer), nameBytes);
-    offset += 30 + nameBytes.length + data.length;
-  }
-  const centralSize = central.reduce((n, c) => n + c.length, 0);
-  const end = new DataView(new ArrayBuffer(22));
-  end.setUint32(0, 0x06054b50, true); end.setUint16(8, entries.length, true); end.setUint16(10, entries.length, true);
-  end.setUint32(12, centralSize, true); end.setUint32(16, offset, true);
-  const all = [...parts, ...central, new Uint8Array(end.buffer)];
-  const out = new Uint8Array(all.reduce((n, c) => n + c.length, 0));
-  let at = 0;
-  for (const c of all) { out.set(c, at); at += c.length; }
-  return out;
+function estimateLocalStorageBytes() {
+  try {
+    let chars = 0;
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k == null) continue;
+      chars += k.length + (localStorage.getItem(k)?.length ?? 0);
+    }
+    return chars * 2;
+  } catch { return 0; }
 }
 
 /* -------------------------------------------------------------------- page */
@@ -67,7 +43,14 @@ export function mount({ root, host }) {
   };
   plain.forEach((el) => {
     paintPlain(el);
-    el.addEventListener("change", () => S.set(el.dataset.setting, el.type === "checkbox" ? el.checked : el.value.trim()));
+    el.addEventListener("change", () => {
+      if (el.type === "checkbox") S.set(el.dataset.setting, el.checked);
+      else {
+        const trimmed = el.value.trim();
+        S.set(el.dataset.setting, trimmed);
+        el.value = S.get(el.dataset.setting);
+      }
+    });
   });
 
   /* ---- segmented choices ---- */
@@ -147,8 +130,9 @@ export function mount({ root, host }) {
     btn.addEventListener("click", (e) => { if (e.detail === 0) step(dir); });
   }
 
-  /* ---- backup ---- */
+  /* ---- backup & restore ---- */
   const backupBtn = $('[data-act="backup"]');
+  const restoreInput = $('[data-act="restore-input"]');
   function paintData() {
     const list = host.files.list();
     const bytes = list.reduce((n, f) => n + new Blob([host.files.get(f.name).content]).size, 0);
@@ -156,6 +140,16 @@ export function mount({ root, host }) {
       ? `${list.length} ${list.length === 1 ? "file" : "files"}, ${formatBytes(bytes)} on this device. Download them all as one .zip.`
       : "You don't have any files yet.";
     backupBtn.disabled = !list.length;
+    const warnEl = slot("storage-warn");
+    if (warnEl) {
+      const used = estimateLocalStorageBytes();
+      const show = used >= STORAGE_WARN_BYTES;
+      warnEl.hidden = !show;
+      if (show) {
+        const pct = Math.min(100, Math.round((used / TYPICAL_QUOTA_BYTES) * 100));
+        warnEl.textContent = `Browser storage is around ${pct}% full (${formatBytes(used)} used). Download a .zip backup or remove large CSV files to avoid save errors.`;
+      }
+    }
   }
   backupBtn.addEventListener("click", () => {
     const enc = new TextEncoder();
@@ -164,6 +158,81 @@ export function mount({ root, host }) {
     const d = new Date(), pad = (n) => String(n).padStart(2, "0");
     host.download(`wedger-backup-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.zip`, makeZip(entries, d), "application/zip");
     host.notify(`Downloaded ${entries.length} ${entries.length === 1 ? "file" : "files"}`, "ok");
+  });
+
+  async function restoreZipFile(file) {
+    if (!file) return;
+    let rawEntries;
+    try {
+      rawEntries = await readZip(await file.arrayBuffer());
+    } catch (err) {
+      host.notify(err?.message ?? "That .zip archive couldn't be read.", "error");
+      return;
+    }
+    const dec = new TextDecoder("utf-8", { fatal: false });
+    const seen = new Set();
+    const items = [];
+    const skipped = [];
+    for (const entry of rawEntries) {
+      const norm = normalizeImportFilename(entry.name);
+      if (!norm) { skipped.push(entry.name); continue; }
+      const name = uniqueImportName(norm.name, (cand) => seen.has(cand));
+      seen.add(name);
+      items.push({ name, content: dec.decode(entry.data), size: entry.data.byteLength, exists: host.files.exists(name) });
+    }
+    if (!items.length) {
+      host.notify("No supported files (.journal, .timeclock, .timedot, .csv, .rules) were found in that .zip.", "warn");
+      return;
+    }
+    const fresh = items.filter((i) => !i.exists);
+    const existing = items.filter((i) => i.exists);
+    const listEl = h("ul", { style: "margin:.5rem 0 0;padding-left:1.15rem;max-height:11rem;overflow:auto;font-family:var(--font-raw);font-size:.82rem;color:var(--text-muted);" },
+      ...items.map((i) => h("li", {}, `${i.name} (${formatBytes(i.size)}) — ${i.exists ? "exists" : "new"}`)));
+    const summaryParts = [];
+    if (fresh.length) summaryParts.push(`${fresh.length} new ${fresh.length === 1 ? "file" : "files"}`);
+    if (existing.length) summaryParts.push(`${existing.length} already on this device`);
+    if (skipped.length) summaryParts.push(`${skipped.length} unsupported skipped`);
+
+    let d;
+    const actions = [h("button", { class: "btn", type: "button", onclick: () => d.close(null) }, "Cancel")];
+    if (existing.length && fresh.length) {
+      actions.push(h("button", { class: "btn", type: "button", onclick: () => d.close("new-only") }, `Add ${fresh.length} new only`));
+      actions.push(h("button", { class: "btn btn--danger-solid", type: "button", onclick: () => d.close("overwrite") }, "Restore & overwrite existing"));
+    } else if (existing.length) {
+      actions.push(h("button", { class: "btn btn--danger-solid", type: "button", onclick: () => d.close("overwrite") }, `Overwrite ${existing.length} ${existing.length === 1 ? "file" : "files"}`));
+    } else {
+      actions.push(h("button", { class: "btn btn--primary", type: "button", onclick: () => d.close("new-only") }, `Restore ${fresh.length} ${fresh.length === 1 ? "file" : "files"}`));
+    }
+    const body = h("div", { class: "dialog__body" },
+      h("h2", { class: "dialog__title" }, `Restore from ${file.name}?`),
+      h("p", { class: "dialog__message" }, `Found ${summaryParts.join(", ")}.`),
+      listEl);
+    d = host.dialogs.showDialog(h("div", {}, body, h("div", { class: "dialog__actions" }, ...actions)), { label: "Restore backup", wide: true });
+    const choice = await d.done;
+    if (!choice) return;
+
+    let added = 0, updated = 0;
+    try {
+      for (const item of items) {
+        if (!item.exists) {
+          host.files.create(item.name, item.content);
+          added++;
+        } else if (choice === "overwrite") {
+          host.files.write(item.name, item.content);
+          host.reloadFile?.(item.name);
+          updated++;
+        }
+      }
+      const msg = [added ? `${added} added` : null, updated ? `${updated} overwritten` : null].filter(Boolean).join(", ");
+      host.notify(msg ? `Restored backup (${msg}).` : "Nothing was changed.", "ok");
+    } catch (err) {
+      host.notify(err?.message ?? "Couldn't finish restoring the backup.", "error");
+    }
+  }
+  restoreInput?.addEventListener("change", () => {
+    const f = restoreInput.files?.[0];
+    restoreInput.value = "";
+    restoreZipFile(f);
   });
   paintData();
 
@@ -196,7 +265,14 @@ export function mount({ root, host }) {
     keyList.append(li);
     rows.set(cmd.id, { li, kbd, change, clear, error, cmd });
 
-    change.addEventListener("click", () => { if (capturing?.id === cmd.id) return; startCapture(cmd.id); });
+    change.addEventListener("click", () => {
+      if (capturing?.id === cmd.id) {
+        stopCapture();
+        say(`Cancelled changing the shortcut for ${cmd.label}.`);
+        return;
+      }
+      startCapture(cmd.id);
+    });
     change.addEventListener("blur", () => { if (capturing?.id === cmd.id) { stopCapture(); say(`Stopped changing the shortcut for ${cmd.label}.`); } });
     clear.addEventListener("click", () => {
       const res = K.clear(cmd.id);
@@ -205,7 +281,12 @@ export function mount({ root, host }) {
     });
   }
 
+  const saveShortcutSlot = slot("save-shortcut");
   function paintKeys() {
+    if (saveShortcutSlot) {
+      const b = K.get("save");
+      saveShortcutSlot.textContent = b ? K.label(b) : "Save";
+    }
     for (const c of K.all()) {
       const r = rows.get(c.id);
       if (!r) continue;
@@ -247,6 +328,7 @@ export function mount({ root, host }) {
     });
     capturing = { id, end };
     paintKeys();
+    r.change.focus();
     say(`Press the new keys for ${r.cmd.label}. Escape cancels.`);
   }
 
@@ -263,7 +345,14 @@ export function mount({ root, host }) {
     if (!e.target.closest('[data-act="reset-all"]')) return;
     const names = [...new Set([...root.querySelectorAll("[data-setting]")].map((el) => el.dataset.setting))];   // only what this page shows
     host.dialogs.confirm({ title: "Reset these settings?", message: "Every setting on this page, keyboard shortcuts included, goes back to its default. Your files aren't touched.", confirmLabel: "Reset" })
-      .then((ok) => { if (ok) { stopCapture(); S.reset(names); K.reset(); } });
+      .then((ok) => {
+        if (!ok) return;
+        stopCapture();
+        S.reset(names);
+        K.reset();
+        for (const r of rows.values()) r.error.hidden = true;
+        say("All settings and shortcuts were reset to their defaults.");
+      });
   });
 
   /* ---- keep everything in step with the store ---- */

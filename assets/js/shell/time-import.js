@@ -52,12 +52,14 @@ export function planTimeImport({ kind, fragment, mode = "new", existing = "" }) 
 function clockStats(model, fragStart) {
   const mine = model.sessions.filter((s) => s.inEvent.range.start >= fragStart);
   const closedExisting = model.sessions.filter((s) => s.status === "closed" && s.inEvent.range.start < fragStart && s.outEvent && s.outEvent.range.start >= fragStart);
+  const invalidExisting = model.sessions.filter((s) => s.status === "invalid" && s.inEvent.range.start < fragStart && s.outEvent && s.outEvent.range.start >= fragStart);
   const closed = [...mine.filter((s) => s.status === "closed"), ...closedExisting];
-  const dates = closed.flatMap((s) => s.segments.map((g) => g.date)).sort();
+  const runningDates = mine.filter((s) => s.status === "open" && s.start.date).map((s) => s.start.date);
+  const dates = [...closed.flatMap((s) => s.segments.map((g) => g.date)), ...runningDates].sort();
   return {
     sessions: mine.length, completed: closed.length, closedExisting: closedExisting.length,
     running: mine.filter((s) => s.status === "open").length,
-    invalid: mine.filter((s) => s.status === "invalid").length,
+    invalid: mine.filter((s) => s.status === "invalid").length + invalidExisting.length,
     completedSeconds: closed.reduce((n, s) => n + s.durationSeconds, 0),
     accounts: [...new Set([...mine, ...closedExisting].map((s) => s.account))].sort(),
     firstDate: dates[0] ?? null, lastDate: dates.at(-1) ?? null,
@@ -92,7 +94,8 @@ function appendNotes(kind, model, fragStart) {
     if (joined) notes.push(`The first entries in this text have no date of their own, so they will be added to the ${joined.dateText} day already in the file.`);
   } else {
     const closing = model.events.filter((e) => e.type === "out" && e.range.start >= fragStart && e.sessionId)
-      .map((e) => model.sessions.find((s) => s.id === e.sessionId)).filter((s) => s && s.inEvent.range.start < fragStart);
+      .map((e) => model.sessions.find((s) => s.id === e.sessionId))
+      .filter((s) => s && s.status === "closed" && s.inEvent.range.start < fragStart);
     for (const s of closing) notes.push(`A clock-out here closes “${s.account}”, which is clocked in on line ${s.line} of the file${s.durationSeconds != null ? ` (${formatDuration(s.durationSeconds)})` : ""}.`);
   }
   return notes;

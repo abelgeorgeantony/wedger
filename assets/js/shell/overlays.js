@@ -26,12 +26,13 @@ export function toast(message, type = "info", ms = type === "error" ? 6000 : 350
 /* ---------- popup menu ---------- */
 /** items: [{label, onSelect, danger, disabled, shortcut}] | {separator:true}. `shortcut` is a display label ("⌘K").  anchor: Element or {x, y}. */
 let openMenu = null;   // { anchor, close } of the one popup menu that may exist at a time
+let promptErrSeq = 0;
 
 export function menu(anchor, items) {
   const anchorEl = anchor instanceof Element ? anchor : null;
   if (openMenu) {
     const same = anchorEl && openMenu.anchor === anchorEl;
-    openMenu.close();
+    openMenu.close({ restoreFocus: same });
     if (same) return () => {};         // the trigger was clicked again: that click closes its menu instead of opening a second copy
   }
   const root = overlayRoot();
@@ -39,34 +40,37 @@ export function menu(anchor, items) {
   const opener = document.activeElement;
   let closed = false;
 
-  const close = () => {
+  const close = ({ restoreFocus = true } = {}) => {
     if (closed) return;
     closed = true;
     el.remove();
     document.removeEventListener("pointerdown", onOutside, true);
     document.removeEventListener("keydown", onKey, true);
+    if (anchorEl) anchorEl.setAttribute("aria-expanded", "false");
     if (openMenu?.close === close) openMenu = null;
-    opener?.focus?.();
+    if (restoreFocus) opener?.focus?.();
   };
   // The trigger sits outside the popup too. Closing on its pointerdown would let the click that follows reopen the menu,
   // so a press on the trigger is left to the caller's click, which lands back in menu() and toggles.
-  const onOutside = (e) => { if (!el.contains(e.target) && !anchorEl?.contains(e.target)) close(); };
+  const onOutside = (e) => { if (!el.contains(e.target) && !anchorEl?.contains(e.target)) close({ restoreFocus: false }); };
   const buttons = [];
   for (const item of items) {
     if (item.separator) { el.append(h("div", { class: "popup-menu__sep", role: "separator" })); continue; }
     const b = h("button", {
       class: `popup-menu__item${item.danger ? " popup-menu__item--danger" : ""}`,
       role: "menuitem", type: "button", disabled: item.disabled,
-      onclick: () => { close(); item.onSelect?.(); },
+      onclick: () => { close({ restoreFocus: true }); item.onSelect?.(); },
     }, h("span", { class: "popup-menu__label" }, item.label), item.shortcut && h("span", { class: "kbd" }, item.shortcut));
     buttons.push(b);
     el.append(b);
   }
   const onKey = (e) => {
-    if (e.key === "Escape") { e.preventDefault(); close(); return; }
+    if (e.key === "Escape") { e.preventDefault(); close({ restoreFocus: true }); return; }
+    if (e.key === "Tab") { close({ restoreFocus: true }); return; }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const enabled = buttons.filter((b) => !b.disabled);
+      if (!enabled.length) return;
       const i = enabled.indexOf(document.activeElement);
       const next = e.key === "ArrowDown" ? (i + 1) % enabled.length : (i <= 0 ? enabled.length - 1 : i - 1);
       enabled[next]?.focus();
@@ -74,6 +78,7 @@ export function menu(anchor, items) {
   };
 
   root.append(el);
+  if (anchorEl) anchorEl.setAttribute("aria-expanded", "true");
   const rect = anchor instanceof Element ? anchor.getBoundingClientRect() : { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y };
   const w = el.offsetWidth, hgt = el.offsetHeight;
   el.style.left = `${Math.max(4, Math.min(rect.left, window.innerWidth - w - 4))}px`;
@@ -95,11 +100,20 @@ export function showDialog(content, { label = "Dialog", wide = false } = {}) {
   let result = null;
   const done = new Promise((resolve) =>
     dialog.addEventListener("close", () => { dialog.remove(); resolve(result); }));
-  // Close on a backdrop click only when the press STARTED on the backdrop too,
-  // so dragging a text selection out of a field never throws the form away.
+  // Close on a backdrop click only when the press STARTED and ENDED outside the dialog box
+  // (ignoring clicks/drags on the dialog's own scrollbar and text-selection drags out of fields).
+  const isBackdropHit = (e) => {
+    if (e.target !== dialog) return false;
+    const r = dialog.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) return true;
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
   let pressedOnBackdrop = false;
-  dialog.addEventListener("pointerdown", (e) => { pressedOnBackdrop = e.target === dialog; });
-  dialog.addEventListener("click", (e) => { if (e.target === dialog && pressedOnBackdrop) dialog.close(); });
+  dialog.addEventListener("pointerdown", (e) => { pressedOnBackdrop = isBackdropHit(e); });
+  dialog.addEventListener("click", (e) => {
+    if (pressedOnBackdrop && isBackdropHit(e)) dialog.close();
+    pressedOnBackdrop = false;
+  });
   dialog.showModal();
   return { dialog, close: (value = null) => { result = value; dialog.close(); }, done };
 }
@@ -118,11 +132,26 @@ export async function confirm({ title, message = "", confirmLabel = "Confirm", d
 
 /** Resolves with the entered string, or null if cancelled. validate(value) returns an error message or null. */
 export async function prompt({ title, label, value = "", confirmLabel = "OK", validate }) {
+  const errId = `prompt-err-${++promptErrSeq}`;
   const input = h("input", { class: "input", type: "text", value, autocomplete: "off", spellcheck: "false", "aria-label": label });
-  const error = h("p", { class: "field__error", role: "alert", hidden: true });
+  const error = h("p", { class: "field__error", id: errId, role: "alert", hidden: true });
+  const clearError = () => {
+    if (error.hidden && !input.hasAttribute("aria-invalid")) return;
+    error.textContent = "";
+    error.hidden = true;
+    input.removeAttribute("aria-invalid");
+    input.removeAttribute("aria-describedby");
+  };
+  input.addEventListener("input", clearError);
   const submit = () => {
     const msg = validate?.(input.value) ?? null;
-    if (msg) { error.textContent = msg; error.hidden = false; input.setAttribute("aria-invalid", "true"); return; }
+    if (msg) {
+      error.textContent = msg;
+      error.hidden = false;
+      input.setAttribute("aria-invalid", "true");
+      input.setAttribute("aria-describedby", errId);
+      return;
+    }
     d.close(input.value);
   };
   const form = h("form", { onsubmit: (e) => { e.preventDefault(); submit(); } },
@@ -142,15 +171,23 @@ export async function prompt({ title, label, value = "", confirmLabel = "OK", va
  * optionally driven by a controller module exporting mount({ root, params, close, assets }).
  */
 export async function openTemplate(template, { controller, params = {}, label = "Dialog", wide = false } = {}) {
-  const html = await assets.text(template);
+  const [html, mod] = await Promise.all([
+    assets.text(template),
+    controller ? assets.module(controller) : Promise.resolve(null),
+  ]);
   const root = h("div", { class: "dialog__surface" });
   root.innerHTML = html;
   const d = showDialog(root, { label, wide });
+  let closedEarly = false;
+  d.done.then(() => { closedEarly = true; });
   let api;
   try {
-    if (controller) {
-      const mod = await assets.module(controller);
+    if (mod) {
       api = await mod.mount?.({ root, params, close: d.close, assets });
+      if (closedEarly || !d.dialog.isConnected) {
+        api?.dispose?.();
+        return d.done;
+      }
     }
   } catch (err) {
     d.close(null);

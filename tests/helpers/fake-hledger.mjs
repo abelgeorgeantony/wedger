@@ -32,6 +32,7 @@ const files = new Map();
 
 export class HledgerSession {
   #loaded = null;
+  #utcOffset = 330;
   static async init(options = {}) {
     log.calls.push(["init", options]);
     if (typeof options?.onProgress === "function") {
@@ -63,7 +64,7 @@ export class HledgerSession {
   async loadFile(text, format, options = {}) {
     log.calls.push(["loadFile", text, format, options]);
     if (log.loadResult) return log.loadResult;
-    const info = { format, ...(format === "timeclock" ? { asOf: "2026-11-27 15:45:12", utcOffsetMinutes: 330 } : {}) };
+    const info = { format, ...(format === "timeclock" ? { asOf: "2026-11-27 15:45:12", utcOffsetMinutes: this.#utcOffset } : {}) };
     this.#loaded = { format, text, info };
     return { ok: true, handle: 2, format, ...info };
   }
@@ -109,7 +110,10 @@ export class HledgerSession {
   incomestatement(q = "", o = null) { return this.#report("incomestatement", q, o); }
   cashflow(q = "", o = null) { return this.#report("cashflow", q, o); }
   budget(q = "", o = null) { return this.#report("budget", q, o); }
-  chart(reportName = "balance", q = "", o = {}) { return this.#report("chart", q, { ...o, chartReport: reportName }); }
+  chart(reportName = "balance", q = "", o = {}) {
+    log.calls.push(["chart", reportName, q, o]);
+    return this.#report("chart", q, o);
+  }
 
   async getJournalJSON() { log.calls.push(["getJournalJSON", this.#loaded?.format]); return { ok: true, data: [] }; }
   async getDirectives() { log.calls.push(["getDirectives"]); return { ok: true, data: {} }; }
@@ -123,7 +127,11 @@ export class HledgerSession {
   async deleteTransaction(i) { log.calls.push(["deleteTransaction", i]); return { ok: true, rawText: "deleted" }; }
   async deleteTransactions(ids) { log.calls.push(["deleteTransactions", ids]); return { ok: true, rawText: "deleted-many", deleted: ids.length }; }
   async deleteTransactionsInFile(ids) { log.calls.push(["deleteTransactionsInFile", ids]); return { ok: true, file: "inc.journal", rawText: "deleted-inc", deleted: ids.length }; }
-  async setTimeZone(tz) { log.calls.push(["setTimeZone", tz]); return { ok: true, clock: { asOf: "2026-11-27 10:15:12", utcOffsetMinutes: 0 } }; }
+  async setTimeZone(tz) {
+    log.calls.push(["setTimeZone", tz]);
+    this.#utcOffset = tz === "UTC" ? 0 : 330;
+    return { ok: true, clock: { asOf: "2026-11-27 10:15:12", utcOffsetMinutes: this.#utcOffset } };
+  }
   async memoryStats() { log.calls.push(["memoryStats"]); return { ok: true, wasmMemoryBytes: 1024, activeHandles: 1, isLoaded: true, format: this.#loaded?.format ?? null }; }
   async dispose() {}
 }

@@ -27,6 +27,7 @@
   .imp-step .cm-wrapper:focus-within { border-color: var(--accent); }
   .imp-tools { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .6rem; }
   .imp-tools .select { flex: 1 1 11rem; min-width: 0; }
+  .imp-tools label.btn:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
   .imp-cols { display: flex; flex-wrap: wrap; gap: .3rem; margin: .1rem 0 .6rem; }
   .imp-cols .chip { cursor: default; font-family: var(--font-raw); }
 
@@ -61,7 +62,6 @@
 
 <form data-slot="form" novalidate>
   <h1 class="sf__title">Import file</h1>
-  <!--<p class="sf__subtitle">Bring in a journal, time log or bank CSV. You'll see exactly what will be added before anything is saved.</p>-->
 
   <div class="imp__layout">
     <div class="imp__steps">
@@ -76,10 +76,10 @@
 
         <div data-slot="src-file" style="margin-top:.8rem">
           <label class="imp-drop" data-slot="dropzone">
-            <input class="sr-only" type="file" name="file" accept=".journal,.timeclock,.timedot,.csv,.txt">
+            <input class="sr-only" type="file" name="file" multiple accept=".journal,.hledger,.ledger,.j,.timeclock,.timedot,.csv,.rules,.txt,.zip">
             <span class="icon icon--import-file" aria-hidden="true"></span>
-            <strong>Drop a file here, or browse</strong>
-            <span>.journal · .csv · .timeclock · .timedot</span>
+            <strong>Drop files here, or browse</strong>
+            <span>.journal · .hledger · .ledger · .csv · .rules · .timeclock · .timedot · .zip</span>
           </label>
           <div class="imp-file" data-slot="file-card" hidden>
             <span class="icon icon--file" aria-hidden="true"></span>
@@ -97,6 +97,7 @@
             <select class="select" id="imp-paste-type" name="pasteType">
               <option value=".journal">Journal</option>
               <option value=".csv">CSV</option>
+              <option value=".rules">CSV rules</option>
               <option value=".timeclock">Timeclock</option>
               <option value=".timedot">Timedot</option>
             </select>
@@ -119,12 +120,12 @@
         <label class="sr-only" for="imp-rules">CSV rules</label>
         <textarea class="textarea imp__raw" id="imp-rules" name="rules" rows="9" spellcheck="false" wrap="off" aria-label="CSV rules" placeholder="skip 1&#10;fields date, description, amount&#10;date-format %d/%m/%Y&#10;account1 assets:bank"></textarea>
         <label class="check" style="margin-top:.6rem" data-slot="save-rules-wrap">
-          <input type="checkbox" name="saveRules" checked> <span>Save these rules as <strong data-slot="rules-name">a .rules file</strong> so I can reuse them</span>
+          <input type="checkbox" name="saveRules" checked> <span>Save these rules as <strong data-slot="rules-name">a .rules file</strong> so I can reuse them<span data-slot="rules-exists-note" hidden></span></span>
         </label>
       </section>
 
-      <!-- 3 · destination -->
-      <section class="imp-step" aria-labelledby="imp-s3">
+      <!-- 3 · destination (single file) -->
+      <section class="imp-step" data-slot="dest-step" aria-labelledby="imp-s3">
         <h2 class="imp-step__title" id="imp-s3"><span class="imp-step__num" aria-hidden="true" data-slot="dest-num">2</span>Where should it go?</h2>
         <div class="imp-dest" role="radiogroup" aria-label="Destination">
           <label class="imp-option">
@@ -154,13 +155,36 @@
         </div>
         <p class="field__error" data-slot="dest-error" role="alert" hidden style="margin-top:.5rem"></p>
       </section>
+
+      <!-- 3b · batch conflict policy (multiple files or .zip) -->
+      <section class="imp-step" data-slot="batch-step" aria-labelledby="imp-s3b" hidden>
+        <h2 class="imp-step__title" id="imp-s3b"><span class="imp-step__num" aria-hidden="true">2</span>If a file already exists</h2>
+        <div class="imp-dest" role="radiogroup" aria-label="Duplicate filename handling">
+          <label class="imp-option">
+            <input type="radio" name="batchPolicy" value="skip" checked>
+            <span class="imp-option__title">Skip existing files</span>
+            <span class="imp-option__desc">Only new files are added; nothing existing is overwritten.</span>
+          </label>
+          <label class="imp-option">
+            <input type="radio" name="batchPolicy" value="rename">
+            <span class="imp-option__title">Keep both</span>
+            <span class="imp-option__desc">Adds “-imported” to colliding names so both copies stay.</span>
+          </label>
+          <label class="imp-option">
+            <input type="radio" name="batchPolicy" value="overwrite">
+            <span class="imp-option__title">Overwrite existing files</span>
+            <span class="imp-option__desc">Replaces matching files on this device. You'll be asked to confirm.</span>
+          </label>
+        </div>
+        <p class="field__error" data-slot="batch-error" role="alert" hidden style="margin-top:.5rem"></p>
+      </section>
     </div>
 
     <!-- preview -->
-    <aside class="imp-preview" aria-label="Import preview" aria-live="polite">
+    <aside class="imp-preview" aria-label="Import preview">
       <div class="imp-preview__head">
         <h2>Preview</h2>
-        <span class="pill" data-slot="pill">Waiting for a file</span>
+        <span class="pill" data-slot="pill" role="status" aria-live="polite">Waiting for a file</span>
       </div>
       <div data-slot="preview"></div>
     </aside>

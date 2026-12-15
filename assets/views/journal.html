@@ -5,8 +5,6 @@
   .jv__rendered { flex: 1; min-height: 0; overflow: auto; }
   .jv__page { max-width: 58rem; margin: 0 auto; padding: .8rem clamp(.85rem, 3vw, 2rem) 3rem; }
 
-  .visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-
   /* ---------- transactions: clean ledger sheet with full-width sticky day headers ---------- */
   .jv__listmeta { margin: 0 0 .5rem; min-height: 0; font-family: var(--font-read); color: var(--text-muted); font-size: .84rem; font-variant-numeric: tabular-nums; }
   .jv__listmeta:empty { display: none; }
@@ -60,6 +58,17 @@
   }
   .day > .txn:last-child,
   .ledger:not(.ledger--grouped) > .txn:last-child { border-bottom: 0; }
+  /* Match corner rows to .ledger's inner radius so reveal/focus rings curve cleanly instead of clipping at the corners. */
+  .ledger:not(.ledger--grouped) > .txn:first-child {
+    border-top-left-radius: calc(var(--radius) - 1px);
+    border-top-right-radius: calc(var(--radius) - 1px);
+  }
+  .ledger > .day:last-child > .txn:last-child,
+  .ledger:not(.ledger--grouped) > .txn:last-child {
+    border-bottom-left-radius: calc(var(--radius) - 1px);
+    border-bottom-right-radius: calc(var(--radius) - 1px);
+  }
+  .txn:focus-visible { outline: 2px solid transparent; box-shadow: inset 0 0 0 2px var(--accent); }
   .ledger--grouped .txn {
     grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-areas: "sel main act";
@@ -78,9 +87,16 @@
 
   .txn__main { grid-area: main; min-width: 0; align-self: center; transition: transform .18s ease; }
   .txn__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .75rem; }
-  .txn__desc { flex: 1 1 12rem; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .55rem; font-size: .98rem; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; color: var(--text); }
+  .txn__desc { flex: 1 1 12rem; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .45rem; font-size: .98rem; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; color: var(--text); }
   .txn__desc.is-empty { font-weight: 500; color: var(--text-muted); font-style: italic; }
+  .txn__status { display: inline-flex; align-items: center; justify-content: center; min-width: 1.15rem; padding: 0 .3rem; border-radius: 4px; font-family: var(--font-raw); font-size: .72rem; font-weight: 700; line-height: 1.45; vertical-align: baseline; }
+  .txn__status--cleared { background: var(--ok-soft); color: var(--ok); }
+  .txn__status--pending { background: var(--warn-soft); color: var(--warn); }
+  .txn__code { font-family: var(--font-raw); font-size: .78rem; font-weight: 500; color: var(--text-muted); background: var(--surface-2); border: 1px solid var(--border); border-radius: 4px; padding: 0 .32rem; }
+  .txn__date2 { font-family: var(--font-raw); font-size: .74rem; font-weight: 500; color: var(--text-faint); }
+  .txn__comment { margin-top: .18rem; font-family: var(--font-read); font-size: .8rem; color: var(--text-faint); overflow-wrap: anywhere; }
   .txn__note { font-family: var(--font-ui); font-size: .7rem; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--text-muted); white-space: nowrap; }
+  .txn__source-link { text-transform: none; letter-spacing: normal; }
 
   .txn__postings { list-style: none; margin: .38rem 0 0; padding: 0 0 0 .75rem; border-left: 2px solid var(--border); font-size: .87rem; }
   .txn__posting { display: flex; align-items: baseline; justify-content: space-between; gap: 1.25rem; padding: .08rem 0; }
@@ -145,22 +161,25 @@
 
   /* ---------- raw ---------- */
   .jv__raw { flex: 1; min-height: 0; display: flex; background: var(--surface); }
-  .rawedit { flex: 1; display: flex; min-width: 0; min-height: 0; }
-  .rawedit__text {            /* the value bridge behind the CodeMirror editor (hidden once it is mounted) */
+  .jv .rawedit { flex: 1; display: flex; min-width: 0; min-height: 0; }
+  .jv .rawedit__text {            /* the value bridge behind the CodeMirror editor (hidden once it is mounted) */
     flex: 1; min-width: 0; padding: .75rem; border: 0; resize: none; outline: none;
     font-family: var(--font-raw); font-size: .92rem; line-height: 1.55; font-variant-numeric: tabular-nums;
     white-space: pre; overflow: auto; background: transparent; tab-size: 4;
   }
 
   /* ---------- status bar ---------- */
-  .statusbar {
+  .jv .statusbar {
     flex: none; display: flex; gap: 1.1rem; flex-wrap: wrap; align-items: center;
     padding: .28rem .9rem; font-size: .8rem; color: var(--text-muted);
     background: var(--sidebar-bg); border-top: 1px solid var(--border);
   }
-  .statusbar[hidden] { display: none; }
-  .statusbar__spacer { flex: 1; }
-  .statusbar__warn { color: var(--danger); }
+  .jv .statusbar[hidden] { display: none; }
+  .jv .statusbar__spacer { flex: 1; }
+  .jv .statusbar__btn { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+  .jv .statusbar__btn:disabled { cursor: default; }
+  .jv .statusbar__btn:not(:disabled):hover { text-decoration: underline; color: var(--text); }
+  .jv .statusbar__warn { color: var(--danger); }
 </style>
 
 <section class="jv__rendered" data-pane="rendered" aria-label="Rendered journal">
@@ -168,15 +187,17 @@
     <div class="jv__state" data-slot="state" role="status"></div>
 
     <div data-slot="content" hidden>
-      <h1 class="visually-hidden" data-slot="heading">Journal</h1>
+      <h1 class="sr-only" data-slot="heading">Journal</h1>
 
       <section aria-label="Transactions">
         <p class="jv__listmeta" data-slot="list-meta"></p>
         <div class="jv__chips" data-slot="chips" hidden></div>
         <div class="jv__notice" data-slot="list-notice" hidden></div>
-        <div class="jv__selbar" data-slot="selbar" role="status" aria-live="polite" hidden>
-          <strong data-slot="sel-count"></strong>
-          <span class="jv__selbar-note" data-slot="sel-note"></span>
+        <div class="jv__selbar" data-slot="selbar" hidden>
+          <span role="status" aria-live="polite">
+            <strong data-slot="sel-count"></strong>
+            <span class="jv__selbar-note" data-slot="sel-note"></span>
+          </span>
           <span class="jv__selbar-actions">
             <button class="btn btn--small btn--ghost" type="button" data-act="bar-select-all">Select all visible</button>
             <button class="btn btn--small btn--ghost" type="button" data-act="bar-clear">Clear</button>
@@ -202,7 +223,7 @@
   <span data-slot="status-pos"></span>
   <span data-slot="status-lines"></span>
   <span class="statusbar__spacer"></span>
-  <span data-slot="status-sync"></span>
+  <button class="statusbar__btn" type="button" data-slot="status-sync"></button>
   <span data-slot="status-saved"></span>
 </footer>
 

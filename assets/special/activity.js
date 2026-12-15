@@ -15,10 +15,10 @@
  *
  * Pointer gestures on the calendar (drag a range, tap, long-press on touch) are scoped to the calendar grid with
  * pointer capture, and their state lives in this closure only: nothing is shared with the file-tab strip's reorder
- * gesture (editor-service.js), and no document-level pointer handler exists.
+ * gesture (editor-service.js).
  */
 import { h, fileUri, debounce } from "../js/shell/core.js";
-import { fileIconEl } from "../js/shell/file-icons.js";
+import { fileIconEl, fileLinkEl } from "../js/shell/file-icons.js";
 import { initMenubar } from "../js/shell/menubar.js";
 import { bindSearch, bindFilters, bindSort, paintChips } from "../js/shell/time-controls.js";
 import { bindShortcutHints } from "../js/shell/keyboard-shortcuts.js";
@@ -175,7 +175,7 @@ export function mount({ root, view, host, menubar }) {
     const dates = [...cur.calCounts.keys()];
     if (dates.some((d) => d.startsWith(todayLocal().slice(0, 7)))) return;
     const newest = dates.sort().pop();
-    if (newest) { year = +newest.slice(0, 4); month = +newest.slice(5, 7); }
+    if (newest) { year = M.clampYear(+newest.slice(0, 4)); month = +newest.slice(5, 7); }
   }
 
   function render() {
@@ -257,12 +257,13 @@ export function mount({ root, view, host, menubar }) {
     const { first, last } = M.monthBounds(year, month);
     if ((!r.from || last >= r.from) && (!r.to || first <= r.to)) return;      // the month on screen already holds part of it
     const iso = r.from || r.to;
-    year = +iso.slice(0, 4); month = +iso.slice(5, 7); focusIso = null; userMoved = true;
+    year = M.clampYear(+iso.slice(0, 4)); month = +iso.slice(5, 7); focusIso = null; userMoved = true;
   }
 
   /* ------------------------------------------------------------------ notices: files that couldn't be read */
-  function banner(tone, text, actions) {
-    return h("div", { class: `banner banner--${tone}`, role: tone === "error" ? "alert" : "status" }, h("span", {}, text),
+  function banner(tone, content, actions) {
+    const parts = Array.isArray(content) ? content : [content];
+    return h("div", { class: `banner banner--${tone}`, role: tone === "error" ? "alert" : "status" }, h("span", {}, ...parts),
       h("span", { class: "banner__actions" }, ...actions.map(([label, fn]) => h("button", { class: "btn btn--small", type: "button", onclick: fn }, label))));
   }
 
@@ -272,12 +273,19 @@ export function mount({ root, view, host, menubar }) {
     const engineDown = failed.filter(([, e]) => e.error.kind === "engine");
     if (engineDown.length) {
       const names = engineDown.map(([n]) => n);
-      items.push(banner("warn", `The accounting engine isn't available, so ${word(names.length, "journal file", "journal files")} can't be read yet (${names.join(", ")}). Your timeclock and timedot records are shown.`, [
+      const linked = names.flatMap((n, i) => (i ? [", ", fileLinkEl(n, host)] : [fileLinkEl(n, host)]));
+      items.push(banner("warn", [
+        `The accounting engine isn't available, so ${word(names.length, "journal file", "journal files")} can't be read yet (`,
+        ...linked,
+        "). Your timeclock and timedot records are shown.",
+      ], [
         ["Retry", () => { host.engine.retry().catch(() => { }); refresh({ force: names }); }],
       ]));
     }
     for (const [name, e] of failed.filter(([, x]) => x.error.kind !== "engine")) {
-      items.push(banner("warn", `“${name}” couldn't be read, so its records are missing here: ${e.error.message.split("\n")[0]}`, [
+      items.push(banner("warn", [
+        "“", fileLinkEl(name, host), `” couldn't be read, so its records are missing here: ${e.error.message.split("\n")[0]}`,
+      ], [
         ["Open file", () => host.open(fileUri(name))],
         ["Retry", () => refresh({ force: [name] })],
       ]));
@@ -288,6 +296,9 @@ export function mount({ root, view, host, menubar }) {
     }
     const skipped = [...cache.values()].reduce((n, e) => n + (e.skipped || 0), 0);
     if (skipped) items.push(h("p", { class: "ax-meta" }, `${word(skipped, "transaction", "transactions")} from included files ${skipped === 1 ? "is" : "are"} listed under ${skipped === 1 ? "its" : "their"} own file.`));
+    if (cur.issues.length) {
+      items.push(banner("warn", cur.issues.join(" "), [["Clear dates", clearRange]]));
+    }
     if (nav) items.push(banner("error", nav.message, [...(nav.file && host.files.exists(nav.file) ? [["Open file", () => host.open(fileUri(nav.file))]] : []), ["Dismiss", () => { nav = null; drawNotices(); }]]));
     box.replaceChildren(...items);
   }
@@ -308,7 +319,7 @@ export function mount({ root, view, host, menubar }) {
     const totals = g.days.map((d) => cur.calCounts.get(d.iso)?.total ?? 0);
     const ref = M.activityReference(totals);
     const today = todayLocal();
-    const prefix = `${year}-${String(month).padStart(2, "0")}-`;
+    const prefix = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-`;
     const tabStop = [focusIso, anchor, cur.range.from, cur.range.to, today].find((iso) => iso && iso.startsWith(prefix)) ?? g.days[0].iso;
 
     const blank = () => h("div", { class: "ax-cell ax-blank", role: "gridcell", "aria-hidden": "true" });
@@ -323,7 +334,7 @@ export function mount({ root, view, host, menubar }) {
       const parts = c ? M.FORMATS.filter((f) => c[f] > 0).map((f) => fmtLabel(f, c[f])) : [];
       const label = `${formatDateLong(d.iso)}, ${parts.length ? parts.join(", ") : "no records"}${isToday ? ", today" : ""}`;
       const fmts = c ? M.FORMATS.filter((f) => c[f] > 0).map((f) =>
-        h("span", { class: `ax-fmt ax-fmt--${f}`, dataset: { digits: String(String(c[f]).length) }, title: fmtLabel(f, c[f]) },
+        h("span", { class: `ax-fmt ax-fmt--${f}`, title: fmtLabel(f, c[f]) },
           fileIconEl(`x.${f}`, { className: "ax-fmt__icon" }),
           String(c[f]))) : [];
       const btn = h("button", {
@@ -389,7 +400,7 @@ export function mount({ root, view, host, menubar }) {
   // preventScroll: the focused day is the one just pressed, so it is already on screen. Letting focus() scroll would fight the
   // deliberate feed scroll (stacked layout) and bounce the page back to the calendar.
   const focusDay = (iso) => gridEl.querySelector(`[data-date="${iso}"]`)?.focus({ preventScroll: true });
-  function showMonthOf(iso) { year = +iso.slice(0, 4); month = +iso.slice(5, 7); }
+  function showMonthOf(iso) { year = M.clampYear(+iso.slice(0, 4)); month = +iso.slice(5, 7); }
   function goTo(iso) {
     showMonthOf(iso); focusIso = iso; userMoved = true;
     drawCalendar();
@@ -500,7 +511,7 @@ export function mount({ root, view, host, menubar }) {
       x: e.clientX, y: e.clientY, t0: performance.now(),
       active: false, dead: false, swiping: false, dx: 0, timer: 0,
     };
-    if (e.pointerType !== "mouse" && iso) gesture.timer = setTimeout(activateGesture, TOUCH_HOLD_MS);
+    if (e.pointerType === "touch" && iso) gesture.timer = setTimeout(activateGesture, TOUCH_HOLD_MS);
   });
 
   gridEl.addEventListener("pointermove", (e) => {
@@ -516,7 +527,7 @@ export function mount({ root, view, host, menubar }) {
       return;
     }
     if (!g.active) {
-      if (g.type !== "mouse") {                                      // touch moved before hold finished: horizontal = change month, vertical = scroll page
+      if (g.type === "touch") {                                      // touch moved before hold finished: horizontal = change month, vertical = scroll page
         const dx = e.clientX - g.x;
         const dy = e.clientY - g.y;
         if (Math.hypot(dx, dy) > TOUCH_SLOP_PX) {
@@ -548,10 +559,17 @@ export function mount({ root, view, host, menubar }) {
   });
 
   let suppressClick = false;
-  root.addEventListener("pointerdown", () => { suppressClick = false; }, true);
+  let suppressTimer = 0;
+  const armSuppressClick = () => {
+    suppressClick = true;
+    clearTimeout(suppressTimer);
+    suppressTimer = setTimeout(() => { suppressClick = false; }, 0);
+  };
+  root.addEventListener("pointerdown", () => { suppressClick = false; clearTimeout(suppressTimer); }, true);
   root.addEventListener("click", (e) => {
     if (!suppressClick || e.detail === 0) return;
     suppressClick = false;
+    clearTimeout(suppressTimer);
     e.preventDefault();
     e.stopPropagation();
   }, true);
@@ -569,7 +587,7 @@ export function mount({ root, view, host, menubar }) {
     endGesture();
     if (dead) return;
     if (swiping) {
-      suppressClick = true;
+      armSuppressClick();
       const dist = Math.abs(dx);
       const velocity = dist / elapsed;
       const commit = dist >= Math.min(72, width * 0.22) || (dist >= 32 && velocity >= 0.35);
@@ -577,7 +595,7 @@ export function mount({ root, view, host, menubar }) {
       return;
     }
     if (active) {                                                    // a drag: both ends inclusive, everything between
-      suppressClick = true;
+      armSuppressClick();
       const next = M.rangeBetween(startIso, preview);
       focusIso = preview; userMoved = true;
       setRange(next.from, next.to, { anchorIso: startIso });
@@ -585,7 +603,7 @@ export function mount({ root, view, host, menubar }) {
       showFeed();
       return;
     }
-    if (startIso && endIso === startIso) { suppressClick = true; selectDay(startIso, mods); }   // a tap (suppress follow-up click in case showFeed scrolled a record under the pointer)
+    if (startIso && endIso === startIso) { armSuppressClick(); selectDay(startIso, mods); }   // a tap (suppress follow-up click in case showFeed scrolled a record under the pointer)
   });
 
   // Every other way a gesture can end discards it: the browser took the pointer (scroll, system gesture), capture was
@@ -596,7 +614,7 @@ export function mount({ root, view, host, menubar }) {
   window.addEventListener("blur", abort);
   const onVisibility = () => { if (document.hidden) abort({}); };
   document.addEventListener("visibilitychange", onVisibility);
-  gridEl.addEventListener("contextmenu", (e) => { if (gesture && gesture.type !== "mouse") e.preventDefault(); });   // the long-press menu must not open mid-drag
+  gridEl.addEventListener("contextmenu", (e) => { if (gesture && gesture.type === "touch") e.preventDefault(); });   // the long-press menu must not open mid-drag
   gridEl.addEventListener("dragstart", (e) => e.preventDefault());
   // Prevent page scrolling once a touch range-drag or horizontal month-swipe has locked in.
   gridEl.addEventListener("touchmove", (e) => { if (gesture && gesture.type === "touch" && (gesture.active || gesture.swiping)) e.preventDefault(); }, { passive: false });
@@ -630,10 +648,11 @@ export function mount({ root, view, host, menubar }) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(to) || ty < M.MIN_YEAR || ty > M.MAX_YEAR) return;
     const extend = e.shiftKey && !e.key.startsWith("Page");          // Shift+Arrow / Home / End extends; Shift+PageUp/Down means a year
     if (!extend) { goTo(to); return; }
-    const from = anchor ?? effectiveRange().from ?? iso;
-    const next = M.rangeBetween(from || iso, to);
+    const r = effectiveRange();
+    const from = anchor || r.from || r.to || iso;
+    const next = M.rangeBetween(from, to);
     showMonthOf(to); focusIso = to; userMoved = true;
-    setRange(next.from, next.to, { anchorIso: from || iso });
+    setRange(next.from, next.to, { anchorIso: from });
     focusDay(to);
   });
 
@@ -699,7 +718,9 @@ export function mount({ root, view, host, menubar }) {
     } else if (e.key === "PageUp" || e.key === "PageDown") {
       e.preventDefault();
       stepYear((e.key === "PageUp" ? -1 : 1) * (e.shiftKey ? 10 : 1));
-      monthBtn(m)?.focus();
+      for (const x of monthsEl.children) x.tabIndex = -1;
+      const nb = monthBtn(m);
+      if (nb) { nb.tabIndex = 0; nb.focus(); }
     }
   });
   pickerEl.addEventListener("focusout", (e) => { if (e.relatedTarget && !pickerEl.contains(e.relatedTarget) && !titleBtn.contains(e.relatedTarget)) closePicker(); });
@@ -733,7 +754,6 @@ export function mount({ root, view, host, menubar }) {
     else if (act === "today") { const t = todayLocal(); showMonthOf(t); focusIso = t; userMoved = true; drawCalendar(); }
     else if (act === "year-prev") stepYear(-1);
     else if (act === "year-next") stepYear(1);
-    else if (act === "clear-range") clearRange();
   });
 
   /* ------------------------------------------------------------------ feed */
@@ -1011,10 +1031,11 @@ export function mount({ root, view, host, menubar }) {
     },
     onHide() {
       const sc = findScroller(); if (sc) savedScrollTop = sc.scrollTop;
-      visible = false; closePicker(); endGesture(); if (ticker) { clearInterval(ticker); ticker = null; }
+      visible = false; menu.close({ restoreFocus: false }); closePicker(); endGesture(); if (ticker) { clearInterval(ticker); ticker = null; }
     },
     dispose() {
       disposed = true; token++;
+      clearTimeout(suppressTimer);
       endGesture(); closePicker();
       window.removeEventListener("blur", abort);
       document.removeEventListener("visibilitychange", onVisibility);

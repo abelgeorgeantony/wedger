@@ -43,6 +43,7 @@ export function bindSearch(bar, { menu, onChange }) {
     remember(input.value.trim());
     menu.close({ restoreFocus: true });
   });
+  const optButtons = Object.values(buttons).map((name) => bar.querySelector(`[name=${name}]`)).filter(Boolean);
   for (const [key, name] of Object.entries(buttons)) {
     const btn = bar.querySelector(`[name=${name}]`);
     btn.addEventListener("click", () => {
@@ -52,6 +53,7 @@ export function bindSearch(bar, { menu, onChange }) {
     });
   }
 
+  let enabled = true;
   return {
     input,
     get query() { return input.value.trim(); },
@@ -63,11 +65,18 @@ export function bindSearch(bar, { menu, onChange }) {
     renderRecent() {
       const list = readRecent(), box = searchMenu.querySelector("[data-slot=recent]"), group = searchMenu.querySelector("[data-slot=recent-group]");
       if (!box) return;
-      if (group) group.hidden = !list.length;
-      box.replaceChildren(...list.map((q) => h("button", { class: "chip", type: "button", onclick: () => { input.value = q; input.dispatchEvent(new Event("input")); } }, q)));
+      if (group) group.hidden = !enabled || !list.length;
+      box.replaceChildren(...list.map((q) => h("button", { class: "chip", type: "button", disabled: !enabled, onclick: () => { if (!enabled) return; input.value = q; input.dispatchEvent(new Event("input")); } }, q)));
     },
     clear() { soon.cancel(); input.value = ""; compiled = compileQuery(""); count.textContent = ""; },
-    setEnabled(on) { input.disabled = !on; },
+    setEnabled(on) {
+      enabled = !!on;
+      input.disabled = !enabled;
+      for (const b of optButtons) b.disabled = !enabled;
+      const group = searchMenu.querySelector("[data-slot=recent-group]");
+      if (group && !enabled) group.hidden = true;
+      for (const chip of searchMenu.querySelectorAll("[data-slot=recent] .chip")) chip.disabled = !enabled;
+    },
     dispose() { soon.cancel(); },
   };
 }
@@ -192,7 +201,7 @@ export function bindRowSelection({ list, selection, find, shown, selectable = ()
   list.addEventListener("click", (e) => {
     if (!selection.mode) return;
     const rowEl = e.target.closest(".tv-row");
-    if (!rowEl || e.target.closest(".tv-row__actions")) return;
+    if (!rowEl || e.target.closest(".tv-row__actions, .tv-row__clockout, button")) return;
     const row = find(rowEl.dataset.id);
     if (!row || !selectable(row)) return;
     const box = e.target.closest(".tv-row__select input");

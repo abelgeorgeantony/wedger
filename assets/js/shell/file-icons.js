@@ -4,7 +4,7 @@
  * element's background-color: currentColor supplies its colour. This keeps file icons
  * consistent with the rest of Wedger and automatically adapts to light/dark themes.
  */
-import { ASSETS, extOf, h } from "./core.js";
+import { ASSETS, extOf, fileUri, h } from "./core.js";
 
 /* CUSTOMISE FILE ICON PATHS HERE.
  * Every path is relative to the /assets/ directory and is the single source of truth
@@ -43,3 +43,43 @@ export function fileIconEl(filename, { className = "" } = {}) {
 
 /** For tests and tooling: every distinct path the configuration refers to. */
 export const configuredIconPaths = () => [...new Set(Object.values(FILE_ICON_PATHS))];
+
+/** Resolves a filename (possibly prefixed with "./" or "/" from WASM output) against the workspace file store. */
+export function resolveWorkspaceFile(rawName, host) {
+  const s = String(rawName ?? "").trim();
+  if (!s || !host?.files?.exists) return null;
+  if (host.files.exists(s)) return s;
+  const clean = s.replace(/^(?:\.\/|\/)+/, "");
+  if (clean && clean !== s && host.files.exists(clean)) return clean;
+  return null;
+}
+
+/**
+ * Renders a filename as a clickable button that opens the file when it exists in the workspace,
+ * or as plain text (never a dead link) if the file isn't present.
+ */
+export function fileLinkEl(rawName, host, { showIcon = false, label = null, className = "", stopPropagation = false } = {}) {
+  const display = String(label ?? rawName ?? "");
+  const target = resolveWorkspaceFile(rawName, host);
+  const iconNode = showIcon ? fileIconEl(target ?? rawName) : null;
+  const nameNode = h("span", { class: "file-link__name" }, display);
+  if (!target) {
+    return h("span", { class: `file-link--missing ${className}`.trim() }, iconNode, nameNode);
+  }
+  return h("button", {
+    class: `file-link ${className}`.trim(),
+    type: "button",
+    dataset: { fileLink: target },
+    title: `Open ${target}`,
+    "aria-label": `Open ${target}`,
+    onclick: (e) => {
+      e.preventDefault();
+      if (stopPropagation) e.stopPropagation();
+      if (!host.files.exists(target)) {
+        host.notify?.(`“${target}” no longer exists.`, "info");
+        return;
+      }
+      host.open(fileUri(target));
+    },
+  }, iconNode, nameNode);
+}

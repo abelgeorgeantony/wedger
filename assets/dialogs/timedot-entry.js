@@ -1,8 +1,8 @@
 /* dialogs/timedot-entry.js — controller for timedot-entry.html.
  *
  * params:
- *   mode       "add" | "edit"
- *   posting    the entry being edited (edit only): { id, date, account, raw, kind, comment, ... }
+ *   mode       "add" | "edit" | "duplicate"
+ *   posting    the entry being edited or duplicated (edit / duplicate): { id, date, account, raw, kind, comment, ... }
  *   date       the date to start from (add): a day's "+" button passes that day, else today
  *   accounts   string[] for autocomplete
  *   submit(v)  async; v = { date, account, quantityText, comment }. Resolves null on success or an error message.
@@ -20,25 +20,35 @@ export function mount({ root, params, close }) {
   const slot = (n) => root.querySelector(`[data-slot="${n}"]`);
   const form = slot("form"), f = form.elements;
   const edit = mode === "edit";
+  const duplicate = mode === "duplicate" && !!posting;
 
-  slot("title").textContent = edit ? "Edit entry" : "Add entry";
+  slot("title").textContent = edit ? "Edit entry" : duplicate ? "Duplicate entry" : "Add entry";
   slot("subtitle").textContent = edit
     ? `${posting.date ? formatDateLong(posting.date) : "Unreadable date"}. Only the parts you change are rewritten; the rest of the line stays as it is.`
-    : "Adds a line under that day in the file. A new day heading is created if the date isn't there yet.";
+    : duplicate
+      ? "Prefilled from the selected entry. Adjust the date, time, or details before adding."
+      : "Adds a line under that day in the file. A new day heading is created if the date isn't there yet.";
   slot("submit").textContent = edit ? "Save changes" : "Add entry";
   slot("again-row").hidden = edit;
   const knownAccounts = new Set(accounts);
   const accountsList = root.querySelector("#tde-accounts");
   fillDatalist(accountsList, accounts);
 
-  const amount = amountControl(edit
-    ? { id: "amount", mode: "raw", value: posting.raw, allowAsWritten: true, allowEmpty: true }
+  const amount = amountControl(edit || duplicate
+    ? { id: "amount", mode: "raw", value: posting.raw ?? "", allowAsWritten: true, allowEmpty: true }
     : { id: "amount", mode: "h" });
   slot("amount").append(amount.el);
 
   f.date.value = edit ? (posting.date ?? "") : date;
-  f.account.value = edit ? posting.account : "";
-  f.comment.value = edit ? posting.comment.split("\n")[0] : "";
+  f.account.value = edit || duplicate ? (posting.account ?? "") : "";
+  f.comment.value = edit || duplicate ? (posting.comment ?? "").split("\n")[0] : "";
+  if (edit && posting.comment.includes("\n")) {
+    const extraLines = posting.comment.split("\n").length - 1;
+    const note = document.createElement("p");
+    note.className = "field__hint";
+    note.textContent = `${extraLines} additional comment ${extraLines === 1 ? "line stays" : "lines stay"} untouched in the file. Edit them in Raw view if needed.`;
+    f.comment.after(note);
+  }
 
   const status = slot("status");
   let added = 0;

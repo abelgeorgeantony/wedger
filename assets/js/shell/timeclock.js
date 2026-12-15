@@ -46,6 +46,36 @@ export function analyzeTimeclockLine(text) {
   const code = text[0];
   if (!"iobhO".includes(code) || !(text.length === 1 || /\s/.test(text[1]))) return { kind: "unknown", indented };
 
+  // Legacy timeclock.el directives (b, h, O) carry free-form payloads (e.g. "h 8", "b 2026-11-23 09:00:00+0530")
+  // and are ignored without error. Still extract optional date/time/tz spans when present for syntax highlighting.
+  if (code === "b" || code === "h" || code === "O") {
+    const out = { kind: "entry", code, date: null, time: null, tz: null, account: null, description: null, comment: null, extra: null, problems: [] };
+    const re = /\S+/g;
+    re.lastIndex = 1;
+    const tok = () => { const m = re.exec(text); return m ? { text: m[0], start: m.index, end: m.index + m[0].length } : null; };
+    const dTok = tok();
+    const pd = dTok ? parseSimpleDate(dTok.text) : null;
+    let restStart = 1;
+    if (pd?.valid) {
+      out.date = { ...dTok, parsed: pd };
+      restStart = dTok.end;
+      const tTok = tok();
+      const pt = tTok ? parseClockTime(tTok.text) : null;
+      if (pt?.valid) {
+        out.time = { ...tTok, parsed: pt };
+        if (pt.tz) out.tz = { text: pt.tz, start: tTok.start + pt.text.length, end: tTok.end };
+        restStart = tTok.end;
+      }
+    }
+    const rest = text.slice(restStart);
+    const trimmed = rest.trim();
+    if (trimmed) {
+      const start = restStart + /^[ \t]*/.exec(rest)[0].length;
+      out.extra = { text: trimmed, start, end: text.trimEnd().length };
+    }
+    return out;
+  }
+
   const problems = [];
   const re = /\S+/g;
   re.lastIndex = 1;
@@ -192,7 +222,11 @@ export function splitAtMidnight(start, end) {
     const s = d === first ? start : d * 86400;
     const e = d === last ? end : (d + 1) * 86400;
     if (e === s && start !== end) continue;
-    segments.push({ date: isoFromDays(d), startSec: s - d * 86400, endSec: e - d * 86400, seconds: e - s, continuesFromPrevious: d > first, continuesToNext: d < last });
+    segments.push({ date: isoFromDays(d), startSec: s - d * 86400, endSec: e - d * 86400, seconds: e - s, continuesFromPrevious: false, continuesToNext: false });
+  }
+  for (let i = 0; i < segments.length; i++) {
+    segments[i].continuesFromPrevious = i > 0;
+    segments[i].continuesToNext = i < segments.length - 1;
   }
   return segments;
 }
@@ -462,7 +496,24 @@ export function editSession(text, sessionId, patch) {
     edits.push(...eventEdits(s.outEvent, { date: patch.end ? end.date : null, time: patch.end?.time ?? null, account: renamed }));
   }
   if (!edits.length) return { ok: true, text, model, unchanged: true };
-  return accept(model, applyEdits(text, edits));
+  const next = applyEdits(text, edits);
+  const res = accept(model, next);
+  if (!res.ok) return res;
+  const after = res.model;
+  // Prove that editing this session didn't silently hijack a stray clock-out or change any other session's pairing.
+  const targetAccount = renamed ?? s.account;
+  const afterSelf = after.sessions.find((x) => x.id === s.id);
+  const selfIntact = !!afterSelf
+    && afterSelf.account === targetAccount
+    && afterSelf.start.wall === start.wall
+    && (s.outEvent ? (afterSelf.outEvent?.line === s.outEvent.line && afterSelf.end?.wall === end.wall) : !afterSelf.outEvent);
+  const othersBefore = countKeys(model.sessions.filter((x) => x.id !== s.id));
+  const othersAfter = countKeys(after.sessions.filter((x) => x.id !== s.id));
+  const othersIntact = othersBefore.size === othersAfter.size && [...othersBefore].every(([k, n]) => othersAfter.get(k) === n);
+  if (!selfIntact || !othersIntact) {
+    return refuse("That change would alter how clock-ins and clock-outs pair up and leave the file invalid. Edit the file in Raw view instead.");
+  }
+  return res;
 }
 
 /* ================================================================ summaries */

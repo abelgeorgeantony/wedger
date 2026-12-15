@@ -56,14 +56,14 @@ export function bindRowSwipe(container, { rowSelector, drawerSelector, isDisable
   }
 
   function onTouchStart(e) {
-    if (isDisabled() || e.touches.length !== 1) return;
+    if (isDisabled() || !isTouchLayout() || e.touches.length !== 1) return;
     const target = e.target;
     const row = target?.closest?.(rowSelector);
     if (!row || !container.contains(row)) { closeRow(openRow); return; }
     const drawer = row.querySelector(drawerSelector);
     if (!drawer) return;
-    // Tapping inside the already-revealed drawer buttons lets the button click run cleanly.
-    if (row === openRow && drawer.contains(target)) return;
+    // Tapping inside the already-revealed drawer buttons lets the button click run immediately.
+    if (row === openRow && drawer.contains(target)) { suppressClickUntil = 0; return; }
     if (openRow && openRow !== row) closeRow(openRow);
     const t = e.touches[0];
     const { width, height } = measureDrawer(drawer);
@@ -145,6 +145,12 @@ export function bindRowSwipe(container, { rowSelector, drawerSelector, isDisable
     }
   }
 
+  function onFocusOut(e) {
+    if (!openRow || !isTouchLayout()) return;
+    const next = e.relatedTarget;
+    if (!next || !openRow.contains(next)) closeRow(openRow);
+  }
+
   function onClickCapture(e) {
     if (Date.now() < suppressClickUntil) {
       e.preventDefault();
@@ -160,6 +166,7 @@ export function bindRowSwipe(container, { rowSelector, drawerSelector, isDisable
   container.addEventListener("touchend", onTouchEnd);
   container.addEventListener("touchcancel", onTouchCancel);
   container.addEventListener("focusin", onFocusIn);
+  container.addEventListener("focusout", onFocusOut);
   container.addEventListener("click", onClickCapture, true);
   document.addEventListener("pointerdown", onDocPointerDown, true);
 
@@ -172,6 +179,7 @@ export function bindRowSwipe(container, { rowSelector, drawerSelector, isDisable
       container.removeEventListener("touchend", onTouchEnd);
       container.removeEventListener("touchcancel", onTouchCancel);
       container.removeEventListener("focusin", onFocusIn);
+      container.removeEventListener("focusout", onFocusOut);
       container.removeEventListener("click", onClickCapture, true);
       document.removeEventListener("pointerdown", onDocPointerDown, true);
     },

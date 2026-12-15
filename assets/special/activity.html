@@ -201,9 +201,10 @@
     cursor: pointer;
     transition: background-color .12s ease;
   }
-  .ax-cal__nav-btn:last-child { border-right: 0; }
+  .ax-cal__nav-btn:first-child { border-top-left-radius: calc(var(--radius-sm) - 1px); border-bottom-left-radius: calc(var(--radius-sm) - 1px); }
+  .ax-cal__nav-btn:last-child { border-right: 0; border-top-right-radius: calc(var(--radius-sm) - 1px); border-bottom-right-radius: calc(var(--radius-sm) - 1px); }
   .ax-cal__nav-btn:hover { background: var(--hover); }
-  .ax-cal__nav-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .ax-cal__nav-btn:focus-visible { outline: 2px solid transparent; box-shadow: inset 0 0 0 2px var(--accent); }
   .ax-cal__nav-btn--arrow { padding-inline: 8px; font-size: .92rem; color: var(--text-muted); }
   .ax-cal__nav-btn--arrow:hover { color: var(--text); }
 
@@ -592,7 +593,7 @@
   .ax-attn .ax-group__head { border-bottom-color: var(--danger); }
   .ax-attn .ax-group__date { color: var(--danger); }
 
-  .ax-list { margin: 0; padding: 0; list-style: none; }
+  .ax-list { margin: 0; padding: 0; }
 
   .ax-sub {
     margin: 0; padding: .5rem 0 .2rem;
@@ -742,7 +743,7 @@
 
       <div class="ax-cal__grid" data-slot="grid" role="grid" aria-labelledby="ax-cal-title" aria-multiselectable="true"></div>
 
-      <div class="ax-cal__foot" data-slot="key" aria-label="Record format filters">
+      <div class="ax-cal__foot" data-slot="key">
         <ul class="ax-key__formats" aria-label="Record formats" data-slot="fmt-toggles"></ul>
       </div>
     </section>

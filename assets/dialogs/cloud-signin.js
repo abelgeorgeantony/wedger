@@ -28,6 +28,7 @@ export async function mount({ root, params, close }) {
   let selectedRepoIsEmpty = false;
   let selectedRepoBlocked = false;
   let branchesReqId = 0;
+  let lookupReqId = 0;
 
   const safeClose = (val) => {
     disposed = true;
@@ -80,6 +81,8 @@ export async function mount({ root, params, close }) {
     const showing = tokenInput.type === "text";
     tokenInput.type = showing ? "password" : "text";
     toggleVisBtn.textContent = showing ? "Show" : "Hide";
+    toggleVisBtn.setAttribute("aria-pressed", String(!showing));
+    toggleVisBtn.setAttribute("aria-label", showing ? "Show token" : "Hide token");
   });
 
   function formatTokenBadge() {
@@ -192,6 +195,8 @@ export async function mount({ root, params, close }) {
   const filterInput = $s("repo-filter");
   const lookupBtn = $s("lookup-repo-btn");
   const repoListEl = $s("repo-list");
+  const repoStatusEl = $s("repo-status");
+  const repoTruncatedEl = $s("repo-truncated");
   const branchInput = steps.repo.elements.branch;
   const folderInput = steps.repo.elements.folder;
   const branchListEl = $s("branch-list");
@@ -218,8 +223,16 @@ export async function mount({ root, params, close }) {
   branchInput.addEventListener("input", updateEmptyRepoBranchHint);
   folderInput.addEventListener("input", updateAdvancedSummary);
 
+  function setRepoStatus(...nodes) {
+    repoListEl.replaceChildren();
+    repoListEl.hidden = true;
+    repoTruncatedEl.hidden = true;
+    repoStatusEl.replaceChildren(...nodes);
+    repoStatusEl.hidden = false;
+  }
+
   async function loadRepoList({ preselectFullName = null, preselectBranch = null } = {}) {
-    repoListEl.replaceChildren(h("div", { class: "cs-repolist__empty" }, "Loading repositories…"));
+    setRepoStatus("Loading repositories…");
     showErr("gh-repo-err", "");
     try {
       repos = await GitHubSync.listRepos(ghToken, { signal: abortCtrl.signal });
@@ -240,7 +253,7 @@ export async function mount({ root, params, close }) {
     } catch (err) {
       if (disposed || err?.code === "aborted") return;
       repos = [];
-      repoListEl.replaceChildren(h("div", { class: "cs-repolist__empty" }, "Couldn't list repositories. You can type owner/repo above and click Look up."));
+      setRepoStatus("Couldn't list repositories. You can type owner/repo above and click Look up.");
       showErr("gh-repo-err", err?.message || "Couldn't load repositories.");
     }
   }
@@ -254,16 +267,15 @@ export async function mount({ root, params, close }) {
 
     if (!filtered.length) {
       if (manual) {
-        repoListEl.replaceChildren(
-          h("div", { class: "cs-repolist__empty" },
-            h("span", {}, `Repository “${manual.owner}/${manual.name}” isn't in the list above.`),
-            h("button", { class: "btn btn--small", type: "button", onclick: () => lookUpManualRepo(manual.owner, manual.name) }, `Look up ${manual.owner}/${manual.name}`))
+        setRepoStatus(
+          h("span", {}, `Repository “${manual.owner}/${manual.name}” isn't in the list above.`),
+          h("button", { class: "btn btn--small", type: "button", onclick: () => lookUpManualRepo(manual.owner, manual.name) }, `Look up ${manual.owner}/${manual.name}`)
         );
       } else {
         const msg = repos.length
           ? "No matching repositories. Clear the filter or type owner/repo and click Look up."
           : "No repositories are visible to this token. Make sure you selected your repository under Repository access (and approved organization access if applicable), then click Refresh.";
-        repoListEl.replaceChildren(h("div", { class: "cs-repolist__empty" }, msg));
+        setRepoStatus(msg);
       }
       return;
     }
@@ -282,28 +294,33 @@ export async function mount({ root, params, close }) {
           : h("span", { class: "cs-repo__tag cs-repo__tag--public", title: "Public repository — anyone on the internet can read files committed here" }, "Public"),
         !r.canPush ? h("span", { class: "cs-repo__tag cs-repo__tag--warn" }, "Read-only") : null));
 
-    if (repos.truncated) {
-      rows.push(h("div", { class: "cs-repolist__empty", style: "padding:.5rem .7rem;font-size:.78rem;" },
-        "Showing the 500 most recently updated repositories — type owner/repo and click Look up for others."));
-    }
+    repoStatusEl.hidden = true;
+    repoListEl.hidden = false;
     repoListEl.replaceChildren(...rows);
+    if (repos.truncated) {
+      repoTruncatedEl.textContent = "Showing the 500 most recently updated repositories — type owner/repo and click Look up for others.";
+      repoTruncatedEl.hidden = false;
+    } else {
+      repoTruncatedEl.hidden = true;
+    }
   }
 
   async function lookUpManualRepo(owner, name, { forceBranch = null } = {}) {
+    const reqId = ++lookupReqId;
     showErr("gh-repo-err", "");
     selectedRepoBlocked = false;
     updateConnectBtnState();
     $s("selected-repo-hint").textContent = `Looking up ${owner}/${name}…`;
     try {
       const info = await GitHubSync.getRepo(ghToken, owner, name, { signal: abortCtrl.signal });
-      if (disposed) return;
+      if (disposed || reqId !== lookupReqId) return;
       if (!repos.some((r) => r.fullName.toLowerCase() === info.fullName.toLowerCase())) {
         repos = [info, ...repos];
       }
       await selectRepo(info, { forceBranch });
-      if (!disposed) paintRepoList();
+      if (!disposed && reqId === lookupReqId) paintRepoList();
     } catch (err) {
-      if (disposed || err?.code === "aborted") return;
+      if (disposed || reqId !== lookupReqId || err?.code === "aborted") return;
       selectedRepo = null;
       selectedRepoIsEmpty = false;
       $s("selected-repo-hint").textContent = "Select a repository above or type owner/repo and click Look up.";
@@ -312,6 +329,7 @@ export async function mount({ root, params, close }) {
   }
 
   async function selectRepo(r, { forceBranch = null } = {}) {
+    ++lookupReqId; // cancel any in-flight manual lookup so it can't overwrite this selection
     selectedRepo = r;
     selectedRepoIsEmpty = false;
     selectedRepoBlocked = !r.canPush;
@@ -411,6 +429,14 @@ export async function mount({ root, params, close }) {
       showErr("gh-repo-err", `${target.fullName} does not have write access for this token. Grant "Contents: Read and write" access.`);
       return;
     }
+    const cleanBranch = branchInput.value.trim();
+    if (!cleanBranch) {
+      const adv = $s("repo-advanced");
+      if (adv) adv.open = true;
+      showErr("gh-repo-err", "Branch name cannot be empty.");
+      branchInput.focus();
+      return;
+    }
     const connectBtn = $s("gh-connect-btn");
     connectBtn.disabled = true;
     connectBtn.textContent = "Connecting…";
@@ -420,7 +446,7 @@ export async function mount({ root, params, close }) {
         user: ghUser,
         owner: target.owner,
         repoName: target.name,
-        branch: branchInput.value.trim(),
+        branch: cleanBranch,
         folder: folderInput.value.trim(),
         remember: rememberInput ? rememberInput.checked : true,
         tokenExpiresAt: ghTokenExpiresAt,
@@ -449,7 +475,7 @@ export async function mount({ root, params, close }) {
     const act = e.target.closest("[data-act]")?.dataset.act;
     if (act === "cancel") safeClose(null);
     else if (act === "back-token") showStep("token");
-    else if (act === "refresh-repos") loadRepoList({ preselectFullName: selectedRepo?.fullName });
+    else if (act === "refresh-repos") loadRepoList({ preselectFullName: selectedRepo?.fullName, preselectBranch: branchInput.value.trim() || null });
     else if (act === "lookup-repo") {
       const manual = parseOwnerRepo(filterInput.value);
       if (manual) lookUpManualRepo(manual.owner, manual.name);

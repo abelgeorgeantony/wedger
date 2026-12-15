@@ -3,12 +3,19 @@
     display: flex;
     align-items: center;
     justify-content: center;
+    min-height: 100%;
+    padding: clamp(1.5rem, 5vw, 3rem) clamp(1.25rem, 5vw, 2rem);
+    box-sizing: border-box;
+  }
+
+  .sf-welcome [hidden] {
+    display: none !important;
   }
 
   .sf-welcome__hero {
     width: 100%;
-    max-width: 30rem;
-    padding: 2rem 0;
+    max-width: 33rem;
+    padding: 0;
   }
 
   .sf-welcome__logo {
@@ -16,56 +23,214 @@
     font-weight: 400;
     font-size: clamp(3.4rem, 11vw, 5rem);
     line-height: 1;
+    margin: 0;
     -webkit-text-stroke: .5px currentColor;
   }
 
   .sf-welcome__desc {
     font-family: var(--font-read);
-    font-size: 1.15rem;
-    margin-top: .9rem;
+    font-size: 1.12rem;
+    line-height: 1.45;
+    color: var(--text);
+    margin: .9rem 0 0;
   }
 
   .sf-welcome__note {
     font-family: var(--font-read);
-    font-size: .95rem;
+    font-size: .92rem;
     line-height: 1.55;
     color: var(--text-muted);
-    margin-top: .5rem;
+    margin: .5rem 0 0;
+    max-width: 48ch;
   }
 
   .sf-welcome__actions {
     display: flex;
-    gap: .6rem;
+    align-items: center;
+    gap: .65rem;
     flex-wrap: wrap;
-    margin-top: 1.5rem;
+    margin-top: 1.6rem;
+  }
+
+  .sf-welcome__actions .btn:disabled {
+    opacity: .6;
+    cursor: progress;
+  }
+
+  .sf-welcome__list {
+    margin-top: 1.75rem;
+    border-bottom: 1px solid var(--border-strong);
+    border-bottom-color: color-mix(in srgb, var(--border-strong) 55%, transparent);
+  }
+
+  :where(.sf-welcome__item) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem 1.25rem;
+    width: 100%;
+    margin: 0;
+    padding: .82rem .25rem;
+    box-sizing: border-box;
+    appearance: none;
+    border: 0;
+    border-top: 1px solid var(--border-strong);
+    border-top-color: color-mix(in srgb, var(--border-strong) 55%, transparent);
+    border-radius: 0;
+    background: transparent;
+    color: var(--text);
+    font-family: var(--font-read);
+    font-size: .94rem;
+    line-height: 1.4;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 120ms ease;
+  }
+
+  .sf-welcome__item:hover {
+    background: color-mix(in srgb, var(--text) 4%, transparent);
+  }
+
+  .sf-welcome__item:focus-visible {
+    outline: 2px solid var(--text);
+    outline-offset: -2px;
+    background: color-mix(in srgb, var(--text) 4%, transparent);
+  }
+
+  .sf-welcome__item-main {
+    display: inline-flex;
+    align-items: center;
+    gap: .6rem;
+    font-weight: 500;
+    color: var(--text);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .sf-welcome__item-main .icon {
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .sf-welcome__item:hover .sf-welcome__item-main .icon,
+  .sf-welcome__item:focus-visible .sf-welcome__item-main .icon {
+    color: var(--text);
+  }
+
+  .sf-welcome__item-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: .5rem;
+    font-size: .84rem;
+    color: var(--text-muted);
+    text-align: right;
+  }
+
+  .sf-welcome__item-arrow {
+    color: var(--text-faint);
+    flex-shrink: 0;
+    transition: transform 120ms ease, color 120ms ease;
+  }
+
+  .sf-welcome__item:hover .sf-welcome__item-arrow,
+  .sf-welcome__item:focus-visible .sf-welcome__item-arrow {
+    color: var(--text-muted);
+    transform: translateX(2px);
   }
 
   .sf-welcome__engine {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: .35rem 1.25rem;
     font-family: var(--font-read);
     font-size: .8rem;
     color: var(--text-faint);
-    margin-top: 2.5rem;
+    margin: 2rem 0 0;
+    line-height: 1.55;
+  }
+
+  .sf-welcome__engine a {
+    color: var(--text-muted);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    text-decoration-color: var(--border-strong);
+  }
+
+  .sf-welcome__engine a:hover {
+    color: var(--text);
+    text-decoration-color: currentColor;
+  }
+
+  .sf-welcome__engine a:focus-visible {
+    outline: 2px solid var(--text);
+    outline-offset: 2px;
+    border-radius: 2px;
+  }
+
+  @media (max-width: 520px) {
+    :where(.sf-welcome__item) {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: .18rem;
+      padding: .78rem .15rem;
+    }
+
+    .sf-welcome__item-meta {
+      padding-left: 1.6rem;
+      text-align: left;
+    }
+
+    .sf-welcome__item-arrow {
+      display: none;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :where(.sf-welcome__item),
+    .sf-welcome__item-arrow {
+      transition: none;
+    }
   }
 </style>
 
 <section class="sf-welcome__hero" aria-labelledby="welcome-title">
-  <h1 class="sf-welcome__logo" id="welcome-title">Wedger</h1>
-  <p class="sf-welcome__desc">Plain text accounting, without the terminal.</p>
-  <p class="sf-welcome__note" data-show="signed-out">Files are stored as plain text in this browser. Connect a
-    GitHub repository to sync them across devices.</p>
+  <header class="sf-welcome__head">
+    <h1 class="sf-welcome__logo" id="welcome-title">Wedger</h1>
+    <p class="sf-welcome__desc">Plain text accounting, without the terminal.</p>
+    <p class="sf-welcome__note" data-show="signed-out">Files are stored as plain text in this browser. Connect a GitHub repository to sync them across devices.</p>
+  </header>
 
   <div class="sf-welcome__actions">
-    <button class="btn btn--primary" type="button" data-open="wedger:create-file"><span class="icon icon--new-file"
-        aria-hidden="true"></span>New file</button>
-    <button class="btn" type="button" data-open="wedger:import-file"><span class="icon icon--import-file"
-        aria-hidden="true"></span>Import file</button>
-    <button class="btn" type="button" data-action="sign-in" data-show="signed-out"><span class="icon icon--github"
-        aria-hidden="true"></span>GitHub sync</button>
-    <button class="btn" type="button" data-open="wedger:cloud-sync" data-show="signed-in"><span class="icon icon--github"
-        aria-hidden="true"></span>GitHub sync</button>
-    <button class="btn" type="button" data-open="wedger:help"><span class="icon icon--help"
-        aria-hidden="true"></span>Help</button>
+    <button class="btn btn--primary" type="button" data-open="wedger:create-file"><span class="icon icon--new-file" aria-hidden="true"></span>New file</button>
+    <button class="btn" type="button" data-act="try-sample" hidden><span class="icon icon--file" aria-hidden="true"></span>Try sample workspace</button>
   </div>
 
-  <p class="sf-welcome__engine">Balance checks and reports are run by hledger, compiled to WebAssembly.</p>
+  <div class="sf-welcome__list" role="group" aria-label="Workspace options">
+    <button class="sf-welcome__item" type="button" data-open="wedger:import-file">
+      <span class="sf-welcome__item-main"><span class="icon icon--import-file" aria-hidden="true"></span>Import file</span>
+      <span class="sf-welcome__item-meta"><span>Load an existing journal</span><span class="sf-welcome__item-arrow" aria-hidden="true">&rarr;</span></span>
+    </button>
+
+    <button class="sf-welcome__item" type="button" data-action="sign-in" data-show="signed-out">
+      <span class="sf-welcome__item-main"><span class="icon icon--github" aria-hidden="true"></span>GitHub sync</span>
+      <span class="sf-welcome__item-meta"><span>Sync with a repository</span><span class="sf-welcome__item-arrow" aria-hidden="true">&rarr;</span></span>
+    </button>
+
+    <button class="sf-welcome__item" type="button" data-open="wedger:cloud-sync" data-show="signed-in">
+      <span class="sf-welcome__item-main"><span class="icon icon--github" aria-hidden="true"></span>GitHub sync</span>
+      <span class="sf-welcome__item-meta"><span>Manage connected repository</span><span class="sf-welcome__item-arrow" aria-hidden="true">&rarr;</span></span>
+    </button>
+
+    <button class="sf-welcome__item" type="button" data-open="wedger:help">
+      <span class="sf-welcome__item-main"><span class="icon icon--help" aria-hidden="true"></span>Help</span>
+      <span class="sf-welcome__item-meta"><span>Guide and reference</span><span class="sf-welcome__item-arrow" aria-hidden="true">&rarr;</span></span>
+    </button>
+  </div>
+
+  <footer class="sf-welcome__engine">
+    <span>Balance checks and reports run locally via <a href="https://hledger.org" target="_blank" rel="noopener noreferrer">hledger</a> (WebAssembly).</span>
+    <a href="https://github.com/abelgeorgeantony/wedger" target="_blank" rel="noopener noreferrer">Source on GitHub</a>
+  </footer>
 </section>

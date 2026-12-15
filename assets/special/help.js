@@ -86,10 +86,11 @@ export async function mount({ root, host, assets, params }) {
         return {
           ...entry,
           missing: true,
+          loadError: err?.message ?? "unknown error",
           parsed: {
             id: entry.id,
             meta: { title: entry.id, summary: "", keywords: [] },
-            html: `<p class="help-fig-error">This help topic could not be loaded (${err?.message ?? "unknown error"}).</p>`,
+            html: "",
             sections: [{ anchor: topicAnchor(entry.id), slug: "", title: entry.id, level: 1, text: "", hasShortcutsTable: false }],
             anchors: [topicAnchor(entry.id)],
             figures: [],
@@ -152,7 +153,11 @@ export async function mount({ root, host, assets, params }) {
       parsed.meta.summary ? h("p", { class: "help-topic__summary" }, parsed.meta.summary) : null);
 
     const body = h("div", { class: "help-topic__body" });
-    body.innerHTML = parsed.html;
+    if (item.missing) {
+      body.append(h("p", { class: "help-fig-error" }, `This help topic could not be loaded (${item.loadError}).`));
+    } else {
+      body.innerHTML = parsed.html;
+    }
     article.append(body);
     topicsEl.append(article);
 
@@ -163,7 +168,7 @@ export async function mount({ root, host, assets, params }) {
       if (!spec) return;
       figEl.style.minHeight = `${estimateFigureHeight(spec)}px`;
       const isLiveShell = spec.source === "app" || spec.source.startsWith("shell:");
-      figureTasks.push({ el: figEl, spec, isLiveShell, mounted: false, dispose: null, sig: "" });
+      figureTasks.push({ el: figEl, spec, isLiveShell, mounted: false, dispose: null, sig: "", gen: 0 });
     });
 
     // Collect raw search documents (resolved dynamically against live shortcuts)
@@ -201,9 +206,12 @@ export async function mount({ root, host, assets, params }) {
   function buildSearchIndex() {
     const tableText = shortcutsTableSearchText();
     const docs = rawSearchDocs.map((d) => {
+      const title = resolveShortcutText(d.title, shortcutLabel);
+      const topicTitle = resolveShortcutText(d.topicTitle, shortcutLabel);
+      const summary = resolveShortcutText(d.summary, shortcutLabel);
       const resolved = resolveShortcutText(d.rawText, shortcutLabel);
       const text = d.hasShortcutsTable ? `${resolved}\n${tableText}`.trim() : resolved;
-      return { ...d, text };
+      return { ...d, title, topicTitle, summary, text };
     });
     return new HelpIndex(docs);
   }
@@ -255,31 +263,38 @@ export async function mount({ root, host, assets, params }) {
     if (target) target.scrollIntoView({ behavior: "auto", block: "start" });
   };
 
+  // Dispose every mounted figure once when the Help view closes (never accumulating per-remount closures).
+  disposers.push(() => {
+    for (const task of figureTasks) {
+      task.gen++;
+      if (task.dispose) { try { task.dispose(); } catch { /* ignore */ } task.dispose = null; }
+    }
+  });
+
   // Lazy-mount live UI figures as they approach the viewport
   const mountOneFigure = (task, { force = false } = {}) => {
     if (disposed) return;
     if (task.mounted && !force) return;
     task.mounted = true;
+    const gen = ++task.gen;
     const prevDispose = task.dispose;
     task.dispose = null;
     if (prevDispose) { try { prevDispose(); } catch { /* ignore */ } }
     task.sig = task.isLiveShell ? shellSignature(host) : "";
     mountFigure(task.el, task.spec, {
       assets,
+      isCancelled: () => disposed || task.gen !== gen,
       onShowMeError: (sel) => host.notify(`Could not find "${sel}" in the current workspace.`, "info"),
     }).then((dispose) => {
-      task.el.style.minHeight = "";
-      if (disposed) {
+      if (disposed || task.gen !== gen) {
         try { dispose?.(); } catch { /* ignore */ }
         return;
       }
-      if (dispose) {
-        task.dispose = dispose;
-        disposers.push(() => { if (task.dispose === dispose) { task.dispose = null; dispose(); } });
-      }
+      task.el.style.minHeight = "";
+      if (dispose) task.dispose = dispose;
       realignPendingJump();
     }).catch((err) => {
-      task.el.style.minHeight = "";
+      if (task.gen === gen) task.el.style.minHeight = "";
       console.error("Failed to render help figure", err);
     });
   };
@@ -366,14 +381,36 @@ export async function mount({ root, host, assets, params }) {
 
   // Track active topic in TOC as user scrolls
   if (typeof IntersectionObserver === "function") {
+    const topicEls = [...topicsEl.querySelectorAll(".help-topic")];
     const topicIo = new IntersectionObserver((entries) => {
+      if (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 24 && topicEls.length) {
+        setActiveToc(topicEls[topicEls.length - 1].dataset.topicId, { scrollToc: false });
+        return;
+      }
       const visible = entries.filter((e) => e.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
       if (!visible) return;
       setActiveToc(visible.target.dataset.topicId, { scrollToc: false });
     }, { root: scroller, rootMargin: "-15% 0px -70% 0px" });
-    topicsEl.querySelectorAll(".help-topic").forEach((el) => topicIo.observe(el));
-    disposers.push(() => topicIo.disconnect());
+    topicEls.forEach((el) => topicIo.observe(el));
+    let bottomRaf = 0;
+    const onScrollBottom = () => {
+      if (bottomRaf || !topicEls.length || docEl.hidden) return;
+      bottomRaf = requestAnimationFrame(() => {
+        bottomRaf = 0;
+        if (scroller.scrollHeight > scroller.clientHeight && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 24) {
+          setActiveToc(topicEls[topicEls.length - 1].dataset.topicId, { scrollToc: false });
+        }
+      });
+    };
+    scroller.addEventListener("scroll", onScrollBottom, { passive: true });
+    disposers.push(() => {
+      topicIo.disconnect();
+      if (bottomRaf) cancelAnimationFrame(bottomRaf);
+      scroller.removeEventListener("scroll", onScrollBottom);
+    });
   }
+
+  const emptyEl = root.querySelector("#help-results-empty");
 
   // Search
   function clearSearch({ keepFocus = true } = {}) {
@@ -385,6 +422,7 @@ export async function mount({ root, host, assets, params }) {
     searchStatus.hidden = true;
     resultsEl.hidden = true;
     resultsEl.replaceChildren();
+    if (emptyEl) { emptyEl.hidden = true; emptyEl.replaceChildren(); }
     docEl.hidden = false;
     if (keepFocus) searchInput.focus();
   }
@@ -415,7 +453,6 @@ export async function mount({ root, host, assets, params }) {
     const { results } = index.search(trimmed);
     selectedIdx = results.length ? 0 : -1;
     docEl.hidden = true;
-    resultsEl.hidden = false;
     searchStatus.hidden = false;
     searchInput.setAttribute("aria-expanded", String(results.length > 0));
 
@@ -428,12 +465,19 @@ export async function mount({ root, host, assets, params }) {
 
     if (!results.length) {
       searchInput.removeAttribute("aria-activedescendant");
-      resultsEl.replaceChildren(
-        h("div", { class: "help-empty" },
+      resultsEl.hidden = true;
+      resultsEl.replaceChildren();
+      if (emptyEl) {
+        emptyEl.hidden = false;
+        emptyEl.replaceChildren(
           h("p", {}, `Nothing in Help matched "${trimmed}".`),
-          h("p", { style: "margin-top:.35rem;font-size:.86rem" }, "Try a shorter word, a different term (like \"csv\", \"shortcut\", \"sync\"), or browse the contents.")));
+          h("p", { style: "margin-top:.35rem;font-size:.86rem" }, "Try a shorter word, a different term (like \"csv\", \"shortcut\", \"sync\"), or browse the contents."));
+      }
       return;
     }
+
+    if (emptyEl) { emptyEl.hidden = true; emptyEl.replaceChildren(); }
+    resultsEl.hidden = false;
 
     resultsEl.replaceChildren(...results.map((r, i) => {
       const isHit = matcher(r.matched);

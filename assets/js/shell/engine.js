@@ -25,10 +25,92 @@ const hasOpenTimeclock = (text) => parseTimeclock(text).sessions.some((s) => s.s
 const isPrivateHost = (h) =>
   h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]" || h.endsWith(".local") ||
   /^10\.\d+\.\d+\.\d+$/.test(h) || /^192\.168\.\d+\.\d+$/.test(h) || /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/.test(h);
-const isLocalDev = location.protocol === "file:" || isPrivateHost(location.hostname);
-const localHost = location.protocol === "file:" || !location.hostname ? "localhost"
-  : (location.hostname.includes(":") && !location.hostname.startsWith("[") ? `[${location.hostname}]` : location.hostname);
-const LIB_BASE = isLocalDev ? `http://${localHost}:5001/` : "https://cdn.jsdelivr.net/gh/abelgeorgeantony/hledger-lib-wasm@main/";
+
+/**
+ * Production WASM bundle URL. Pin `@main` to an immutable release tag or commit SHA
+ * (e.g. `@v2.0.0`) once a release tag is cut in `abelgeorgeantony/hledger-lib-wasm`.
+ */
+export const CDN_LIB_BASE = "https://cdn.jsdelivr.net/gh/abelgeorgeantony/hledger-lib-wasm@main/";
+
+function normalizeBaseUrl(raw) {
+  const s = String(raw ?? "").trim();
+  if (!s) return null;
+  try {
+    const u = new URL(s, typeof location !== "undefined" ? location.href : undefined);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+    const href = u.href;
+    return href.endsWith("/") ? href : `${href}/`;
+  } catch { return null; }
+}
+
+/**
+ * Resolves the candidate WASM base URLs to try in order.
+ * - Explicit overrides (`?wasm=local`, `?wasm=cdn`, `?wasm=<url>`, or `localStorage.wedger_wasm_base`) win.
+ * - Under `file:` (used by Node unit tests), returns only the local dev server URL.
+ * - Under plain HTTP on localhost/LAN, tries local `:5001` first (for `./start-server.sh`) and falls back
+ *   to `CDN_LIB_BASE` automatically so self-hosting works out of the box without a local WASM server.
+ * - Under HTTPS or public hosts, uses `CDN_LIB_BASE` directly.
+ */
+export function resolveLibBases({ loc = globalThis.location, storage = globalThis.localStorage } = {}) {
+  const proto = loc?.protocol ?? "https:";
+  const host = loc?.hostname ?? "";
+  const localHost = proto === "file:" || !host ? "localhost"
+    : (host.includes(":") && !host.startsWith("[") ? `[${host}]` : host);
+  const localBase = `http://${localHost}:5001/`;
+
+  let override = "";
+  try {
+    if (loc?.search) override = new URLSearchParams(loc.search).get("wasm")?.trim() ?? "";
+  } catch { /* ignore malformed query */ }
+  if (!override) {
+    try { override = storage?.getItem?.("wedger_wasm_base")?.trim() ?? ""; } catch { /* storage blocked */ }
+  }
+
+  if (override === "local") return { bases: [localBase], probeFirst: false };
+  if (override === "cdn") return { bases: [CDN_LIB_BASE], probeFirst: false };
+  const custom = normalizeBaseUrl(override);
+  if (custom) return { bases: [custom], probeFirst: false };
+
+  if (proto === "file:") return { bases: [localBase], probeFirst: false };
+  if (proto !== "https:" && isPrivateHost(host)) return { bases: [localBase, CDN_LIB_BASE], probeFirst: true };
+  return { bases: [CDN_LIB_BASE], probeFirst: false };
+}
+
+async function isReachable(url, timeoutMs = 800) {
+  if (typeof fetch !== "function") return true;
+  const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(url, { method: "HEAD", cache: "no-store", ...(ctrl ? { signal: ctrl.signal } : {}) });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function importHledgerModule() {
+  const { bases, probeFirst } = resolveLibBases();
+  let lastErr = null;
+  for (let i = 0; i < bases.length; i++) {
+    const baseUrl = bases[i];
+    const entryUrl = `${baseUrl}js/hledger.js`;
+    // When trying a local dev server with a CDN fallback behind it, probe quickly so
+    // self-hosted LAN instances don't hang waiting on an unreachable port 5001.
+    if (i === 0 && probeFirst && bases.length > 1) {
+      const ok = await isReachable(entryUrl);
+      if (!ok) continue;
+    }
+    try {
+      const mod = await import(entryUrl);
+      return { mod, baseUrl, entryUrl };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr ?? new Error("No hledger engine URL could be loaded.");
+}
 
 /* What an engine build must be able to do before Wedger trusts it (see engineInfo in hledger-lib-wasm). */
 const STATEMENTS_FEATURE = "statements-cli-semantics";
@@ -94,6 +176,8 @@ class Engine extends Emitter {
   #session = null;
   #caps = { bridgeVersion: 1, hledgerLib: null, features: new Set(), clock: null };
   #initPromise = null;
+  #baseUrl = null;
+  #resourceUrls = new Set();
   #chain = Promise.resolve();
   #loaded = null;             // { text, format, forecast, fsVersion, info }
   #fsVersion = 0;
@@ -101,6 +185,8 @@ class Engine extends Emitter {
   #txCache = new Map();       // name -> { text, format, forecast, fsVersion, result }
 
   get ready() { return this.status === "ready"; }
+  get baseUrl() { return this.#baseUrl; }
+  get resourceUrls() { return [...this.#resourceUrls]; }
 
   /** What the loaded WASM build can do. A build that predates engineInfo reports bridgeVersion 1 and no features. */
   get capabilities() { return { bridgeVersion: this.#caps.bridgeVersion, hledgerLib: this.#caps.hledgerLib, features: [...this.#caps.features], clock: this.#caps.clock }; }
@@ -119,6 +205,12 @@ class Engine extends Emitter {
     this.#setStatus("loading");
     const mb = (n) => (n / 1048576).toFixed(1);
     const onProgress = ({ loaded, total, url } = {}) => {
+      if (typeof url === "string" && url.trim()) {
+        try {
+          const resolved = new URL(url, this.#baseUrl ?? (typeof location !== "undefined" ? location.href : undefined)).href;
+          if (resolved.startsWith("http://") || resolved.startsWith("https://")) this.#resourceUrls.add(resolved);
+        } catch { /* ignore unresolvable progress URLs */ }
+      }
       if (!Number.isFinite(loaded)) return;
       const name = String(url ?? "hledger-wasm").split("/").pop();
       this.progress = `Downloading ${name} · ${mb(loaded)}${total ? ` / ${mb(total)}` : ""} MB`;
@@ -126,13 +218,18 @@ class Engine extends Emitter {
     };
     this.#initPromise = (async () => {
       try {
-        const { HledgerSession } = await import(`${LIB_BASE}js/hledger.js`);
-        this.#session = await HledgerSession.init({ onProgress });
-        await this.#probe();
-        for (const [name, content] of this.#files) this.#session.fs.setFile(name, content);
+        const { mod, baseUrl, entryUrl } = await importHledgerModule();
+        this.#baseUrl = baseUrl;
+        this.#resourceUrls.add(entryUrl);
+        const { HledgerSession } = mod;
+        const session = await HledgerSession.init({ onProgress });
+        await this.#probe(session);
+        for (const [name, content] of this.#files) session.fs.setFile(name, content);
+        this.#session = session;
         this.error = null;
         this.#setStatus("ready");
       } catch (err) {
+        this.#session = null;
         console.error("hledger engine failed to start", err);
         this.error = new Error(`The accounting engine couldn't be loaded (${err?.message ?? err}). Check your connection.`);
         this.#setStatus("error");
@@ -142,9 +239,9 @@ class Engine extends Emitter {
     return this.#initPromise;
   }
 
-  async #probe() {
+  async #probe(session) {
     let info = null;
-    try { info = typeof this.#session.engineInfo === "function" ? await this.#session.engineInfo() : null; }
+    try { info = typeof session.engineInfo === "function" ? await session.engineInfo() : null; }
     catch (err) { console.warn("engineInfo failed; treating the engine as an old build", err); }
     this.#caps = {
       bridgeVersion: Number.isInteger(info?.bridgeVersion) ? info.bridgeVersion : 1,
@@ -193,7 +290,7 @@ class Engine extends Emitter {
   /* ------------------------------------------------------------- plumbing */
   #run(fn) {
     const p = this.#chain.then(async () => {
-      if (!this.#session) await this.whenReady();
+      if (!this.ready || !this.#session) await this.whenReady();
       return fn(this.#session);
     });
     this.#chain = p.catch(() => {});
@@ -408,9 +505,13 @@ class Engine extends Emitter {
         return { ok: false, unsupported: true, error: "This hledger engine build doesn't support setTimeZone." };
       }
       const res = await s.setTimeZone(tzString);
-      if (res?.ok && res.clock && Number.isFinite(res.clock.utcOffsetMinutes)) {
-        this.#caps = { ...this.#caps, clock: { utcOffsetMinutes: res.clock.utcOffsetMinutes } };
-        this.emit("capabilities", this.capabilities);
+      if (res?.ok) {
+        this.#loaded = null;
+        this.#txCache.clear();
+        if (res.clock && Number.isFinite(res.clock.utcOffsetMinutes)) {
+          this.#caps = { ...this.#caps, clock: { utcOffsetMinutes: res.clock.utcOffsetMinutes } };
+          this.emit("capabilities", this.capabilities);
+        }
       }
       return res ?? { ok: false, error: "The engine returned nothing." };
     }).catch(failure);

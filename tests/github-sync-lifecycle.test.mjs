@@ -78,11 +78,11 @@ test("BUG-3: StorageManager.cleanupDanglingFiles protects dirty files, pending o
     StorageManager.setUser("guest");
     StorageManager.cleanupDanglingFiles();
 
-    assert.ok(globalThis.localStorage.getItem(`hledger_vfs_${ws}_unsaved.journal`), "expired GitHub session dirty file must survive");
-    assert.ok(globalThis.localStorage.getItem(`hledger_vfs_${ws}_clean.journal`), "expired GitHub session workspace must survive");
-    assert.ok(globalThis.localStorage.getItem(`hledger_vfs_${pendingWs}_kept.journal`), "workspace with durable pending state must survive");
-    assert.ok(globalThis.localStorage.getItem("hledger_vfs_github_old/abandoned@main_old-dirty.journal"), "dirty file must never be wiped");
-    assert.equal(globalThis.localStorage.getItem("hledger_vfs_github_old/abandoned@main_old-clean.journal"), null, "clean abandoned file is cleaned up");
+    assert.ok(globalThis.localStorage.getItem(StorageManager.keyFor("unsaved.journal", ws)), "expired GitHub session dirty file must survive");
+    assert.ok(globalThis.localStorage.getItem(StorageManager.keyFor("clean.journal", ws)), "expired GitHub session workspace must survive");
+    assert.ok(globalThis.localStorage.getItem(StorageManager.keyFor("kept.journal", pendingWs)), "workspace with durable pending state must survive");
+    assert.ok(globalThis.localStorage.getItem(StorageManager.keyFor("old-dirty.journal", "github_old/abandoned@main")), "dirty file must never be wiped");
+    assert.equal(globalThis.localStorage.getItem(StorageManager.keyFor("old-clean.journal", "github_old/abandoned@main")), null, "clean abandoned file is cleaned up");
   } finally {
     GitHubSync.logout();
     StorageManager.setUser("guest");

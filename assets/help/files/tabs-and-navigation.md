@@ -11,7 +11,7 @@ Every file and special page (Welcome, Settings, Activity, Reports output, GitHub
   "caption": "The tab strip and tab options menu",
   "callouts": [
     { "target": "#file-tabs", "text": "Click to switch, drag to reorder, right-click for tab actions, or middle-click / click × to close" },
-    { "target": "#file-tab-options-btn", "text": "Tab options: close tabs, move left/right, or open Welcome / Help" }
+    { "target": "#file-tab-options-btn", "text": "Tab options: close tabs, move left/right, open Welcome / Help, or reload offline resources" }
   ]
 }
 ```
@@ -30,3 +30,7 @@ Every file and special page (Welcome, Settings, Activity, Reports output, GitHub
 - **Close current tab**: [[shortcut:closeTab]]
 
 If a tab has unsaved changes, Wedger asks before closing it. **Reopen my tabs on start** is enabled by default in [Settings](wedger:settings) (under **General**) so your workspace reopens where you left off; turn it off if you prefer starting on the Welcome page.
+
+## Reloading offline resources
+
+Open the **Tab options** menu (the three-dots button at the right end of the tab strip) and choose **Reload resources** to refetch all app files, icons, templates, help articles, and the accounting engine in place—without reloading the page or losing open tabs and unsaved edits.

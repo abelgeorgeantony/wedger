@@ -8,13 +8,13 @@
  * Transactions are three independent menus). Filters and sort apply the moment they change.
  */
 import { h, icon, parseUri, extOf, debounce } from "../core.js";
+import { fileLinkEl, resolveWorkspaceFile } from "../file-icons.js";
 import { initMenubar } from "../menubar.js";
-import { fmtDate, fmtDateLong, fmtDayParts, txnMaxAbs, isNegativeText } from "../format.js";
+import { fmtDate, fmtDateLong, fmtDayParts, txnMaxAbs, isNegativeText, extractJournalCommodities, parseTxnText } from "../format.js";
 import { compileQuery, stepRange } from "../find.js";
 import { bindShortcutHints } from "../keyboard-shortcuts.js";
 import { createBoundEditor } from "../../codemirror/bundle.js";
 import { textRev, journalMatchKey } from "../record-identity.js";
-import { splitLines } from "../time-format.js";
 import { revealElement } from "../reveal.js";
 import { bindRowSwipe } from "../row-swipe.js";
 
@@ -32,7 +32,9 @@ const SORT_LABELS = {
   "date-asc": "Oldest first", "desc-asc": "Description A–Z", "desc-desc": "Description Z–A",
   "amount-desc": "Largest posting, high to low", "amount-asc": "Largest posting, low to high",
 };
-const FILTER_LABELS = { account: "Account", desc: "Description", from: "From", to: "To", min: "Posting ≥", max: "Posting ≤" };
+const FILTER_LABELS = { account: "Account", desc: "Description", status: "Status", from: "From", to: "To", min: "Posting ≥", max: "Posting ≤" };
+const STATUS_FILTER_TEXT = { "*": "Cleared (*)", "!": "Pending (!)", unmarked: "Unmarked" };
+const normStatus = (s) => (s === "*" || s === "Cleared" ? "*" : s === "!" || s === "Pending" ? "!" : "");
 const DEFAULT_SORT = "date-desc";
 const RECENT_KEY = "wedger_recent_searches";
 const PREVIEW_NAMES = 4;                 // transactions named in the bulk-delete confirmation
@@ -41,7 +43,10 @@ const longDate = (iso) => { const s = fmtDateLong(iso); return /invalid/i.test(s
 
 export default {
   async mount(view, { host, assets, contrib }) {
-    const [html, menuHtml] = await Promise.all([assets.text("views/journal.html"), assets.text("views/journal-menu.html")]);
+    const [html, menuHtml] = await Promise.all([
+      assets.text(contrib?.template ?? "views/journal.html"),
+      assets.text(contrib?.menuTemplate ?? "views/journal-menu.html"),
+    ]);
     const root = h("div", { class: "jv" });
     root.innerHTML = html;
     view.container.append(root);
@@ -66,7 +71,9 @@ export default {
     let compiled = compileQuery("");
     let txns = [];                        // decorated, in file order
     let txnsText = null;                  // the text `txns` was parsed from (ids below belong to THIS text)
+    let txnsForecast = null;              // the forecast flag `txns` was parsed with
     let byId = new Map();
+    const txnsFresh = () => loadState === "ok" && txnsText === text && txnsForecast === forecast;
     let shownRows = [];                   // what the list currently displays (after search / filters / sort)
     let selectMode = false;
     const selected = new Set();           // transaction ids; only meaningful for `txnsText`
@@ -88,6 +95,7 @@ export default {
     const editor = createBoundEditor(ta, {
       dispatchInput: true, resetHistoryOnSet: true, lineWrapping: false,
       lineNumbers: !!host.settings.get("lineNumbers"),
+      language: isJournal() ? "journal" : null,
       onSelection: () => updatePos(),
     });
     const lineCount = () => editor.view.state.doc.lines;
@@ -104,6 +112,7 @@ export default {
       text = ta.value;
       markDirty();
       updatePos(); renderStatus();
+      if (mode === "raw" && query.trim()) { countRaw(); paintSearchCount(); }
       host.sync.noteActivity?.();
       if (host.settings.get("autoSave")) autosave();
     });
@@ -151,23 +160,30 @@ export default {
       syncEl.classList.toggle("statusbar__warn", st === "error" || st === "conflict");
       syncEl.title = (st === "error" || st === "conflict")
         ? (host.sync.errorOf(name()) ?? "")
-        : (host.auth.user ? "Open GitHub sync" : "");
-      syncEl.style.cursor = host.auth.user ? "pointer" : "";
+        : (host.auth.user ? `Open ${host.sync.providerName || "cloud"} sync` : "");
+      syncEl.disabled = !host.auth.user;
       slot("status-saved").textContent = isDirty() ? "Unsaved changes" : "Saved";
     }
     slot("status-sync")?.addEventListener("click", () => { if (host.auth.user) host.open("wedger:cloud-sync"); });
 
     /* ---------------------------------------------------------------- data */
-    const decorate = (data) => data.map((t, index) => ({
-      id: t.id ?? index, index, date: String(t.date ?? ""), date2: t.date2 ?? null,
-      status: t.status ?? null, code: t.code ?? "", description: String(t.description ?? ""),
-      postings: (t.postings ?? []).map((p) => ({ account: String(p.account ?? ""), amount: p.amount == null ? "" : String(p.amount) })),
-      rawText: t.rawText ?? "", maxAbs: 0,
-      sourceSpan: t.sourceSpan ?? null,
-      isGenerated: !!t.isGenerated,
-      isModified: !!t.isModified,
-      editable: t.editable !== false, blockedReason: t.blockedReason ?? null, source: t.source ?? null,
-    })).map((t) => ({ ...t, maxAbs: txnMaxAbs(t) }));
+    const decorate = (data) => data.map((t, index) => {
+      const rawText = t.rawText ?? "";
+      const comment = typeof t.comment === "string" && t.comment.trim()
+        ? t.comment.trim().split(/\r?\n/)[0].trim()
+        : (parseTxnText(rawText)?.comment ?? "");
+      return {
+        id: t.id ?? index, index, date: String(t.date ?? ""), date2: t.date2 ?? null,
+        status: normStatus(t.status), code: String(t.code ?? ""), description: String(t.description ?? ""),
+        comment,
+        postings: (t.postings ?? []).map((p) => ({ account: String(p.account ?? ""), amount: p.amount == null ? "" : String(p.amount) })),
+        rawText, maxAbs: 0,
+        sourceSpan: t.sourceSpan ?? null,
+        isGenerated: !!t.isGenerated,
+        isModified: !!t.isModified,
+        editable: t.editable !== false, blockedReason: t.blockedReason ?? null, source: t.source ?? null,
+      };
+    }).map((t) => ({ ...t, maxAbs: txnMaxAbs(t) }));
 
     async function refreshData() {
       if (!isJournal()) return;
@@ -178,10 +194,11 @@ export default {
       try { await host.engine.whenReady(); }
       catch (err) { if (mine === token) { loadState = "engine-error"; loadError = err.message; drawState(); settleLoad(); } return; }
       const snapshot = text;
-      const res = await host.engine.transactions(name(), snapshot, { forecast });
+      const snapForecast = forecast;
+      const res = await host.engine.transactions(name(), snapshot, { forecast: snapForecast });
       if (mine !== token) return;
-      if (!res.ok) { loadState = "parse-error"; loadError = res.error; txns = []; txnsText = null; byId = new Map(); drawState(); renderStatus(); settleLoad(); return; }
-      txns = decorate(res.data); txnsText = snapshot;
+      if (!res.ok) { loadState = "parse-error"; loadError = res.error; txns = []; txnsText = null; txnsForecast = null; byId = new Map(); drawState(); renderStatus(); settleLoad(); return; }
+      txns = decorate(res.data); txnsText = snapshot; txnsForecast = snapForecast;
       byId = new Map(txns.map((t) => [String(t.id), t]));
       loadState = "ok";
       drawState(); drawHeading(); drawList(); renderStatus();
@@ -229,9 +246,14 @@ export default {
      * (From after To, Min above Max) is ignored as a pair instead of silently producing an empty list.
      */
     function effectiveFilters() {
-      const f = { account: "", desc: "", from: "", to: "", min: "", max: "", ...filters };
+      const f = { account: "", desc: "", status: "", from: "", to: "", min: "", max: "", ...filters };
       const issues = [];
       for (const k of ["min", "max"]) {
+        if (filterForm?.elements?.[k]?.validity?.badInput) {
+          issues.push(`${k === "min" ? "Min" : "Max"} posting amount must be a number, 0 or more, so it isn't applied.`);
+          f[k] = "";
+          continue;
+        }
         if (!hasValue(f[k])) continue;
         const n = Number(f[k]);
         if (!Number.isFinite(n) || n < 0) { issues.push(`${k === "min" ? "Min" : "Max"} posting amount must be a number, 0 or more, so it isn't applied.`); f[k] = ""; }
@@ -249,9 +271,10 @@ export default {
       const min = hasValue(f.min) ? Number(f.min) : null;
       const max = hasValue(f.max) ? Number(f.max) : null;
       return txns.filter((t) => {
-        if (q && !compiled.test(`${t.date} ${t.description} ${t.postings.map((p) => `${p.account} ${p.amount}`).join(" ")}`)) return false;
+        if (q && !compiled.test(`${t.date} ${longDate(t.date)} ${t.code} ${t.description} ${t.postings.map((p) => `${p.account} ${p.amount}`).join(" ")} ${t.rawText}`)) return false;
         if (acc && !t.postings.some((p) => p.account.toLowerCase().includes(acc))) return false;
         if (desc && !t.description.toLowerCase().includes(desc)) return false;
+        if (f.status === "unmarked" ? t.status !== "" : (f.status && t.status !== f.status)) return false;
         if (f.from && t.date < f.from) return false;
         if (f.to && t.date > f.to) return false;
         if (min != null && t.maxAbs < min) return false;
@@ -272,9 +295,28 @@ export default {
       const needle = String(t.rawText ?? "").replace(/\r\n?/g, "\n").trim();
       if (!needle) return null;
       const normText = text.replace(/\r\n?/g, "\n");
-      const idx = normText.indexOf(needle);
-      if (idx < 0) return null;
-      const startLine = normText.slice(0, idx).split("\n").length;
+      // Count how many earlier own transactions share this exact rawText so duplicates jump to their own copy.
+      let wantOccurrence = 0;
+      for (const other of txns) {
+        if (other === t) break;
+        if (isOwnTxn(other) && String(other.rawText ?? "").replace(/\r\n?/g, "\n").trim() === needle) wantOccurrence++;
+      }
+      let searchFrom = 0, seen = 0, found = -1;
+      while (searchFrom <= normText.length) {
+        const idx = normText.indexOf(needle, searchFrom);
+        if (idx < 0) break;
+        const atStart = idx === 0 || normText[idx - 1] === "\n";
+        const afterIdx = idx + needle.length;
+        const atEnd = afterIdx === normText.length || normText[afterIdx] === "\n";
+        if (atStart && atEnd) {
+          found = idx;
+          if (seen === wantOccurrence) break;
+          seen++;
+        }
+        searchFrom = idx + 1;
+      }
+      if (found < 0) return null;
+      const startLine = normText.slice(0, found).split("\n").length;
       return { startLine, endLine: startLine + needle.split("\n").length - 1 };
     };
 
@@ -293,12 +335,31 @@ export default {
       }, icon(iconName), h("span", {}, label));
     }
 
+    function rowMenu(anchor, t) {
+      const items = [
+        { label: "Duplicate transaction…", onSelect: () => duplicateTxn(t) },
+      ];
+      if (findRawSpan(t)) {
+        items.push({ label: "Show in Raw view", onSelect: () => showTxnInRaw(t) });
+      }
+      host.dialogs.menu(anchor, items);
+    }
+
     function txnRow(t) {
       const isSel = selected.has(t.id);
       const note = !t.editable ? lockLabel(t) : null;
       const blocked = !t.editable ? (t.blockedReason ?? "Can't be changed here") : "";
       const long = longDate(t.date), parts = fmtDayParts(t.date);
-      const hasRaw = !!findRawSpan(t);
+      const statusBadge = t.status === "*"
+        ? h("span", { class: "txn__status txn__status--cleared", title: "Cleared (*)", "aria-label": "Cleared" }, "*")
+        : t.status === "!"
+          ? h("span", { class: "txn__status txn__status--pending", title: "Pending (!)", "aria-label": "Pending" }, "!")
+          : null;
+      const sourceFile = !t.editable && t.source && t.source !== "input" ? resolveWorkspaceFile(t.source, host) : null;
+      const noteNode = !note ? null
+        : sourceFile
+          ? h("span", { class: "txn__note", title: blocked }, "From ", fileLinkEl(sourceFile, host, { className: "txn__source-link", stopPropagation: true }))
+          : h("span", { class: "txn__note", title: blocked }, note);
       return h("article", { class: `txn${isSel ? " is-selected" : ""}${t.editable ? "" : " is-locked"}`, dataset: { id: t.id } },
         selectMode && h("label", { class: "txn__select" },
           h("input", {
@@ -306,15 +367,20 @@ export default {
             title: t.editable ? null : t.blockedReason,
             "aria-label": `Select ${t.description || "transaction"} on ${fmtDate(t.date)}`
           })),
-        h("time", { class: "txn__date", datetime: t.date, title: long },
+        h("time", { class: "txn__date", datetime: t.date, title: t.date2 ? `${long} (secondary: ${longDate(t.date2)})` : long },
           h("span", { class: "txn__day", "aria-hidden": "true" }, parts.day),
           h("span", { class: "txn__wd", "aria-hidden": "true" }, parts.weekday),
           h("span", { class: "sr-only" }, long)),
         h("div", { class: "txn__main" },
           h("div", { class: "txn__head" },
-            h("div", { class: `txn__desc${t.description ? "" : " is-empty"}` }, t.description || "(no description)",
-              note && h("span", { class: "txn__note", title: blocked }, note),
+            h("div", { class: `txn__desc${t.description ? "" : " is-empty"}` },
+              statusBadge,
+              t.code && h("span", { class: "txn__code", title: `Code: ${t.code}` }, `(${t.code})`),
+              t.description || "(no description)",
+              t.date2 && h("span", { class: "txn__date2", title: `Secondary date: ${longDate(t.date2)}` }, `=${fmtDate(t.date2)}`),
+              noteNode,
               note && h("span", { class: "sr-only" }, `. ${blocked}`))),
+          t.comment && h("div", { class: "txn__comment" }, t.comment),
           h("ul", { class: "txn__postings" }, ...t.postings.map((p) =>
             h("li", { class: "txn__posting" },
               h("span", { class: "txn__account" }, p.account),
@@ -323,14 +389,22 @@ export default {
           h("div", { class: "row-ctl" },
             actionBtn("Edit", "edit", "edit", t, editTxn),
             actionBtn("Delete", "trash", "delete", t, deleteTxn),
-            hasRaw ? actionBtn("Raw", "file", "aux", t, showTxnInRaw, { allowLocked: true }) : null)));
+            h("button", {
+              class: "row-ctl__btn row-ctl__btn--aux", type: "button", title: "More actions",
+              "aria-label": `More actions for ${t.description || "transaction"}`, "aria-haspopup": "menu",
+              onclick: (e) => rowMenu(e.currentTarget, t),
+            }, icon("dots"), h("span", {}, "More")))));
     }
 
     function drawChips() {
       const chips = slot("chips");
       const { f: eff } = effectiveFilters();
       const items = [];
-      for (const [k, label] of Object.entries(FILTER_LABELS)) if (eff[k]) items.push([label, k === "from" || k === "to" ? fmtDate(eff[k]) : eff[k], `Remove the ${label} filter`, () => { filters[k] = ""; syncFilterForm(); drawFilterIssues(); drawList(); }]);
+      for (const [k, label] of Object.entries(FILTER_LABELS)) {
+        if (!eff[k]) continue;
+        const display = k === "from" || k === "to" ? fmtDate(eff[k]) : k === "status" ? (STATUS_FILTER_TEXT[eff[k]] ?? eff[k]) : eff[k];
+        items.push([label, display, `Remove the ${label} filter`, () => { filters[k] = ""; syncFilterForm(); drawFilterIssues(); drawList(); }]);
+      }
       if (query.trim()) items.push(["Search", query.trim(), "Clear the search", () => { clearSearch(); }]);
       if (sort !== DEFAULT_SORT) items.push(["Sort", SORT_LABELS[sort], "Reset the sort order", () => { setSort(DEFAULT_SORT); }]);
       chips.hidden = !items.length;
@@ -401,7 +475,7 @@ export default {
           if (t.date !== lastDate) {
             const n = counts.get(t.date);
             day = h("section", { class: "day" },
-              h("h3", { class: "day__pill" }, longDate(t.date),
+              h("h2", { class: "day__pill" }, longDate(t.date),
                 h("span", { class: "day__count" }, `${n} ${n === 1 ? "transaction" : "transactions"}`)));
             frag.append(day); lastDate = t.date;
           }
@@ -412,6 +486,7 @@ export default {
       }
       list.append(frag);
       updateSelectionUI();
+      paintSearchCount();
     }
 
     /* ---------------------------------------------------------- selection */
@@ -464,7 +539,7 @@ export default {
     }
 
     /** Can the Add transaction dialog open right now? (Rendered journal, read from the current text, nothing in flight.) */
-    const canAdd = () => isJournal() && mode === "rendered" && loadState === "ok" && txnsText === text && !busy;
+    const canAdd = () => isJournal() && mode === "rendered" && txnsFresh() && !busy;
 
     /** Every label, count and disabled state below is derived from the real selection; nothing is static. */
     function updateSelectionUI() {
@@ -490,7 +565,7 @@ export default {
       $("[data-act=bar-delete]").disabled = busy || sel === 0;
       syncPinnedTop();
 
-      $("[data-act=add-txn]", bar).disabled = !canAdd();
+      for (const btn of bar.querySelectorAll("[data-act=add-txn]")) btn.disabled = !canAdd();
       const toggle = $("[data-act=toggle-select]", bar);
       toggle.setAttribute("aria-pressed", String(selectMode));
       toggle.textContent = selectMode ? "Exit selection mode" : "Select transactions";
@@ -542,9 +617,15 @@ export default {
     /* --------------------------------------------------------- mutations */
     async function commit(newText) {
       if (!host.files.exists(name())) { host.notify(`"${name()}" no longer exists.`, "error"); return false; }
-      try { host.files.write(name(), newText); }
-      catch (err) { host.notify(err.message, "error"); return false; }
+      const prevSaved = savedText, prevText = text;
+      refreshSoon.cancel();
+      // Update savedText BEFORE files.write() so the synchronous files.on("changed") listener doesn't queue a duplicate refresh.
       savedText = text = newText;
+      try { host.files.write(name(), newText); }
+      catch (err) {
+        savedText = prevSaved; text = prevText;
+        host.notify(err.message, "error"); return false;
+      }
       ta.value = text;
       markDirty();
       renderStatus();
@@ -553,69 +634,140 @@ export default {
     }
 
     async function guardFresh() {
-      if (loadState === "ok" && txnsText === text) return true;
+      if (txnsFresh()) return true;
       host.notify("Still reading the journal. Try again in a moment.", "info");
       return false;
     }
 
-    async function addTxn() {
-      if (!(await guardFresh())) return;
-      const snap = text;
+    function dialogContext() {
+      const commodities = extractJournalCommodities(txns, host.settings.get("defaultCommodity"));
+      const descriptions = [];
+      const seen = new Set();
+      for (let i = txns.length - 1; i >= 0; i--) {
+        const d = String(txns[i].description ?? "").trim();
+        if (!d) continue;
+        const k = d.toLowerCase();
+        if (!seen.has(k)) { seen.add(k); descriptions.push(d); }
+      }
+      return { commodities, descriptions };
+    }
+
+    function revealById(id) {
+      if (id == null) return;
+      const row = slot("list").querySelector(`.txn[data-id="${CSS.escape(String(id))}"]`);
+      if (row) revealElement(row);
+    }
+
+    async function addTxn({ duplicateFrom = null } = {}) {
+      if (busy || !(await guardFresh())) return;
+      let snap = text;
+      let snapForecast = forecast;
+      let lastAddedId = null;
+      const { commodities, descriptions } = dialogContext();
       await host.dialogs.openTemplate("dialogs/add-transaction.html", {
-        controller: "dialogs/add-transaction.js", wide: true, label: "Add transaction",
+        controller: "dialogs/add-transaction.js", wide: true, label: duplicateFrom ? "Duplicate transaction" : "Add transaction",
         params: {
-          accounts: host.engine.accounts(text, { forecast }), defaultCommodity: host.settings.get("defaultCommodity"),
+          ...(duplicateFrom ? { txn: duplicateFrom, duplicate: true } : { draftKey: `add:${name()}` }),
+          accounts: host.engine.accounts(text, { forecast }),
+          defaultCommodity: host.settings.get("defaultCommodity"),
+          numberGrouping: host.settings.get("numberGrouping"),
+          commodities,
+          descriptions,
           submit: async (txnText) => {
-            if (text !== snap || txnsText !== snap) return "The journal changed while the dialog was open. Close it and try again.";
-            const res = await host.engine.addTransaction(text, txnText, { forecast });
-            if (!res.ok) return res.error;
-            if (!(await commit(res.text))) return "Couldn't save the file.";
+            if (text !== snap || txnsText !== snap || forecast !== snapForecast || txnsForecast !== snapForecast) {
+              return { error: "The journal changed while the dialog was open. Close it and try again.", fromEngine: false };
+            }
+            const prevOwn = txns.filter(isOwnTxn);
+            const prevIds = new Set(prevOwn.map((x) => x.id));
+            const res = await host.engine.addTransaction(snap, txnText, { forecast: snapForecast });
+            if (!res.ok) return { error: res.error, fromEngine: true };
+            if (text !== snap || forecast !== snapForecast) {
+              return { error: "The journal changed while checking the transaction. Close the dialog and try again.", fromEngine: false };
+            }
+            if (!(await commit(res.text))) return { error: "Couldn't save the file.", fromEngine: false };
+            snap = text;
+            snapForecast = forecast;
+            const ownNow = txns.filter(isOwnTxn);
+            const added = ownNow.find((x) => !prevIds.has(x.id)) ?? ownNow[ownNow.length - 1] ?? txns[txns.length - 1];
+            if (added) lastAddedId = added.id;
             host.notify("Transaction added", "ok");
             if (res.warnings?.length) host.notify(res.warnings.join(" "), "info");
             return null;
           },
         },
       });
+      if (!disposed && lastAddedId != null) revealById(lastAddedId);
     }
 
+    const duplicateTxn = (t) => addTxn({ duplicateFrom: t });
+
     async function editTxn(t) {
-      if (!(await guardFresh())) return;
+      if (busy || !(await guardFresh())) return;
       const snap = text;
+      const snapForecast = forecast;
+      let revealedId = null;
+      const { commodities, descriptions } = dialogContext();
       await host.dialogs.openTemplate("dialogs/add-transaction.html", {
         controller: "dialogs/add-transaction.js", wide: true, label: "Edit transaction",
         params: {
-          txn: t, accounts: host.engine.accounts(text, { forecast }), defaultCommodity: host.settings.get("defaultCommodity"),
+          txn: t,
+          accounts: host.engine.accounts(text, { forecast }),
+          defaultCommodity: host.settings.get("defaultCommodity"),
+          numberGrouping: host.settings.get("numberGrouping"),
+          commodities,
+          descriptions,
           submit: async (txnText) => {
-            if (text !== snap || txnsText !== snap) return "The journal changed while you were editing. Close this dialog and open the transaction again.";
-            const res = await host.engine.updateTransaction(text, t.id, txnText, { forecast });
-            if (!res.ok) return res.error;
-            if (!(await commit(res.text))) return "Couldn't save the file.";
+            if (text !== snap || txnsText !== snap || forecast !== snapForecast || txnsForecast !== snapForecast) {
+              return { error: "The journal changed while you were editing. Close this dialog and open the transaction again.", fromEngine: false };
+            }
+            const res = await host.engine.updateTransaction(snap, t.id, txnText, { forecast: snapForecast });
+            if (!res.ok) return { error: res.error, fromEngine: true };
+            if (text !== snap || forecast !== snapForecast) {
+              return { error: "The journal changed while saving. Close this dialog and open the transaction again.", fromEngine: false };
+            }
+            if (!(await commit(res.text))) return { error: "Couldn't save the file.", fromEngine: false };
+            revealedId = byId.has(String(t.id)) ? t.id : null;
             host.notify("Transaction updated", "ok");
             if (res.warnings?.length) host.notify(res.warnings.join(" "), "info");
             return null;
           },
         },
       });
+      if (!disposed && revealedId != null) revealById(revealedId);
     }
 
     async function deleteTxn(t) {
-      if (!(await guardFresh())) return;
+      if (busy || !(await guardFresh())) return;
       const snap = text;
+      const snapForecast = forecast;
       const ok = await host.dialogs.confirm({
         title: "Delete this transaction?", message: `“${t.description || "(no description)"}” on ${fmtDate(t.date)} will be removed from the file.`,
         confirmLabel: "Delete", danger: true,
       });
       if (!ok) return;
-      if (text !== snap || txnsText !== snap) { host.notify("The journal changed while you were deciding. Try again.", "error"); return; }
-      const res = await host.engine.deleteTransaction(text, t.id, { forecast });
-      if (!res.ok) { host.notify(`Couldn't delete it: ${res.error}`, "error"); return; }
-      if (!(await commit(res.text))) return;
-      host.notify("Transaction deleted", "ok");
+      if (busy || text !== snap || txnsText !== snap || forecast !== snapForecast || txnsForecast !== snapForecast) {
+        host.notify("The journal changed while you were deciding. Try again.", "error"); return;
+      }
+      busy = true; updateSelectionUI();
+      try {
+        const res = await host.engine.deleteTransaction(snap, t.id, { forecast: snapForecast });
+        if (!res.ok) { host.notify(`Couldn't delete it: ${res.error}`, "error"); return; }
+        if (text !== snap || forecast !== snapForecast) {
+          host.notify("The journal changed while deleting. Nothing was saved.", "error"); return;
+        }
+        if (!(await commit(res.text))) return;
+        host.notify("Transaction deleted", "ok");
+      } finally {
+        busy = false;
+        updateSelectionUI();
+      }
     }
 
     /** One confirmation, ONE engine operation, one save, one refresh, one notification. */
     async function deleteSelected() {
       if (busy || !(await guardFresh())) return;
+      const snap = text;
+      const snapForecast = forecast;
       const targets = visibleSelected();                                  // only what the list shows
       if (!targets.length) { host.notify("Nothing is selected in the current list.", "info"); return; }
       if (targets.some((t) => !t.editable)) { host.notify("Some selected transactions can't be deleted here.", "error"); return; }
@@ -628,15 +780,24 @@ export default {
         confirmLabel: `Delete ${n}`, danger: true,
       });
       if (!ok) return;                                                    // cancelled: nothing changed
-      if (txnsText !== text) { host.notify("The journal changed while you were deciding. Select again.", "error"); return; }
+      if (text !== snap || txnsText !== snap || forecast !== snapForecast || txnsForecast !== snapForecast) {
+        host.notify("The journal changed while you were deciding. Select again.", "error"); return;
+      }
       busy = true; updateSelectionUI();
-      const res = await host.engine.deleteTransactions(text, targets.map((t) => t.id), { forecast });
-      busy = false;
-      if (!res.ok) { host.notify(`Couldn't delete the selected transactions: ${res.error}`, "error"); updateSelectionUI(); return; }   // saved journal untouched
-      if (!(await commit(res.text))) return;                              // save failed: commit already said so
-      selectMode = false;
-      drawList();
-      host.notify(`${res.deleted ?? n} ${(res.deleted ?? n) === 1 ? "transaction" : "transactions"} deleted`, "ok");
+      try {
+        const res = await host.engine.deleteTransactions(snap, targets.map((t) => t.id), { forecast: snapForecast });
+        if (!res.ok) { host.notify(`Couldn't delete the selected transactions: ${res.error}`, "error"); return; }   // saved journal untouched
+        if (text !== snap || forecast !== snapForecast) {
+          host.notify("The journal changed while deleting. Nothing was saved.", "error"); return;
+        }
+        if (!(await commit(res.text))) return;                              // save failed: commit already said so
+        selectMode = false;
+        drawList();
+        host.notify(`${res.deleted ?? n} ${(res.deleted ?? n) === 1 ? "transaction" : "transactions"} deleted`, "ok");
+      } finally {
+        busy = false;
+        updateSelectionUI();
+      }
     }
 
     /* ------------------------------------------------------ search / filters */
@@ -657,6 +818,8 @@ export default {
     /** The line under the field: a match count, or why the pattern is not usable (it then matches nothing). */
     function paintSearchCount() {
       const el = $("[data-slot=search-count]", bar);
+      const searchBtn = $("[data-menu=search] .menubar__btn", bar);
+      if (searchBtn) searchBtn.dataset.active = String(!!query.trim());
       if (!query.trim()) { el.textContent = ""; return; }
       if (!compiled.ok) { el.textContent = `Invalid pattern: ${compiled.error}`; return; }
       if (mode === "rendered") el.textContent = loadState === "ok" ? `${shownRows.length} matching transactions` : "";
@@ -673,9 +836,10 @@ export default {
     searchInput.addEventListener("keydown", (e) => {
       if (e.key !== "Enter") return;
       e.preventDefault();
+      runSearch.cancel();
       rememberSearch(searchInput.value.trim());
       if (mode === "raw") { applySearch(); findNext(e.shiftKey ? -1 : 1); }
-      else menu.close({ restoreFocus: true });
+      else { applySearch(); menu.close({ restoreFocus: true }); }
     });
     // Match case / whole word / regex: one compiled query serves both the list and the raw editor.
     const findButtons = { caseSensitive: $("[name=findCase]", bar), wholeWord: $("[name=findWord]", bar), regexp: $("[name=findRegexp]", bar) };
@@ -750,10 +914,36 @@ export default {
     for (const r of sortRadios) r.addEventListener("change", () => { if (r.checked) setSort(r.value); });
 
     /* ------------------------------------------------------------- reports */
-    function runReport(type) {
-      const q = $("[name=query]", bar).value.trim();
+    async function runReport(type) {
+      let q = $("[name=query]", bar).value.trim();
+      const interval = $("[name=interval]", bar)?.value ?? "";
+      const rawDepth = $("[name=depth]", bar)?.value?.trim() ?? "";
       menu.close();
-      host.reports.run(type, { file: name(), text, query: q, forecast });
+
+      if (type === "aregister" && !q) {
+        const firstAsset = txns.flatMap((t) => t.postings).map((p) => p.account).find((a) => /^assets:/i.test(a))
+          ?? txns[0]?.postings?.[0]?.account ?? "";
+        const picked = await host.dialogs.prompt({
+          title: "Account register",
+          label: "Account name or pattern",
+          value: firstAsset,
+          placeholder: "e.g. assets:bank",
+          confirmLabel: "Run report",
+          validate: (v) => (String(v ?? "").trim() ? null : "Enter an account name or query."),
+        });
+        if (picked == null) return;
+        q = picked.trim();
+      }
+
+      const options = {};
+      if (interval) options.interval = interval;
+      if (rawDepth) {
+        const d = Number(rawDepth);
+        if (Number.isInteger(d) && d >= 1 && d <= 20) options.depth = d;
+      }
+      if (type === "chart") options.chartReport = "balance";
+      const hasOpts = Object.keys(options).length > 0;
+      host.reports.run(type, { file: name(), text, query: q, forecast, ...(hasOpts ? { options } : {}) });
     }
     bar.addEventListener("click", (e) => {
       const rep = e.target.closest("[data-report]");
@@ -782,21 +972,23 @@ export default {
       if (mode === "raw") setSelectMode(false);                 // the list is hidden: selection mode would be invisible
       if (searchInput.value) searchInput.dispatchEvent(new Event("input"));
       menu.close();
-      if (mode === "rendered") { if (txnsText !== text || loadState !== "ok") refreshData(); drawList(); }
-      else { ta.value = text; showEditor(); updatePos(); }
+      if (mode === "rendered") { if (!txnsFresh()) refreshData(); drawList(); }
+      else { ta.value = text; showEditor(); updatePos(); countRaw(); paintSearchCount(); }
       renderStatus();
       updateSelectionUI();
     }
     for (const r of bar.querySelectorAll("[name=view]")) r.addEventListener("change", () => { if (r.checked) setMode(r.value); });
-    const rendereredRadio = $("[name=view][value=rendered]", bar);
+    const renderedRadio = $("[name=view][value=rendered]", bar);
     if (!isJournal()) {
-      rendereredRadio.disabled = true;
+      renderedRadio.disabled = true;
       for (const el of bar.querySelectorAll("[data-needs=journal]")) el.disabled = true;
       bar.querySelector("[data-slot=view-shortcut]")?.remove();
+      const rawDl = bar.querySelector("[data-slot=raw-download-group]");
+      if (rawDl) rawDl.hidden = false;
       const viewBtn = bar.querySelector('[data-menu="view"] > .menubar__btn');
       if (viewBtn) {
         viewBtn.removeAttribute("data-shortcut-title");
-        viewBtn.title = "Raw text only";
+        viewBtn.title = "View and download";
       }
     }
 
@@ -805,10 +997,12 @@ export default {
     async function revealRawLine(line, endLine = line) {
       setMode("raw");
       await new Promise((resolve) => requestAnimationFrame(resolve));       // the editor measures 0 until its pane is laid out
-      const lines = splitLines(text);
-      const first = lines[line - 1], last = lines[Math.min(endLine, lines.length) - 1];
-      if (!first || !last) return { ok: false, reason: "missing", message: `Line ${line} is no longer in this file.` };
-      editor.refresh(); editor.setSelection(first.start, last.end); editor.focus(); updatePos();
+      if (disposed) return { ok: false, reason: "unavailable", message: "This file was closed." };
+      const doc = editor.view.state.doc;
+      if (line < 1 || line > doc.lines) return { ok: false, reason: "missing", message: `Line ${line} is no longer in this file.` };
+      const first = doc.line(line);
+      const last = doc.line(Math.min(Math.max(line, endLine), doc.lines));
+      editor.refresh(); editor.setSelection(first.from, last.to); editor.focus(); updatePos();
       return { ok: true, raw: true };
     }
 
@@ -823,8 +1017,8 @@ export default {
       }
       if (!isJournal()) return loc.line ? revealRawLine(loc.line, loc.endLine ?? loc.line) : { ok: false, reason: "unsupported", message: "This file can't show a single record." };
       if (mode !== "rendered") setMode("rendered");
-      while (loadState === "loading" || loadState === "idle" || (loadState === "ok" && txnsText !== text)) {
-        if (loadState === "idle" || (loadState === "ok" && txnsText !== text)) refreshData();
+      while (loadState === "loading" || loadState === "idle" || (loadState === "ok" && !txnsFresh())) {
+        if (loadState === "idle" || (loadState === "ok" && !txnsFresh())) refreshData();
         await whenSettled();
         if (disposed) return { ok: false, reason: "unavailable", message: "This file was closed." };
         if (loc.rev !== textRev(text)) return { ok: false, reason: "stale", message: "This file changed while it was opening." };
@@ -832,10 +1026,11 @@ export default {
       if (loadState !== "ok") {
         return loc.line ? revealRawLine(loc.line, loc.endLine ?? loc.line) : { ok: false, reason: "unreadable", message: `hledger couldn't read this journal, so it can't show the transaction: ${loadError}` };
       }
-      runSearch.flush();                                                 // mounting scheduled a debounced redraw: take it now, so no second render replaces the rows once one is revealed
+      runSearch.flushIfPending();
+      applyFilterSoon.flushIfPending();
       let t = byId.get(String(loc.id));
-      if (!t || !t.editable || journalMatchKey(t) !== loc.match.key) {   // ids belong to one engine read (e.g. forecasts shift them): re-find by content
-        const same = txns.filter((x) => (!x.source || x.source === "input") && !x.isGenerated && x.editable !== false && !/forecast/i.test(x.blockedReason ?? "") && journalMatchKey(x) === loc.match.key);
+      if (!t || !isOwnTxn(t) || journalMatchKey(t) !== loc.match.key) {   // ids belong to one engine read (e.g. forecasts shift them): re-find by content
+        const same = txns.filter((x) => isOwnTxn(x) && !/forecast/i.test(x.blockedReason ?? "") && journalMatchKey(x) === loc.match.key);
         if (same.length !== loc.match.total) return { ok: false, reason: same.length ? "ambiguous" : "missing", message: "This view can't tell which transaction you meant (turn off forecast transactions, or open the file in Raw view)." };
         t = same[Math.min(loc.match.ordinal, same.length - 1)];
       }
@@ -851,6 +1046,7 @@ export default {
     }
 
     /* --------------------------------------------------------------- wiring */
+    const INCLUDE_RE = /^[ \t]*!?include[ \t]/m;
     const offs = [
       host.files.on("changed", (ev) => {
         if (ev.kind === "rename" && ev.name === name()) drawHeading();
@@ -860,7 +1056,13 @@ export default {
             savedText = text = f.content; ta.value = text;
             selected.clear(); anchorId = null; updateSelectionUI();   // ids from the old text must never be acted on
             if (mode === "rendered") refreshSoon();
+            else if (query.trim()) { countRaw(); paintSearchCount(); }
           }
+        }
+        // If another file changed and this journal uses `include`, re-read so included transactions stay fresh.
+        if (ev.kind !== "meta" && ev.name !== name() && isJournal() && INCLUDE_RE.test(text)) {
+          txnsText = null;
+          if (mode === "rendered") refreshSoon();
         }
         renderStatus();
       }),
@@ -906,6 +1108,8 @@ export default {
       canToggleView: () => isJournal(),
       toggleView() { if (!isJournal()) return; setMode(mode === "rendered" ? "raw" : "rendered"); },
       onShow() { syncMenuUI(); showEditor(); if (mode === "raw") { editor.focus(); updatePos(); } },
+      onHide() { menu.close(); },
+      getText: () => text,
       save,
       flush: flushNow,
       reloadFromStore,
@@ -913,7 +1117,7 @@ export default {
       dispose() {
         disposed = true; settleLoad();
         if (host.settings.get("autoSave") && host.files.exists(name())) autosave.flush(); else autosave.cancel();
-        offs.forEach((off) => off()); menu.dispose(); rowSwipe.dispose(); resizeWatch?.disconnect(); editor.destroy(); refreshSoon.cancel(); runSearch.cancel(); token++;
+        offs.forEach((off) => off()); menu.dispose(); rowSwipe.dispose(); resizeWatch?.disconnect(); editor.destroy(); refreshSoon.cancel(); runSearch.cancel(); applyFilterSoon.cancel(); token++;
       },
     };
   },

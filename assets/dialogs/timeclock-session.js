@@ -1,8 +1,8 @@
 /* dialogs/timeclock-session.js — controller for timeclock-session.html.
  *
  * params:
- *   mode       "in" (clock in) | "add" (a completed session) | "edit"
- *   session    the parsed session being edited (edit only)
+ *   mode       "in" (clock in) | "add" (a completed session) | "edit" | "duplicate"
+ *   session    the parsed session being edited or duplicated (edit / duplicate)
  *   accounts   string[] for autocomplete
  *   submit(v)  async; v = { account, description, start: {date, time}, end: {date, time} | null }.
  *              Resolves null on success or an error message to show inline. The viewer applies it through TimeSession.
@@ -21,6 +21,7 @@ import {
 const COPY = {
   in: { title: "Clock in", subtitle: "Starts a session at the time below. Change the date or time to record a start in the past.", submit: "Clock in", busy: "Clocking in…" },
   add: { title: "Add a past session", subtitle: "Records a finished session: a clock-in and a clock-out for the same account.", submit: "Add session", busy: "Adding…" },
+  duplicate: { title: "Duplicate session", subtitle: "Prefilled from the selected session. Adjust the date, time, or details before adding.", submit: "Add session", busy: "Adding…" },
   edit: { title: "Edit session", subtitle: "Only the parts you change are rewritten; everything else on its lines stays as it is.", submit: "Save changes", busy: "Saving…" },
 };
 
@@ -31,7 +32,7 @@ export function mount({ root, params, close }) {
   const f = form.elements;
   const copy = COPY[mode];
   const open = mode === "edit" && session.status === "open";        // a running session has no end to edit
-  const hasEnd = mode === "add" || (mode === "edit" && !!session.end);
+  const hasEnd = mode === "add" || mode === "duplicate" || (mode === "edit" && !!session.end);
 
   slot("title").textContent = copy.title;
   slot("subtitle").textContent = copy.subtitle;
@@ -45,6 +46,14 @@ export function mount({ root, params, close }) {
     f.account.value = session.account; f.description.value = session.description;
     f.sd.value = session.start.date; f.st.value = clockText(session.start.secondsOfDay);
     if (hasEnd) { f.ed.value = session.end.date; f.et.value = clockText(session.end.secondsOfDay); }
+  } else if (mode === "duplicate" && session) {
+    f.account.value = session.account ?? "";
+    f.description.value = session.description ?? "";
+    const dur = session.status === "closed" && Number.isFinite(session.durationSeconds) && session.durationSeconds >= 0
+      ? session.durationSeconds
+      : 3600;
+    const s = shiftNow(-dur, n);
+    f.sd.value = s.date; f.st.value = s.time; f.ed.value = n.date; f.et.value = n.time;
   } else if (mode === "add") {
     const s = shiftNow(-3600, n);
     f.sd.value = s.date; f.st.value = s.time; f.ed.value = n.date; f.et.value = n.time;
@@ -73,6 +82,7 @@ export function mount({ root, params, close }) {
     if (now) {
       const t = localNow();
       if (now === "start") { f.sd.value = t.date; f.st.value = t.time; } else { f.ed.value = t.date; f.et.value = t.time; }
+      ui?.clear();
       refreshSummary();
     }
   });
@@ -116,7 +126,7 @@ export function mount({ root, params, close }) {
   form.addEventListener("change", refreshSummary);
   refreshSummary();
 
-  bindDialog({
+  const ui = bindDialog({
     root, close, busyLabel: copy.busy,
     run: async () => {
       const { v, issues } = read();

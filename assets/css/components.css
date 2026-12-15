@@ -14,6 +14,7 @@
   transition: background .12s, border-color .12s;
 }
 .btn:hover:not(:disabled) { background: var(--hover); border-color: var(--text-faint); }
+.btn:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 .btn--primary { background: var(--primary); border-color: var(--primary); color: var(--primary-contrast); }
 .btn--primary:hover:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover); }
 .btn--danger { color: var(--danger); }
@@ -26,6 +27,19 @@
 
 .link-btn { color: var(--text); text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--border-strong); }
 .link-btn:hover { text-decoration-color: currentColor; }
+
+.file-link {
+  display: inline-flex; align-items: center; gap: .32rem;
+  max-width: 100%; padding: 0; border-radius: 3px;
+  font: inherit; color: inherit; text-align: left;
+  text-decoration: underline; text-underline-offset: 2px;
+  text-decoration-color: var(--border-strong);
+  cursor: pointer;
+}
+.file-link:hover { color: var(--text); text-decoration-color: currentColor; }
+.file-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.file-link__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-link .file-icon, .file-link .file-icon-fallback { width: .95em; height: .95em; flex: none; vertical-align: 0; }
 
 /* segmented control */
 .seg { display: inline-flex; padding: 2px; gap: 2px; background: var(--selected); border-radius: var(--radius); }
@@ -162,13 +176,14 @@ dialog.dialog::backdrop { background: rgba(10, 12, 18, .5); }
 .dialog__actions { display: flex; justify-content: flex-end; gap: .5rem; padding: .9rem 1.4rem 1.2rem; }
 
 /* ---------- toasts ---------- */
-.toast-stack { position: fixed; right: 1rem; bottom: 2.4rem; display: flex; flex-direction: column; gap: .5rem; align-items: flex-end; }
+.toast-stack { position: fixed; right: 1rem; bottom: 2.4rem; display: flex; flex-direction: column; gap: .5rem; align-items: flex-end; pointer-events: none; }
 .toast {
   max-width: 24rem; padding: .6rem .9rem; border-radius: var(--radius-sm);
   background: var(--text); color: var(--bg); box-shadow: var(--shadow);
-  font-family: var(--font-read);
+  font-family: var(--font-read); pointer-events: auto;
 }
-.toast--ok { background: var(--text); }
+.toast--warn { background: var(--warn); color: #fff; }
+html.dark-mode .toast--warn { color: #1a1406; }
 .toast--error { background: var(--danger); color: #fff; }
 html.dark-mode .toast--error { color: #1a0b0a; }
 
@@ -177,6 +192,8 @@ html.dark-mode .toast--error { color: #1a0b0a; }
    ========================================================================== */
 .rv-empty { font-family: var(--font-read); color: var(--text-muted); text-align: center; padding: 1.2rem 0; }
 .rv-text { margin: 0; padding: .7rem .85rem; max-height: 32rem; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); font-family: var(--font-raw); font-size: .9rem; line-height: 1.5; font-variant-numeric: tabular-nums; white-space: pre; }
+.rv-svg { overflow: auto; padding: .75rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }
+.rv-svg svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
 
 .rv-table-wrap { overflow: auto; max-height: 34rem; border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .rv-table { border-collapse: separate; border-spacing: 0; width: 100%; font-family: var(--font-read); font-size: .88rem; }
@@ -186,6 +203,23 @@ html.dark-mode .toast--error { color: #1a0b0a; }
 .rv-table tbody tr:hover td { background: var(--hover); }
 .rv-table .is-num { text-align: right; font-variant-numeric: tabular-nums; }
 .rv-table .is-neg { color: var(--neg); }
+.rv-table__section td {
+  background: var(--surface-2);
+  border-top: 1px solid var(--border-strong);
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-ui);
+  font-size: .74rem;
+  font-weight: 700;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.rv-table__section:hover td { background: var(--surface-2); }
+.rv-table__subtotal td {
+  background: color-mix(in srgb, var(--surface-2) 70%, var(--surface));
+  border-top: 1px solid var(--border-strong);
+  font-weight: 650;
+}
 
 .rv-table tfoot td { position: sticky; bottom: 0; padding: .52rem .8rem; background: var(--surface-2); border-top: 1px solid var(--border-strong); font-weight: 650; }
 .rv-block { display: flex; flex-direction: column; gap: .65rem; }
@@ -379,10 +413,24 @@ html.dark-mode .toast--error { color: #1a0b0a; }
 
 /* ---- Reveal: the record Activity just took you to (see js/shell/reveal.js) ---- */
 .is-revealed {
-  outline: 2px solid var(--text);
+  position: relative;
+  outline: 2px solid transparent;
   outline-offset: -2px;
   background: var(--selected);
   animation: reveal-flash 3.2s ease-out;
+}
+.is-revealed:focus-visible { outline: 2px solid transparent; }
+.is-revealed::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 2px var(--text);
+  pointer-events: none;
+  z-index: 2;
+}
+@media (forced-colors: active) {
+  .is-revealed { outline-color: Highlight; }
 }
 @keyframes reveal-flash {
   0%, 35% { background: var(--accent-soft); }

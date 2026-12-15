@@ -16,7 +16,7 @@
     margin-top: .85rem; padding-top: .85rem; border-top: 1px solid var(--border);
     font-family: var(--font-read); font-size: .88rem;
   }
-  .gs-repo-bar .icon-github { width: .95rem; height: .95rem; color: var(--text-muted); }
+  .gs-repo-bar .icon--github { width: .95rem; height: .95rem; color: var(--text-muted); }
   .gs-repo-link { color: var(--text); font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }
   .gs-repo-link:hover { color: var(--accent); text-decoration: underline; }
   .gs-meta-pill {
@@ -136,7 +136,7 @@
     </div>
 
     <div class="gs-repo-bar" data-slot="gh-repo-bar" hidden>
-      <span class="icon-github" aria-hidden="true"></span>
+      <span class="icon icon--github" aria-hidden="true"></span>
       <a class="gs-repo-link" data-slot="gh-repo-link" target="_blank" rel="noopener noreferrer"></a>
       <span class="gs-meta-pill" data-slot="gh-branch-pill"></span>
       <span class="gs-meta-pill" data-slot="gh-folder-pill" hidden></span>
@@ -179,6 +179,17 @@
         <button class="btn btn--primary btn--small" type="button" data-act="restored-commit" data-slot="restored-commit-btn">Commit &amp; push now</button>
         <button class="btn btn--small" type="button" data-act="restored-dismiss">Dismiss</button>
       </div>
+    </div>
+  </section>
+
+  <section class="gs-card gs-card--info" data-slot="subfolders-card" aria-labelledby="gs-subfolders-title" hidden>
+    <h2 class="gs-card__title" id="gs-subfolders-title">Subfolders aren't synced</h2>
+    <div class="gs-status">
+      <div>
+        <div class="gs-status__main">Nested subfolders were skipped in this repository folder</div>
+        <div class="gs-status__sub">Wedger syncs files directly inside the selected folder. If your journals live in a subfolder, point Wedger directly to that folder with Change repository.</div>
+      </div>
+      <button class="btn btn--small" type="button" data-act="reconfigure-gh">Change repository</button>
     </div>
   </section>
 

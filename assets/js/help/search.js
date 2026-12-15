@@ -15,9 +15,11 @@ const STOPWORDS = new Set(("a an and are as at be by can do does for from how i 
 const FIELD_WEIGHTS = { title: 10, keywords: 8, topicTitle: 4, summary: 3, breadcrumb: 2, text: 1 };
 const MATCH_FACTOR = { exact: 1, prefix: 0.7, fuzzy: 0.45 };
 const WORD = /[\p{L}\p{N}]+/gu;
+const TOKEN_WORD = /[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu;
 
 export const normalize = (s) => String(s ?? "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
 const stripApostrophes = (s) => s.replace(/['’]/g, "");
+const collapseWs = (s) => normalize(s).replace(/\s+/g, " ").trim();
 
 /** Light English stemmer: enough to make "files"/"file", "save"/"saving", "importing"/"imported"/"import" meet. */
 export function stem(t) {
@@ -98,7 +100,7 @@ export class HelpIndex {
           p.set(d, (p.get(d) ?? 0) + weight);
         }
       }
-      doc._norm = { title: normalize(doc.title), text: normalize(`${doc.summary ?? ""} ${doc.text ?? ""}`) };
+      doc._norm = { title: collapseWs(doc.title), text: collapseWs(`${doc.summary ?? ""} ${doc.text ?? ""}`) };
     });
     this.vocab = [...this.postings.keys()].sort();
   }
@@ -160,7 +162,7 @@ export class HelpIndex {
       }
     });
 
-    const phrase = normalize(query).trim();
+    const phrase = collapseWs(query);
     const score = ([d, r]) => {
       const doc = this.docs[d];
       let s = r.score;
@@ -185,14 +187,14 @@ export class HelpIndex {
 
 /** A predicate telling whether a word (as written in the text) is one of the matched terms. */
 export function matcher(matched) {
-  return (word) => matched.has(stem(normalize(word)));
+  return (word) => matched.has(stem(stripApostrophes(normalize(word))));
 }
 
 /** [[start, end], ...] character ranges of matched words in `text`. */
 export function hitRanges(text, isHit) {
   const out = [];
-  WORD.lastIndex = 0;
-  for (let m; (m = WORD.exec(text));) if (isHit(m[0])) out.push([m.index, m.index + m[0].length]);
+  TOKEN_WORD.lastIndex = 0;
+  for (let m; (m = TOKEN_WORD.exec(text));) if (isHit(m[0])) out.push([m.index, m.index + m[0].length]);
   return out;
 }
 
@@ -209,6 +211,9 @@ export function snippet(text, isHit, { radius = 70 } = {}) {
     to = Math.min(src.length, ranges[0][1] + radius);
     if (from > 0) { const sp = src.indexOf(" ", from); if (sp > 0 && sp < ranges[0][0]) from = sp + 1; }
     if (to < src.length) { const sp = src.lastIndexOf(" ", to); if (sp > ranges[0][1]) to = sp; }
+  } else if (to < src.length) {
+    const sp = src.lastIndexOf(" ", to);
+    if (sp > 0) to = sp;
   }
   const segs = [];
   if (from > 0) segs.push({ text: "…", hit: false });

@@ -103,7 +103,4 @@
 
   // double-click resets to the initial width
   resizer.addEventListener('dblclick', () => apply(CONFIG.initial, { remember: true }));
-
-  // keep percentages sane if the window gets very narrow
-  window.addEventListener('resize', () => apply(current));
 })();

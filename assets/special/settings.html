@@ -51,7 +51,6 @@
 </style>
 
 <h1 class="sf__title">Settings</h1>
-<!--<p class="sf__subtitle">Saved on this device and applied straight away.</p>-->
 
 <!-- ───────────── Appearance ───────────── -->
 <section class="st-group" aria-labelledby="st-appearance">
@@ -88,7 +87,7 @@
         <output class="st-size__value" id="st-size-value" data-slot="font-value"></output>
       </div>
       <div class="st-preview" aria-hidden="true">
-        <div data-slot="preview">
+        <div>
           <strong>Groceries</strong>
           <div class="st-preview__row"><span>expenses:food</span><span>₹1,240.00</span></div>
           <div class="st-preview__row"><span>assets:bank</span><span>-₹1,240.00</span></div>
@@ -99,14 +98,14 @@
   </div>
 </section>
 
-<!-- ───────────── Journals ───────────── -->
+<!-- ───────────── Editor & files ───────────── -->
 <section class="st-group" aria-labelledby="st-journals">
-  <h2 class="st-group__title" id="st-journals">Journals</h2>
+  <h2 class="st-group__title" id="st-journals">Editor &amp; files</h2>
   <div class="st-card">
     <div class="st-row">
       <div class="st-row__text">
-        <div class="st-row__label" id="st-view-label">Open journals in</div>
-        <div class="st-row__desc">The view a journal starts in. You can switch any time from its View menu.</div>
+        <div class="st-row__label" id="st-view-label">Open files in</div>
+        <div class="st-row__desc">The view a journal, timeclock or timedot file starts in. You can switch any time from its View menu.</div>
       </div>
       <div class="seg st-row__control" role="group" aria-labelledby="st-view-label" data-setting="defaultView">
         <button class="seg__btn" type="button" data-value="rendered" aria-pressed="false">Rendered</button>
@@ -123,7 +122,7 @@
     <div class="st-row">
       <div class="st-row__text">
         <div class="st-row__label" id="st-save-label">Save as you type</div>
-        <div class="st-row__desc">Edits in the raw text are saved automatically. Turn this off to save with Ctrl+S instead.</div>
+        <div class="st-row__desc">Edits in the raw text are saved automatically. Turn this off to save with <span data-slot="save-shortcut">Ctrl + S</span> instead.</div>
       </div>
       <label class="switch st-row__control"><input type="checkbox" role="switch" data-setting="autoSave" aria-labelledby="st-save-label"><span class="switch__track" aria-hidden="true"></span></label>
     </div>
@@ -201,8 +200,16 @@
       <div class="st-row__text">
         <div class="st-row__label">Back up your files</div>
         <div class="st-row__desc" data-slot="backup-desc"></div>
+        <div class="banner banner--warn" data-slot="storage-warn" role="status" hidden style="margin-top:.55rem"></div>
       </div>
       <button class="btn st-row__control" type="button" data-act="backup"><span class="icon icon--download" aria-hidden="true"></span>Download .zip</button>
+    </div>
+    <div class="st-row">
+      <div class="st-row__text">
+        <div class="st-row__label">Restore from a .zip backup</div>
+        <div class="st-row__desc">Import files back from a Wedger .zip backup. You can review every file before anything is written.</div>
+      </div>
+      <label class="btn st-row__control" style="cursor:pointer"><span class="icon icon--import-file" aria-hidden="true"></span>Restore .zip<input class="sr-only" type="file" accept=".zip,application/zip" data-act="restore-input"></label>
     </div>
   </div>
 </section>

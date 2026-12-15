@@ -24,30 +24,35 @@ import { EditorState, EditorSelection, Compartment, RangeSetBuilder } from "@cod
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { search, searchKeymap } from "@codemirror/search";
 import { highlightSpans, firstDateLine } from "../shell/time-highlight.js";
+import { journalHighlightSpans } from "../shell/journal-highlight.js";
 
-const valueDescriptor = Object.getOwnPropertyDescriptor(
-  HTMLTextAreaElement.prototype,
-  "value"
-);
+let valueDescriptor = null;
+let disabledDescriptor = null;
 
-const disabledDescriptor = Object.getOwnPropertyDescriptor(
-  HTMLTextAreaElement.prototype,
-  "disabled"
-);
+function ensureDescriptors() {
+  if (!valueDescriptor) {
+    valueDescriptor = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value");
+    disabledDescriptor = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "disabled");
+  }
+}
 
 function getNativeValue(textarea) {
+  ensureDescriptors();
   return valueDescriptor.get.call(textarea);
 }
 
 function setNativeValue(textarea, value) {
+  ensureDescriptors();
   valueDescriptor.set.call(textarea, value);
 }
 
 function getNativeDisabled(textarea) {
+  ensureDescriptors();
   return disabledDescriptor.get.call(textarea);
 }
 
 function setNativeDisabled(textarea, disabled) {
+  ensureDescriptors();
   disabledDescriptor.set.call(textarea, disabled);
 }
 
@@ -146,7 +151,7 @@ const MARKS = new Map();
 const markFor = (cls) => MARKS.get(cls) ?? MARKS.set(cls, Decoration.mark({ class: `cm-wt-${cls}` })).get(cls);
 
 function timeLanguage(kind) {
-  if (kind !== "timeclock" && kind !== "timedot") return [];
+  if (kind !== "timeclock" && kind !== "timedot" && kind !== "journal") return [];
   const build = (view) => {
     const builder = new RangeSetBuilder();
     const doc = view.state.doc;
@@ -158,7 +163,10 @@ function timeLanguage(kind) {
         const line = doc.lineAt(pos);
         if (!done.has(line.number)) {
           done.add(line.number);
-          for (const sp of highlightSpans(kind, line.text, { seenDate: line.number >= firstDate })) {
+          const spans = kind === "journal"
+            ? journalHighlightSpans(line.text)
+            : highlightSpans(kind, line.text, { seenDate: line.number >= firstDate });
+          for (const sp of spans) {
             if (sp.to > sp.from) builder.add(line.from + sp.from, line.from + sp.to, markFor(sp.cls));
           }
         }
@@ -214,6 +222,8 @@ export function createBoundEditor(textarea, options = {}) {
   textarea.insertAdjacentElement("beforebegin", wrapper);
 
   // Hide the textarea visually but keep it in the DOM for JS compatibility.
+  const hadTabIndex = textarea.hasAttribute("tabindex");
+  const prevTabIndex = hadTabIndex ? textarea.getAttribute("tabindex") : null;
   textarea.classList.add("cm-textarea-proxy");
   textarea.setAttribute("aria-hidden", "true");
   textarea.tabIndex = -1;
@@ -262,8 +272,10 @@ export function createBoundEditor(textarea, options = {}) {
     parent: wrapper,
   });
 
+  let hasAccessibleName = false;
   if (textarea.getAttribute("aria-label")) {
     view.contentDOM.setAttribute("aria-label", textarea.getAttribute("aria-label"));
+    hasAccessibleName = true;
   }
 
   // If a visible <label for="..."> points at the hidden textarea, make it
@@ -277,6 +289,7 @@ export function createBoundEditor(textarea, options = {}) {
 
     if (label) {
       view.contentDOM.setAttribute("aria-label", label.textContent.trim());
+      hasAccessibleName = true;
       boundLabel = label;
       onLabelClick = (event) => {
         event.preventDefault();
@@ -284,15 +297,15 @@ export function createBoundEditor(textarea, options = {}) {
       };
       label.addEventListener("click", onLabelClick);
     }
-  } else if (textarea.placeholder) {
+  }
+  if (!hasAccessibleName && textarea.placeholder) {
     view.contentDOM.setAttribute("aria-label", textarea.placeholder);
   }
 
   function syncWrapperVisibility() {
     const hidden =
       textarea.hidden ||
-      textarea.style.display === "none" ||
-      getNativeDisabled(textarea) === true && false; // disabled should not hide the editor
+      textarea.style.display === "none";
 
     wrapper.style.display = hidden ? "none" : "";
   }
@@ -329,6 +342,7 @@ export function createBoundEditor(textarea, options = {}) {
       try {
         if (shouldResetHistory) {
           view.setState(createState(nextValue));
+          if (onSelection) onSelection({ state: view.state, view, docChanged: true, selectionSet: true });
         } else {
           view.dispatch({
             changes: {
@@ -421,7 +435,8 @@ export function createBoundEditor(textarea, options = {}) {
       setNativeValue(textarea, last);
       textarea.classList.remove("cm-textarea-proxy");
       textarea.removeAttribute("aria-hidden");
-      textarea.tabIndex = 0;
+      if (hadTabIndex) textarea.setAttribute("tabindex", prevTabIndex);
+      else textarea.removeAttribute("tabindex");
     },
   };
 

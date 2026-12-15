@@ -4,7 +4,22 @@
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Wedger</title>
+    <title>Wedger — Plain text accounting in the browser</title>
+    <meta name="description" content="Local-first plain text accounting and time tracking in the browser, powered by real hledger compiled to WebAssembly. Supports .journal, .timeclock, .timedot, bank CSV rules, and optional GitHub sync." />
+    <meta name="theme-color" content="#f6f6f7" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#1e2128" media="(prefers-color-scheme: dark)" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Wedger — Plain text accounting in the browser" />
+    <meta property="og:description" content="Local-first .journal, .timeclock, .timedot, and bank CSV workspace powered by real hledger in WebAssembly, with optional zero-backend GitHub sync." />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="Wedger — Plain text accounting in the browser" />
+    <meta name="twitter:description" content="Plain text accounting and time tracking in your browser, powered by real hledger in WebAssembly." />
+    <link rel="icon" type="image/svg+xml" href="./assets/icons/wedger-icon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./assets/icons/apple-touch-icon.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Wedger" />
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -30,7 +45,7 @@
     <aside id="sidebar-left" aria-label="Sidebar">
         <header class="sidebar__header">
             <h2 id="sidebar-left-logo">Wedger</h2>
-            <button id="slide-btn" class="icon-btn" type="button" aria-label="Hide the sidebar">
+            <button id="slide-btn" class="icon-btn" type="button" aria-label="Hide the sidebar" title="Hide sidebar">
                 <span class="icon icon--hide-sidebar" aria-hidden="true"></span>
             </button>
         </header>
@@ -102,12 +117,12 @@
 
     <div id="workbench">
         <header id="file-tab-bar" class="tabstrip">
-            <button id="show-sidebar-btn" class="icon-btn" type="button" aria-label="Show the sidebar" hidden>
+            <button id="show-sidebar-btn" class="icon-btn" type="button" aria-label="Show the sidebar" title="Show sidebar" hidden>
                 <span class="icon icon--hide-sidebar" aria-hidden="true" style="transform: scaleX(-1)"></span>
             </button>
             <div id="file-tabs" class="tabstrip__tabs" role="tablist" aria-label="Open files"></div>
             <button id="file-tab-options-btn" class="icon-btn" type="button" aria-haspopup="menu"
-                aria-label="Open options of the file tab area">
+                aria-label="Tab options" title="Tab options">
                 <span class="icon icon--dots" aria-hidden="true"></span>
             </button>
         </header>
@@ -129,7 +144,7 @@
         </main>
     </div>
 
-    <div id="overlay-root" aria-live="polite"></div>
+    <div id="overlay-root"></div>
 
     <script type="module" src="./assets/js/shell/main.js"></script>
     <script src="./assets/js/ui/helpers.js" defer></script>

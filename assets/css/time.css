@@ -71,6 +71,17 @@
 .tv-day > .tv-row:last-child,
 .tv-day > .tv-day__empty:last-child,
 .tv-register:not(.tv-register--grouped) > .tv-row:last-child { border-bottom: 0; }
+/* Match corner rows to .tv-register's inner radius so reveal/focus rings curve cleanly instead of clipping at the corners. */
+.tv-register:not(.tv-register--grouped) > .tv-row:first-child {
+  border-top-left-radius: calc(var(--radius) - 1px);
+  border-top-right-radius: calc(var(--radius) - 1px);
+}
+.tv-register > .tv-day:last-child > .tv-row:last-child,
+.tv-register:not(.tv-register--grouped) > .tv-row:last-child {
+  border-bottom-left-radius: calc(var(--radius) - 1px);
+  border-bottom-right-radius: calc(var(--radius) - 1px);
+}
+.tv-row:focus-visible { outline: 2px solid transparent; box-shadow: inset 0 0 0 2px var(--accent); }
 
 /* a row: clean ledger sheet row with static desktop control center and touch swipe-left drawer */
 .tv-row {
@@ -192,7 +203,9 @@
 .tv-note { font-size: .85rem; color: var(--text-muted); }
 /* ---------- issues ---------- */
 .tv-issues { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
-.tv-issues > summary { cursor: pointer; padding: .55rem .9rem; display: flex; gap: .6rem; align-items: center; font-weight: 600; list-style: none; }
+.tv-issues > summary { cursor: pointer; padding: .55rem .9rem; display: flex; gap: .6rem; align-items: center; font-weight: 600; list-style: none; border-radius: calc(var(--radius) - 1px); }
+.tv-issues[open] > summary { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.tv-issues > summary:focus-visible { outline: 2px solid transparent; box-shadow: inset 0 0 0 2px var(--accent); }
 .tv-issues > summary::-webkit-details-marker { display: none; }
 .tv-issues > summary::before { content: "▸"; color: var(--text-faint); font-size: .8rem; }
 .tv-issues[open] > summary::before { content: "▾"; }
@@ -228,6 +241,9 @@
   .tv-row--clock { grid-template-columns: auto 2.6rem minmax(0, 1fr) auto auto; grid-template-areas: "sel date main main act" ". . when amt act"; row-gap: .25rem; }
   .tv-register--grouped .tv-row--clock { grid-template-columns: auto minmax(0, 1fr) auto auto; grid-template-areas: "sel main main act" "sel when amt act"; }
   .tv-row--dot { grid-template-columns: auto minmax(0, 1fr) auto auto; grid-template-areas: "sel main main act" "sel note amt act"; row-gap: .25rem; }
+  .tv-register.is-selecting .tv-row--clock { grid-template-columns: auto 2.6rem minmax(0, 1fr) auto; grid-template-areas: "sel date main main" ". . when amt"; row-gap: .25rem; }
+  .tv-register.is-selecting.tv-register--grouped .tv-row--clock { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "sel main main" "sel when amt"; }
+  .tv-register.is-selecting .tv-row--dot { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "sel main main" "sel note amt"; row-gap: .25rem; }
   .tv-row__when { align-items: flex-start; text-align: left; }
   .tv-row__note { text-align: left; }
   .tv-row__amount { align-items: flex-end; }
@@ -259,9 +275,12 @@
   }
   .tv-row.is-swiping .tv-row__actions { transition: none; }
   .tv-row.is-swiped .tv-row__actions { box-shadow: -8px 0 16px -10px rgba(0, 0, 0, .18); }
-  .tv-row--clock { grid-template-columns: auto 2.6rem minmax(0, 1fr) auto; grid-template-areas: "sel date main main" ". . when amt"; row-gap: .25rem; }
-  .tv-register--grouped .tv-row--clock { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "sel main main" "sel when amt"; }
-  .tv-row--dot { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "sel main main" "sel note amt"; row-gap: .25rem; }
+  .tv-row--clock,
+  .tv-register.is-selecting .tv-row--clock { grid-template-columns: auto 2.6rem minmax(0, 1fr) auto; grid-template-areas: "sel date main main" ". . when amt"; row-gap: .25rem; }
+  .tv-register--grouped .tv-row--clock,
+  .tv-register.is-selecting.tv-register--grouped .tv-row--clock { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "sel main main" "sel when amt"; }
+  .tv-row--dot,
+  .tv-register.is-selecting .tv-row--dot { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "sel main main" "sel note amt"; row-gap: .25rem; }
   .tv-row__when { align-items: flex-start; text-align: left; }
   .tv-row__note { text-align: left; }
   .tv-row__amount { align-items: flex-end; }

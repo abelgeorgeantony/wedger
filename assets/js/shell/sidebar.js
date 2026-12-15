@@ -31,9 +31,9 @@ export function initSidebar({ host, editors }) {
 
   function openMenu(name, anchor) {
     host.dialogs.menu(anchor, [
-      { label: "Open", onSelect: () => host.open(fileUri(name)) },
+      { label: "Open", onSelect: () => { host.open(fileUri(name)); hideOnMobile(); } },
       { label: "Rename", onSelect: () => host.actions.rename(name) },
-      { label: "Duplicate", onSelect: () => host.actions.duplicate(name) },
+      { label: "Duplicate", onSelect: () => { if (host.actions.duplicate(name)) hideOnMobile(); } },
       { label: "Download", onSelect: () => host.actions.export(name) },
       { separator: true },
       { label: "Delete", danger: true, onSelect: () => host.actions.remove(name) },
@@ -138,19 +138,24 @@ export function initSidebar({ host, editors }) {
         badge.hidden = true;
       }
     }
-    $("user-avatar-btn").title = `${name} (GitHub${statusHint}) — GitHub sync`;
+    const accountLabel = `${name} (${sub}, GitHub${statusHint}) — GitHub sync`;
+    $("user-avatar-btn").title = accountLabel;
+    $("user-avatar-btn").setAttribute("aria-label", accountLabel);
   }
   $("cloud-sync-btn").addEventListener("click", () => { hideOnMobile(); host.auth.signIn(); });
   $("user-avatar-btn").addEventListener("click", () => { host.open("wedger:cloud-sync"); hideOnMobile(); });
   $("settings-btn").addEventListener("click", () => { host.open("wedger:settings"); hideOnMobile(); });
 
   /* ---------- show / hide ---------- */
-  function setHidden(hidden) {
+  function setHidden(hidden, { moveFocus = false } = {}) {
     document.body.classList.toggle("sidebar-hidden", hidden);
     $("show-sidebar-btn").hidden = !hidden;
+    if (moveFocus) {
+      (hidden ? $("show-sidebar-btn") : $("slide-btn"))?.focus();
+    }
   }
-  $("slide-btn").addEventListener("click", () => setHidden(true));
-  $("show-sidebar-btn").addEventListener("click", () => setHidden(false));
+  $("slide-btn").addEventListener("click", () => setHidden(true, { moveFocus: true }));
+  $("show-sidebar-btn").addEventListener("click", () => setHidden(false, { moveFocus: true }));
   // tapping the dimmed area on phones closes the slide-over
   $("workbench").addEventListener("click", (e) => {
     if (isMobile() && !document.body.classList.contains("sidebar-hidden") && e.target === $("workbench")) setHidden(true);
@@ -161,7 +166,7 @@ export function initSidebar({ host, editors }) {
   // The list only needs repainting when names or sync problems change, not on every keystroke-save.
   let lastKey = "";
   const keyOf = () =>
-    host.files.list().map((f) => `${f.name}:${host.sync.statusOf(f.name)}`).join("|")
+    host.files.list().map((f) => `${f.name}:${host.sync.statusOf(f.name)}:${host.sync.errorOf(f.name) ?? ""}`).join("|")
     + `#${host.sync.loading}|${host.sync.loadError ?? ""}`;
   const repaintIfNeeded = () => { const k = keyOf(); if (k !== lastKey) { lastKey = k; renderList(); } };
   host.files.on("changed", repaintIfNeeded);

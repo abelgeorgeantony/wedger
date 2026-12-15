@@ -223,14 +223,49 @@ const FIXTURES = {
     if (desc) desc.value = "Grocery Market";
     const postings = doc.querySelector('[data-slot="postings"]');
     if (postings) {
-      const mkRow = (acct, amt) => makeEl(doc, "div", { class: "atx__posting" },
-        makeEl(doc, "input", { class: "input", type: "text", value: acct, placeholder: "Account" }),
-        makeEl(doc, "input", { class: "input", type: "text", value: amt, placeholder: "Amount" }),
-        makeEl(doc, "button", { class: "btn btn--ghost atx__remove", type: "button" }, "×"));
+      const mkGrip = () => {
+        const svg = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("viewBox", "0 0 10 16");
+        svg.setAttribute("aria-hidden", "true");
+        svg.setAttribute("fill", "currentColor");
+        for (const cx of [3, 7]) for (const cy of [3, 8, 13]) {
+          const c = doc.createElementNS("http://www.w3.org/2000/svg", "circle");
+          c.setAttribute("cx", String(cx)); c.setAttribute("cy", String(cy)); c.setAttribute("r", "1.25");
+          svg.append(c);
+        }
+        return makeEl(doc, "button", { class: "atx__drag", type: "button", "aria-label": "Drag to reorder posting" }, svg);
+      };
+      const mkClose = () => {
+        const svg = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("viewBox", "0 0 12 12");
+        svg.setAttribute("aria-hidden", "true");
+        svg.setAttribute("fill", "none");
+        svg.setAttribute("stroke", "currentColor");
+        svg.setAttribute("stroke-width", "1.6");
+        svg.setAttribute("stroke-linecap", "round");
+        for (const [x1, y1, x2, y2] of [[3, 3, 9, 9], [9, 3, 3, 9]]) {
+          const line = doc.createElementNS("http://www.w3.org/2000/svg", "line");
+          line.setAttribute("x1", String(x1)); line.setAttribute("y1", String(y1));
+          line.setAttribute("x2", String(x2)); line.setAttribute("y2", String(y2));
+          svg.append(line);
+        }
+        return makeEl(doc, "button", { class: "btn btn--ghost atx__remove", type: "button", "aria-label": "Remove posting" }, svg);
+      };
+      const mkRow = (acct, amt, cur, ph = "0.00") => makeEl(doc, "div", { class: "atx__posting" },
+        mkGrip(),
+        makeEl(doc, "input", { class: "input", type: "text", value: acct, placeholder: "expenses:food" }),
+        makeEl(doc, "div", { class: "atx__amount" },
+          makeEl(doc, "input", { class: `atx__amt-input${ph !== "0.00" ? " is-autobalance" : ""}`, type: "text", value: amt, placeholder: ph }),
+          makeEl(doc, "select", { class: "atx__cur" }, makeEl(doc, "option", { value: cur }, cur))),
+        mkClose());
       postings.replaceChildren(
-        mkRow("expenses:food:groceries", "$42.50"),
-        mkRow("assets:checking", ""));
+        mkRow("expenses:food:groceries", "42.50", "$"),
+        mkRow("assets:checking", "", "$", "-42.50"));
     }
+    const count = doc.querySelector('[data-slot="count"]');
+    if (count) count.textContent = "2 postings";
+    const hint = doc.querySelector('[data-slot="hint"]');
+    if (hint) hint.textContent = "Blank posting will balance to -$42.50.";
   },
 
   "timeclock"(doc) {
@@ -514,7 +549,9 @@ function measureContentHeight(fdoc, maxH) {
  * Mounts one figure into `container` (a <figure class="help-fig">).
  * Returns a dispose function (plus a `refresh()` method on it for live shell figures).
  */
-export async function mountFigure(container, spec, { assets, onShowMeError } = {}) {
+export async function mountFigure(container, spec, { assets, onShowMeError, isCancelled } = {}) {
+  const alive = () => container.isConnected && !isCancelled?.();
+  if (!alive()) return () => {};
   container.replaceChildren();
   const stage = h("div", { class: "help-fig__stage" },
     h("div", { class: "help-fig__loading" }, "Rendering preview…"));
@@ -532,7 +569,7 @@ export async function mountFigure(container, spec, { assets, onShowMeError } = {
   container.append(stage);
 
   const built = await buildMarkup(spec, assets);
-  if (!container.isConnected) return () => {};
+  if (!alive()) return () => {};
 
   const links = parentFontLinks() + STYLESHEETS.map((s) => `<link rel="stylesheet" href="${escapeHtml(assets.url(s).href)}">`).join("");
   const dark = document.documentElement.classList.contains("dark-mode") ? ' class="dark-mode"' : "";
@@ -545,7 +582,7 @@ export async function mountFigure(container, spec, { assets, onShowMeError } = {
     frame.addEventListener("load", resolve, { once: true });
     frame.srcdoc = srcdoc;
   });
-  if (!container.isConnected) return () => {};
+  if (!alive()) return () => {};
   stage.querySelector(".help-fig__loading")?.remove();
 
   const fdoc = frame.contentDocument;
@@ -586,10 +623,10 @@ export async function mountFigure(container, spec, { assets, onShowMeError } = {
   // Wait briefly for web fonts (e.g. Pirata One / Work Sans / Archivo) without ever blocking offline renders.
   if (fdoc.fonts?.ready) {
     await Promise.race([fdoc.fonts.ready, new Promise((r) => setTimeout(r, 250))]);
-    if (!container.isConnected) return () => {};
+    if (!alive()) return () => {};
   }
   await measureHeight();
-  if (!container.isConnected) return () => {};
+  if (!alive()) return () => {};
 
   const callouts = spec.callouts ?? [];
   const isLiveShell = spec.source === "app" || spec.source.startsWith("shell:");
@@ -621,11 +658,20 @@ export async function mountFigure(container, spec, { assets, onShowMeError } = {
       statuses.push("ok");
 
       // Prefer near top-left edge, nudged slightly inward, avoiding collisions with earlier pins.
-      let left = Math.max(4, Math.min(viewW - pinPx, (r.left + Math.min(r.width * 0.12, 14)) * scale));
-      let top = Math.max(4, Math.min(viewH - pinPx, (r.top + Math.min(r.height * 0.12, 10)) * scale));
-      for (const p of placed) {
-        if (Math.hypot(p.left - left, p.top - top) < pinPx - 2) {
-          left = Math.max(4, Math.min(viewW - pinPx, p.left + pinPx));
+      const maxLeft = Math.max(4, viewW - pinPx);
+      const maxTop = Math.max(4, viewH - pinPx);
+      let left = Math.max(4, Math.min(maxLeft, (r.left + Math.min(r.width * 0.12, 14)) * scale));
+      let top = Math.max(4, Math.min(maxTop, (r.top + Math.min(r.height * 0.12, 10)) * scale));
+      const collides = (x, y) => placed.some((p) => Math.hypot(p.left - x, p.top - y) < pinPx - 2);
+      if (collides(left, top)) {
+        const offsets = [
+          [pinPx, 0], [0, pinPx], [-pinPx, 0], [0, -pinPx],
+          [pinPx * 2, 0], [pinPx, pinPx], [-pinPx, pinPx], [0, pinPx * 2],
+        ];
+        for (const [dx, dy] of offsets) {
+          const cx = Math.max(4, Math.min(maxLeft, left + dx));
+          const cy = Math.max(4, Math.min(maxTop, top + dy));
+          if (!collides(cx, cy)) { left = cx; top = cy; break; }
         }
       }
       placed.push({ left, top });
@@ -670,8 +716,8 @@ export async function mountFigure(container, spec, { assets, onShowMeError } = {
   }
 
   const onResize = () => {
-    if (!container.isConnected || stage.clientWidth === 0) return;
-    if (!measured) { measureHeight().then(layout); return; }
+    if (!alive() || stage.clientWidth === 0) return;
+    if (!measured) { measureHeight().then(() => { if (alive()) layout(); }); return; }
     layout();
   };
 
@@ -680,10 +726,11 @@ export async function mountFigure(container, spec, { assets, onShowMeError } = {
   ro?.observe(stage);
 
   const mo = new MutationObserver(() => {
+    if (!alive()) return;
     const fontChanged = syncThemeToFrame(fdoc);
     if (fontChanged) {
       measured = !!built.naturalHeight;
-      measureHeight().then(layout);
+      measureHeight().then(() => { if (alive()) layout(); });
     }
   });
   mo.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style"] });

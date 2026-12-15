@@ -60,11 +60,13 @@ export function mount({ root, view, host, menubar }) {
     selection.bind(model.text);                                    // a different text may put other entries behind the same ids
     if (pendingExit) { selection.setMode(false); pendingExit = false; }
     selection.prune(new Set(model.postings.map((p) => p.id)));
+    const projects = projectsOf(model);
+    if (filter.values.project && !projects.includes(filter.values.project)) filter.values.project = "";
     dayById = new Map(model.days.map((d) => [d.id, d]));
     const v = dotView(model, { filters: filter.values, compiled: search.compiled, query: search.query, sort: sorter.value });
     shown = v.rows;
 
-    syncMenus(model, v);
+    syncMenus(model, v, projects);
     $s("issues").replaceChildren(...(model.counts.error + model.counts.warning ? [issuesList(model, { onGo: shell.gotoLine })] : []));
     const notes = [...v.issues];
     $s("notice").hidden = !notes.length;
@@ -81,7 +83,7 @@ export function mount({ root, view, host, menubar }) {
     const nothing = v.grouped ? !v.days.length : !v.rows.length;
     if (nothing) {
       list.replaceChildren();
-      const none = model.days.length === 0 && total === 0;
+      const none = total === 0 && (model.days.length === 0 || !v.grouped);
       empty.hidden = false;
       empty.replaceChildren(
         h("p", {}, none ? "No entries in this file yet." : v.invalidSearch ? "That search pattern isn't valid." : "No entries match the current filters or search."),
@@ -101,7 +103,7 @@ export function mount({ root, view, host, menubar }) {
     const total = dayTotalText(day);
     return h("section", { class: "tv-day", "aria-label": label },
       h("div", { class: "tv-day__head" },
-        h("h3", { class: "tv-day__date" }, label),
+        h("h2", { class: "tv-day__date" }, label),
         day.valid ? null : h("span", { class: "tv-status tv-status--error" }, "Problem"),
         desc ? h("span", { class: "tv-day__desc", title: desc }, desc) : null,
         h("span", { class: "tv-day__spacer" }),
@@ -134,7 +136,7 @@ export function mount({ root, view, host, menubar }) {
         h("div", { class: "row-ctl" },
           h("button", { class: "icon-btn row-ctl__btn row-ctl__btn--edit", type: "button", title: "Edit entry", "aria-label": `Edit ${full}`, onclick: () => editEntryDialog(p) }, icon("edit"), h("span", {}, "Edit")),
           h("button", { class: "icon-btn row-ctl__btn row-ctl__btn--delete", type: "button", title: "Delete entry", "aria-label": `Delete ${full}`, onclick: () => removeEntry(p) }, icon("trash"), h("span", {}, "Delete")),
-          h("button", { class: "icon-btn row-ctl__btn row-ctl__btn--aux", type: "button", title: "Show in Raw view", "aria-label": `Show ${p.account} in Raw view`, onclick: () => shell.gotoLine(p.line) }, icon("file"), h("span", {}, "Raw")))));
+          h("button", { class: "icon-btn row-ctl__btn row-ctl__btn--aux", type: "button", title: "More actions", "aria-label": `More actions for ${full}`, "aria-haspopup": "menu", onclick: (e) => rowMenu(e.currentTarget, p) }, icon("dots"), h("span", {}, "More")))));
   }
 
   /* ----- what is narrowing the list ----- */
@@ -153,8 +155,7 @@ export function mount({ root, view, host, menubar }) {
   function resetAll() { filter.clear(); search.clear(); sorter.reset(); shell.renderNow(); }
 
   /* ----- menus ----- */
-  function syncMenus(model, v) {
-    const projects = projectsOf(model);
+  function syncMenus(model, v, projects = projectsOf(model)) {
     const sel = filter.form.elements.project;
     if (filter.values.project && !projects.includes(filter.values.project)) filter.values.project = "";
     sel.replaceChildren(h("option", { value: "" }, "All projects"), ...projects.map((p) => h("option", { value: p }, p)));
@@ -204,9 +205,15 @@ export function mount({ root, view, host, menubar }) {
     if (!ok) return;
     if (session.text !== selection.boundText) { host.notify("The file changed while you were deciding. Nothing was deleted; select again.", "error"); return; }
     busy = true; pendingExit = true; paintSelectionUI();
-    const res = session.apply((t) => deletePostings(t, targets.map((p) => p.id)));        // ONE edit: one reparse, one refresh
-    busy = false;
-    if (!res.ok) { pendingExit = false; paintSelectionUI(); host.notify(res.error, "error"); return; }
+    let res;
+    try {
+      res = session.apply((t) => deletePostings(t, targets.map((p) => p.id)));        // ONE edit: one reparse, one refresh
+    } finally {
+      busy = false;
+      if (!res?.ok) pendingExit = false;
+      paintSelectionUI();
+    }
+    if (!res.ok) { host.notify(res.error, "error"); return; }
     if (session.save()) host.notify(`${res.deleted} ${entriesWord(res.deleted)} deleted`, "ok");
   }
 
@@ -232,6 +239,28 @@ export function mount({ root, view, host, menubar }) {
     });
   }
 
+  function duplicateEntryDialog(p) {
+    const day = dayById.get(p.dayId);
+    return host.dialogs.openTemplate("dialogs/timedot-entry.html", {
+      controller: "dialogs/timedot-entry.js", label: "Duplicate entry",
+      params: {
+        mode: "duplicate", date: todayLocal(), posting: { ...p, date: day?.date ?? null }, accounts: accounts(),
+        submit: async (v) => {
+          const err = attempt((t) => addPosting(t, { date: v.date, account: v.account, quantityText: v.quantityText, comment: v.comment }));
+          if (!err) host.notify(`Added ${v.account} on ${v.date}`, "ok");
+          return err;
+        },
+      },
+    });
+  }
+
+  function rowMenu(anchor, p) {
+    host.dialogs.menu(anchor, [
+      { label: "Duplicate entry…", onSelect: () => duplicateEntryDialog(p) },
+      { label: "Show in Raw view", onSelect: () => shell.gotoLine(p.line) },
+    ]);
+  }
+
   function editEntryDialog(p) {
     const day = dayById.get(p.dayId);
     const snap = session.text;
@@ -246,9 +275,10 @@ export function mount({ root, view, host, menubar }) {
           if (v.account !== p.account) patch.account = v.account;
           if (v.quantityText !== p.raw) patch.quantityText = v.quantityText;
           if (v.comment !== p.comment.split("\n")[0]) patch.comment = v.comment;
-          const err = attempt((t) => movePosting(t, p.id, { date: v.date, ...patch }));          // moves it when the date changed
-          if (!err) host.notify("Entry updated", "ok");
-          return err;
+          const r = session.apply((t) => movePosting(t, p.id, { date: v.date, ...patch }));          // moves it when the date changed
+          if (!r.ok) return r.error;
+          if (!r.unchanged) host.notify("Entry updated", "ok");
+          return null;
         },
       },
     });
@@ -291,9 +321,10 @@ export function mount({ root, view, host, menubar }) {
         mode: "edit", day: g,
         submit: async (v) => {
           if (session.text !== snap) return "This file changed while you were editing. Close this dialog and try again.";
-          const err = attempt((t) => editDay(t, g.id, { date: v.date, description: v.description }));
-          if (!err) host.notify("Day updated", "ok");
-          return err;
+          const r = session.apply((t) => editDay(t, g.id, { date: v.date, description: v.description }));
+          if (!r.ok) return r.error;
+          if (!r.unchanged) host.notify("Day updated", "ok");
+          return null;
         },
       },
     });
@@ -363,6 +394,7 @@ export function mount({ root, view, host, menubar }) {
     reveal,
     onShow() { shell.onShow(); },
     onHide() { shell.onHide(); },
+    getText: () => shell.getText(),
     save: () => shell.save(),
     flush: () => shell.flush(),
     reloadFromStore: () => shell.reloadFromStore(),

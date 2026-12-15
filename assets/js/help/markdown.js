@@ -70,9 +70,9 @@ const INLINE_SOURCE = [
   /\\([\\`*_\[\]])/.source,                                              // 1 escaped char
   /`([^`\n]+)`/.source,                                                  // 2 code
   /\[\[(shortcut|kbd|ui):([^\]\n]+)\]\]/.source,                         // 3,4 directive
-  /\[((?:[^\]\n]|\[\[[^\]\n]+\]\])+)\]\(([^)\n]+)\)/.source,             // 5,6 link (allows [[...]] inside text)
-  /\*\*(?!\s)(.+?)\*\*/.source,                                          // 7 bold
-  /\*(?![\s*])(.+?)\*/.source,                                           // 8 em
+  /\[((?:[^\]\n]|\[\[[^\]\n]+\]\])+)\]\(((?:[^()\n]|\([^()\n]*\))+)\)/.source, // 5,6 link (allows [[...]] and balanced parens in URL)
+  /\*\*(?!\s)((?:`[^`\n]+`|[^*\n]|\*(?!\*))+?)\*\*/.source,              // 7 bold (preserves inline code spans)
+  /\*(?![\s*])((?:`[^`\n]+`|[^*\n])+?)\*/.source,                        // 8 em
   /(?<![\p{L}\p{N}_])_(?![\s_])(.+?)_(?![\p{L}\p{N}_])/.source,          // 9 em (underscore, not inside words)
 ].join("|");
 
@@ -120,9 +120,9 @@ export function resolveShortcutText(text, resolve) {
     .trim();
 }
 
-/** Parses "help:topic/id#slug" -> { topic, slug }. */
+/** Parses "help:topic/id#slug" -> { topic, slug }. Rejects empty topic targets like "help:". */
 export function parseHelpHref(href) {
-  const m = /^help:([^#\s]*)(?:#(.+))?$/.exec(href);
+  const m = /^help:([^#\s]+)(?:#(.+))?$/.exec(href);
   return m ? { topic: m[1], slug: m[2] ? slugify(m[2]) : "" } : null;
 }
 
@@ -197,7 +197,20 @@ const RE = {
 };
 const CALLOUTS = { TIP: "Tip", NOTE: "Note", WARNING: "Warning", IMPORTANT: "Important", CAUTION: "Caution" };
 
-const splitRow = (line) => line.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
+function splitRow(line) {
+  const s = line.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "");
+  const cells = [];
+  let cur = "", inCode = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "\\" && !inCode && s[i + 1] === "|") { cur += "|"; i++; continue; }
+    if (ch === "`") inCode = !inCode;
+    if (ch === "|" && !inCode) { cells.push(cur.trim()); cur = ""; continue; }
+    cur += ch;
+  }
+  cells.push(cur.trim());
+  return cells;
+}
 const indentOf = (s) => s.match(/^\s*/)[0].replace(/\t/g, "  ").length;
 
 const isTableStart = (lines, i) =>
@@ -265,8 +278,9 @@ export function parseTopic(raw, id) {
         const buf = [];
         while (i < lines.length && RE.quote.test(lines[i])) buf.push(lines[i++].replace(RE.quote, ""));
         const cm = /^\s*\[!(\w+)\]\s*(.*)$/.exec(buf[0] ?? "");
-        const kind = cm && CALLOUTS[cm[1].toUpperCase()] ? cm[1].toUpperCase() : "NOTE";
-        if (cm) { if (cm[2]) buf[0] = cm[2]; else buf.shift(); }
+        const validKind = cm && CALLOUTS[cm[1].toUpperCase()] ? cm[1].toUpperCase() : null;
+        const kind = validKind ?? "NOTE";
+        if (validKind) { if (cm[2]) buf[0] = cm[2]; else buf.shift(); }
         out += `<aside class="help-callout help-callout--${kind.toLowerCase()}"><p class="help-callout__label">${CALLOUTS[kind]}</p>${blocks(buf, true)}</aside>`;
         continue;
       }
@@ -336,7 +350,7 @@ export function parseTopic(raw, id) {
         pos++;
       }
       const tag = ordered ? "ol" : "ul";
-      return `<${tag}${ordered && start > 1 ? ` start="${start}"` : ""}>${html}</${tag}>`;
+      return `<${tag}${ordered && Number.isInteger(start) && start !== 1 ? ` start="${start}"` : ""}>${html}</${tag}>`;
     };
     let html = "";
     while (pos < items.length) html += build();

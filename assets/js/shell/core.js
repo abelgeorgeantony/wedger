@@ -42,10 +42,17 @@ export function moveItem(list, from, to) {
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function debounce(fn, ms) {
-  let t;
-  const wrapped = (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
-  wrapped.cancel = () => clearTimeout(t);
-  wrapped.flush = (...args) => { clearTimeout(t); fn(...args); };
+  let t = null;
+  let lastArgs = null;
+  const wrapped = (...args) => {
+    clearTimeout(t);
+    lastArgs = args;
+    t = setTimeout(() => { t = null; const a = lastArgs; lastArgs = null; fn(...a); }, ms);
+  };
+  wrapped.cancel = () => { clearTimeout(t); t = null; lastArgs = null; };
+  wrapped.flush = (...args) => { clearTimeout(t); t = null; const a = args.length ? args : (lastArgs ?? []); lastArgs = null; fn(...a); };
+  wrapped.flushIfPending = () => { if (t != null) wrapped.flush(); };
+  wrapped.pending = () => t != null;
   return wrapped;
 }
 

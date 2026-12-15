@@ -177,6 +177,7 @@ class Files extends Emitter {
     if (err) throw new Error(err);
     const now = Date.now();
     this.#persist(name, content, new Date(now).toISOString(), { remoteId: null, remoteSha: null, syncedModifiedTime: null, dirty: true });
+    try { localStorage.setItem("wedger_seen_user", "1"); } catch { /* ignore */ }
     this.#items.set(name, { name, content, modified: now, remoteId: null, remoteSha: null });
     this.emit("changed", { kind: "create", name });
     return this.get(name);
@@ -236,6 +237,7 @@ class Files extends Emitter {
   reconcile(results) {
     this.load({ silent: true });
     for (const r of results) {
+      if (r.status !== "synced" && r.status !== "synced_local_newer") continue;
       const f = this.#items.get(r.name);
       if (!f) continue;
       if (r.id) f.remoteId = r.id;
@@ -299,6 +301,7 @@ class Auth extends Emitter {
       expired: !!expired,
     };
     StorageManager.setUser(nextWs);
+    try { localStorage.setItem("wedger_seen_user", "1"); } catch { /* ignore */ }
     StorageManager.cleanupDanglingFiles();
     if (!sameWorkspace) {
       files.load();
@@ -315,7 +318,7 @@ class Auth extends Emitter {
     if (announce) {
       overlays.toast(isReconnect ? `Reconnected to GitHub (${repo.fullName})` : `Connected to GitHub (${repo.fullName})`, "ok");
     }
-    sync.syncAll({ autoFlush: false });
+    sync.syncAll();
   }
 
   /** Called by Sync when another browser tab signs out of GitHub. */
@@ -632,6 +635,7 @@ class Sync extends Emitter {
   #refEtag = null;                  // GitHub branch ref ETag for zero-cost 304 freshness checks
   #lastPersistedDirtyAt = null;
   #restoredPendingCount = 0;        // Uncommitted count restored from a previous session
+  #hasSubfolders = false;            // True when the connected GitHub folder contains nested subfolders that Wedger skips
   #scheduler = null;
   loadError = null;
   get loading() { return this.#reconciling; }
@@ -640,6 +644,7 @@ class Sync extends Emitter {
   get headSha() { return auth.provider === "github" ? GitHubSync.headSha : null; }
   get conflicts() { return [...this.#conflicts.values()]; }
   get restoredPendingCount() { return this.#restoredPendingCount; }
+  get hasSubfolders() { return this.#hasSubfolders; }
   get schedulerState() { return auth.provider === "github" ? (this.#scheduler?.state ?? null) : null; }
   conflictOf(name) { return this.#conflicts.get(name) ?? null; }
 
@@ -738,8 +743,16 @@ class Sync extends Emitter {
     window.addEventListener("storage", (e) => {
       if (!e || e.key == null) return;
       if (e.key === GitHubSync.SESSION_KEY) {
-        if (e.newValue == null) auth._syncFromOtherTabSignOut();
-        else auth._syncFromOtherTabSession();
+        if (e.newValue == null) {
+          let movedRecently = false;
+          try {
+            const movedAt = Number(localStorage.getItem("wedger_github_session_moved") || 0);
+            movedRecently = Number.isFinite(movedAt) && movedAt > 0 && (Date.now() - movedAt) < 5000;
+          } catch { /* ignore */ }
+          if (!movedRecently) auth._syncFromOtherTabSignOut();
+        } else {
+          auth._syncFromOtherTabSession();
+        }
         return;
       }
       if (auth.provider === "github") {
@@ -749,8 +762,7 @@ class Sync extends Emitter {
           return;
         }
       }
-      const prefix = StorageManager._getPrefix();
-      if (prefix && e.key.startsWith(prefix)) {
+      if (StorageManager.belongsToWorkspace(e.key)) {
         files.load();
         if (auth.provider === "github") this.hydrateGitHub({ fromRestore: false });
       }
@@ -833,6 +845,27 @@ class Sync extends Emitter {
       }
     }
 
+    // Prune conflicts/errors already resolved by a sibling tab in localStorage.
+    for (const [cName, c] of [...this.#conflicts]) {
+      const remoteName = c.remoteName || c.name;
+      if (c.kind === "delete-modify") {
+        const restored = StorageManager.getLocalFileMetadata(remoteName);
+        if ((restored && restored.remoteSha === c.remoteSha) || this.#ghDeletes.get(remoteName) === c.remoteSha) {
+          this.#conflicts.delete(cName);
+        }
+      } else {
+        const localMeta = StorageManager.getLocalFileMetadata(cName);
+        const restoredRemote = remoteName !== cName ? StorageManager.getLocalFileMetadata(remoteName) : null;
+        if (!localMeta || localMeta.remoteSha === c.remoteSha || (restoredRemote && restoredRemote.remoteSha === c.remoteSha)) {
+          this.#conflicts.delete(cName);
+        }
+      }
+    }
+    for (const errName of [...this.#errors.keys()]) {
+      const meta = StorageManager.getLocalFileMetadata(errName);
+      if (!meta || meta.dirty === false) this.#errors.delete(errName);
+    }
+
     const restoredCount = this.pending;
     if (fromRestore && restoredCount > 0) {
       this.#restoredPendingCount = restoredCount;
@@ -876,7 +909,7 @@ class Sync extends Emitter {
     this.#ghRenames.clear(); this.#ghDeletes.clear(); this.#conflicts.clear();
     this.#ghInflightUpserts.clear(); this.#ghInflightRenames.clear(); this.#ghInflightDeleted.clear();
     this.#errors.clear(); this.lastSync = null; this.loadError = null;
-    this.#refEtag = null; this.#lastPersistedDirtyAt = null; this.#restoredPendingCount = 0;
+    this.#refEtag = null; this.#lastPersistedDirtyAt = null; this.#restoredPendingCount = 0; this.#hasSubfolders = false;
     this.#scheduler?.reset();
     this.#scheduler?.configure({ enabled: false });
     this.emit("changed");
@@ -999,6 +1032,9 @@ class Sync extends Emitter {
     if (!c || auth.provider !== "github") return false;
     const remoteName = c.remoteName || c.name;
     const isRenamedConflict = c.kind === "rename-modify" || remoteName !== name;
+    const storageErrorMessage = (err) => (err?.name === "QuotaExceededError"
+      ? "This device's browser storage is full, so the conflict couldn't be resolved."
+      : (err?.message || "Couldn't resolve conflict."));
 
     if (choice === "remote") {
       if (editors?.isFileDirty?.(name)) {
@@ -1011,14 +1047,18 @@ class Sync extends Emitter {
         if (!ok) return false;
       }
 
-      this.#conflicts.delete(name);
-      this.#errors.delete(name);
-
       if (c.kind === "delete-modify") {
+        try {
+          StorageManager.saveLocalFile(remoteName, c.remoteContent, null, {
+            modifiedTime: null, remoteId: c.remotePath, remoteSha: c.remoteSha, syncedModifiedTime: null, dirty: false,
+          });
+        } catch (err) {
+          overlays.toast(storageErrorMessage(err), "error");
+          return false;
+        }
+        this.#conflicts.delete(name);
+        this.#errors.delete(name);
         this.#ghDeletes.delete(remoteName);
-        StorageManager.saveLocalFile(remoteName, c.remoteContent, null, {
-          modifiedTime: null, remoteId: c.remotePath, remoteSha: c.remoteSha, syncedModifiedTime: null, dirty: false,
-        });
         files.load();
         this.#syncSchedulerCounts();
         this.emit("changed");
@@ -1027,12 +1067,20 @@ class Sync extends Emitter {
       }
 
       if (isRenamedConflict) {
-        if (files.exists(name)) StorageManager.deleteLocalFile(name);
+        try {
+          // Persist restored remote file BEFORE removing the local renamed copy so QuotaExceededError never loses both.
+          StorageManager.saveLocalFile(remoteName, c.remoteContent, null, {
+            modifiedTime: null, remoteId: c.remotePath, remoteSha: c.remoteSha, syncedModifiedTime: null, dirty: false,
+          });
+        } catch (err) {
+          overlays.toast(storageErrorMessage(err), "error");
+          return false;
+        }
+        if (name !== remoteName && files.exists(name)) StorageManager.deleteLocalFile(name);
+        this.#conflicts.delete(name);
+        this.#errors.delete(name);
         this.#ghRenames.delete(name);
         this.#queue.delete(name);
-        StorageManager.saveLocalFile(remoteName, c.remoteContent, null, {
-          modifiedTime: null, remoteId: c.remotePath, remoteSha: c.remoteSha, syncedModifiedTime: null, dirty: false,
-        });
         files.load();
         editors?.reloadFile?.(remoteName);
         this.#syncSchedulerCounts();
@@ -1041,9 +1089,17 @@ class Sync extends Emitter {
         return true;
       }
 
-      StorageManager.saveLocalFile(name, c.remoteContent, null, {
-        modifiedTime: null, remoteId: c.remotePath, remoteSha: c.remoteSha, syncedModifiedTime: null, dirty: false,
-      });
+      try {
+        StorageManager.saveLocalFile(name, c.remoteContent, null, {
+          modifiedTime: null, remoteId: c.remotePath, remoteSha: c.remoteSha, syncedModifiedTime: null, dirty: false,
+        });
+      } catch (err) {
+        overlays.toast(storageErrorMessage(err), "error");
+        return false;
+      }
+      this.#conflicts.delete(name);
+      this.#errors.delete(name);
+      this.#ghRenames.delete(name);
       this.#queue.delete(name);
       files.load();
       editors?.reloadFile?.(name);
@@ -1053,24 +1109,31 @@ class Sync extends Emitter {
       return true;
     }
 
-    this.#conflicts.delete(name);
-    this.#errors.delete(name);
-
     if (choice === "both") {
       if (isRenamedConflict) {
         // Restore remote file cleanly under its original name AND keep the renamed file as a new local file.
-        StorageManager.saveLocalFile(remoteName, c.remoteContent, null, {
-          modifiedTime: null, remoteId: c.remotePath, remoteSha: c.remoteSha, syncedModifiedTime: null, dirty: false,
-        });
-        this.#ghRenames.delete(name);
         const cur = files.get(name);
-        if (cur) {
-          StorageManager.saveLocalFile(name, cur.content, new Date().toISOString(), {
-            remoteId: null, remoteSha: null, syncedModifiedTime: null, dirty: true,
+        const localContent = editors?.getUnsavedContent?.(name) ?? cur?.content ?? null;
+        try {
+          StorageManager.saveLocalFile(remoteName, c.remoteContent, null, {
+            modifiedTime: null, remoteId: c.remotePath, remoteSha: c.remoteSha, syncedModifiedTime: null, dirty: false,
           });
-          this.#queue.add(name);
+          if (cur) {
+            StorageManager.saveLocalFile(name, localContent, new Date().toISOString(), {
+              remoteId: null, remoteSha: null, syncedModifiedTime: null, dirty: true,
+            });
+          }
+        } catch (err) {
+          if (remoteName !== name) StorageManager.deleteLocalFile(remoteName);
+          overlays.toast(storageErrorMessage(err), "error");
+          return false;
         }
+        this.#conflicts.delete(name);
+        this.#errors.delete(name);
+        this.#ghRenames.delete(name);
+        if (cur) this.#queue.add(name);
         files.load();
+        if (cur) editors?.reloadFile?.(name);
         this.#syncSchedulerCounts();
         this.emit("changed");
         overlays.toast(`Restored ${remoteName} from GitHub and kept ${name} staged locally. Review and commit when ready.`, "ok");
@@ -1079,13 +1142,28 @@ class Sync extends Emitter {
 
       // Standard edit conflict -> save GitHub version as `<name>-github.<ext>` locally WITHOUT pushing immediately!
       const copyName = suffixedName(name, "-github", (cand) => files.exists(cand));
-      files.create(copyName, c.remoteContent);
       const cur = files.get(name);
+      const localContent = editors?.getUnsavedContent?.(name) ?? cur?.content ?? null;
+      let createdCopy = false;
+      try {
+        files.create(copyName, c.remoteContent);
+        createdCopy = true;
+        if (cur) {
+          StorageManager.saveLocalFile(name, localContent, new Date().toISOString(), {
+            remoteId: c.remotePath, remoteSha: c.remoteSha, syncedModifiedTime: null, dirty: true,
+          });
+        }
+      } catch (err) {
+        if (createdCopy) files.remove(copyName);
+        overlays.toast(storageErrorMessage(err), "error");
+        return false;
+      }
+      this.#conflicts.delete(name);
+      this.#errors.delete(name);
       if (cur) {
-        StorageManager.saveLocalFile(name, cur.content, new Date().toISOString(), {
-          remoteId: c.remotePath, remoteSha: c.remoteSha, syncedModifiedTime: null, dirty: true,
-        });
+        files.load({ silent: true });
         files.setMeta(name, { remoteId: c.remotePath, remoteSha: c.remoteSha });
+        editors?.reloadFile?.(name);
         this.#queue.add(name);
       }
       this.#syncSchedulerCounts();
@@ -1096,6 +1174,8 @@ class Sync extends Emitter {
 
     // "local": acknowledge remoteSha as resolved base and leave staged for user's next commit (no forced immediate push!).
     if (c.kind === "delete-modify") {
+      this.#conflicts.delete(name);
+      this.#errors.delete(name);
       this.#ghDeletes.set(remoteName, c.remoteSha);
       this.#syncSchedulerCounts();
       this.emit("changed");
@@ -1103,40 +1183,47 @@ class Sync extends Emitter {
       return true;
     }
 
-    if (isRenamedConflict) {
-      this.#ghRenames.set(name, { from: remoteName, baseSha: c.remoteSha });
-      const cur = files.get(name);
-      if (cur) {
-        StorageManager.saveLocalFile(name, cur.content, new Date().toISOString(), {
+    const cur = files.get(name);
+    const localContent = editors?.getUnsavedContent?.(name) ?? cur?.content ?? null;
+    if (cur) {
+      try {
+        StorageManager.saveLocalFile(name, localContent, new Date().toISOString(), {
           remoteId: c.remotePath, remoteSha: c.remoteSha, syncedModifiedTime: null, dirty: true,
         });
-        files.setMeta(name, { remoteId: c.remotePath, remoteSha: c.remoteSha });
-        this.#queue.add(name);
+      } catch (err) {
+        overlays.toast(storageErrorMessage(err), "error");
+        return false;
       }
-      this.#syncSchedulerCounts();
-      this.emit("changed");
-      overlays.toast(`Kept renamed copy ${name} staged for your next GitHub commit.`, "ok");
-      return true;
     }
-
-    const cur = files.get(name);
+    this.#conflicts.delete(name);
+    this.#errors.delete(name);
+    if (isRenamedConflict) {
+      this.#ghRenames.set(name, { from: remoteName, baseSha: c.remoteSha });
+    }
     if (cur) {
-      StorageManager.saveLocalFile(name, cur.content, new Date().toISOString(), {
-        remoteId: c.remotePath, remoteSha: c.remoteSha, syncedModifiedTime: null, dirty: true,
-      });
+      files.load({ silent: true });
       files.setMeta(name, { remoteId: c.remotePath, remoteSha: c.remoteSha });
+      editors?.reloadFile?.(name);
       this.#queue.add(name);
     }
     this.#syncSchedulerCounts();
     this.emit("changed");
-    overlays.toast(`Kept your local copy of ${name}. Ready to commit & push.`, "ok");
+    overlays.toast(
+      isRenamedConflict
+        ? `Kept renamed copy ${name} staged for your next GitHub commit.`
+        : `Kept your local copy of ${name}. Ready to commit & push.`,
+      "ok"
+    );
     return true;
   }
 
   /** Explicit user-triggered GitHub commit & push: flushes open editors first, then commits atomically. */
-  async commitAndPush({ message = "" } = {}) {
+  async commitAndPush({ message = "", skipSave = false } = {}) {
     if (auth.provider !== "github" || !auth.user || auth.expired) return { ok: false, failedCount: 0, created: false, commitSha: null };
-    if (editors?.saveAllFiles) await editors.saveAllFiles();
+    if (!skipSave && editors?.saveAllFiles) {
+      const savedAll = await editors.saveAllFiles();
+      if (!savedAll) return { ok: false, failedCount: 1, created: false, commitSha: null };
+    }
     this.#scheduler?.clearFatalPause();
     return this.flush({ message });
   }
@@ -1144,7 +1231,7 @@ class Sync extends Emitter {
   /** Pull-only check for GitHub: never discards typed commit messages or unexpectedly pushes. */
   async pullOnly() {
     if (auth.provider !== "github" || !auth.user || auth.expired) return;
-    return this.syncAll({ autoFlush: false });
+    return this.syncAll();
   }
 
   /**
@@ -1159,14 +1246,18 @@ class Sync extends Emitter {
     }
     // Manual click after a prior loadError or per-file download error: re-run full syncAll to retry failed files!
     if (force && (this.loadError || this.#errors.size > 0)) {
-      await this.syncAll({ autoFlush: false });
+      await this.syncAll();
       return { checked: true, updated: !this.loadError };
     }
 
+    const checkWorkspace = StorageManager.currentUserEmail;
     this.#checkingRemote = true;
     this.emit("changed");
     try {
       const res = await this.#withAuth(() => GitHubSync.checkRemoteHead({ etag: this.#refEtag }));
+      if (!auth.user || auth.provider !== "github" || StorageManager.currentUserEmail !== checkWorkspace) {
+        return { checked: false };
+      }
       if (res.etag) this.#refEtag = res.etag;
       this.#scheduler?.notePullChecked();
       this.#persistGitHubPending();
@@ -1174,9 +1265,11 @@ class Sync extends Emitter {
         const hadConflictsBefore = this.#conflicts.size;
         this.#checkingRemote = false;
         await this.syncAll({
-          autoFlush: false,
           prefetchedHead: { headSha: res.headSha, etag: res.etag, emptyRepo: res.emptyRepo },
         });
+        if (!auth.user || auth.provider !== "github" || StorageManager.currentUserEmail !== checkWorkspace) {
+          return { checked: false };
+        }
         if (!this.loadError && this.#conflicts.size <= hadConflictsBefore) {
           const shortSha = GitHubSync.headSha ? ` (${GitHubSync.headSha.slice(0, 7)})` : "";
           overlays.toast(`Pulled latest changes from GitHub${shortSha}.`, "ok");
@@ -1187,7 +1280,7 @@ class Sync extends Emitter {
       if (!silent) overlays.toast("GitHub branch is already up to date.", "info");
       return { checked: true, updated: false };
     } catch (e) {
-      if (!silent && auth.user) {
+      if (!silent && auth.user && StorageManager.currentUserEmail === checkWorkspace) {
         overlays.toast(`Couldn't check GitHub: ${e?.message || e}`, "error");
       }
       return { checked: false, error: e };
@@ -1213,6 +1306,8 @@ class Sync extends Emitter {
   }
 
   async #flushGitHub({ message = "" } = {}) {
+    const pushWorkspace = StorageManager.currentUserEmail;
+    const isSameWorkspace = () => auth.user && auth.provider === "github" && StorageManager.currentUserEmail === pushWorkspace;
     this.syncing = true; this.emit("changed");
     let failedCount = 0;
     let pushFatal = false;
@@ -1221,9 +1316,11 @@ class Sync extends Emitter {
     let committed = false;
     let commitSha = null;
     let created = false;
+    let aborted = false;
 
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
+        if (!isSameWorkspace()) { aborted = true; break; }
         this.#ghInflightUpserts.clear();
         this.#ghInflightRenames.clear();
         this.#ghInflightDeleted.clear();
@@ -1267,16 +1364,29 @@ class Sync extends Emitter {
         }
 
         const res = await this.#withAuth(() => GitHubSync.pushBatch({ upserts, deletes, renames, message }));
+        if (!isSameWorkspace() || res?.aborted) {
+          aborted = true;
+          break;
+        }
         if (res.needReconcile) {
           if (attempt === 0) {
             // Reconcile without triggering a second concurrent flush, then retry inside this single lock!
             this.syncing = false;
-            await this.syncAll({ autoFlush: false });
-            if (!auth.user || auth.provider !== "github") return { ok: false, failedCount: 1, created: false, commitSha: null };
-            this.syncing = true; this.emit("changed");
-            if (!this.pending) {
-              return { ok: this.#conflicts.size === 0, failedCount: this.#conflicts.size, created: false, commitSha: GitHubSync.headSha };
+            await this.syncAll();
+            if (!isSameWorkspace()) { aborted = true; break; }
+            if (this.loadError) {
+              failedCount++;
+              pushReason = this.loadError;
+              break;
             }
+            if (!this.pending) {
+              committed = this.#conflicts.size === 0;
+              failedCount = this.#conflicts.size;
+              created = false;
+              commitSha = GitHubSync.headSha;
+              break;
+            }
+            this.syncing = true; this.emit("changed");
             continue;
           }
           failedCount++;
@@ -1352,42 +1462,46 @@ class Sync extends Emitter {
         break;
       }
     } catch (e) {
-      failedCount++;
-      pushReason = e?.message || "GitHub push failed";
-      retryAfterMs = e?.retryAfterMs ?? null;
-      pushFatal = e?.status === 401
-        || (e?.status === 403 && e?.code === "forbidden")
-        || e?.code === "branch_missing"
-        || e?.code === "branch_protected";
+      if (!isSameWorkspace()) {
+        aborted = true;
+      } else {
+        failedCount++;
+        pushReason = e?.message || "GitHub push failed";
+        retryAfterMs = e?.retryAfterMs ?? null;
+        pushFatal = e?.status === 401
+          || (e?.status === 403 && e?.code === "forbidden")
+          || e?.code === "branch_missing"
+          || e?.code === "branch_protected";
 
-      // BUG-7: If empty-repo bootstrap committed file #1 before step 2 failed, mark file #1 synced accurately!
-      if (e?.partialBlobShas && Array.isArray(e.partialCommittedNames)) {
-        const nowIso = new Date().toISOString();
-        const folder = GitHubSync.repo?.folder || "";
-        for (const name of e.partialCommittedNames) {
-          const blobSha = e.partialBlobShas.get(name) ?? null;
-          const remotePath = toRepoPath(name, folder);
-          const sentContent = this.#ghInflightUpserts.get(name);
-          const cur = files.get(name);
-          if (cur && blobSha) {
-            files.setMeta(name, { remoteId: remotePath, remoteSha: blobSha });
-            if (cur.content === sentContent) {
-              StorageManager.markLocalSynced(name, remotePath, nowIso, { remoteId: remotePath, remoteSha: blobSha });
-              this.#queue.delete(name);
-            } else {
-              StorageManager.updateLocalRemoteMeta(name, { remoteId: remotePath, remoteSha: blobSha, dirty: true });
+        // BUG-7: If empty-repo bootstrap committed file #1 before step 2 failed, mark file #1 synced accurately!
+        if (e?.partialBlobShas && Array.isArray(e.partialCommittedNames)) {
+          const nowIso = new Date().toISOString();
+          const folder = GitHubSync.repo?.folder || "";
+          for (const name of e.partialCommittedNames) {
+            const blobSha = e.partialBlobShas.get(name) ?? null;
+            const remotePath = toRepoPath(name, folder);
+            const sentContent = this.#ghInflightUpserts.get(name);
+            const cur = files.get(name);
+            if (cur && blobSha) {
+              files.setMeta(name, { remoteId: remotePath, remoteSha: blobSha });
+              if (cur.content === sentContent) {
+                StorageManager.markLocalSynced(name, remotePath, nowIso, { remoteId: remotePath, remoteSha: blobSha });
+                this.#queue.delete(name);
+              } else {
+                StorageManager.updateLocalRemoteMeta(name, { remoteId: remotePath, remoteSha: blobSha, dirty: true });
+              }
             }
+            this.#errors.delete(name);
           }
-          this.#errors.delete(name);
         }
-      }
 
-      if (auth.user) {
-        console.error("GitHub push failed:", e);
-        for (const name of this.#queue) {
-          if (!this.#conflicts.has(name)) this.#errors.set(name, e.message);
+        if (auth.user) {
+          console.error("GitHub push failed:", e);
+          for (const name of this.#queue) {
+            if (!this.#conflicts.has(name)) this.#errors.set(name, e.message);
+          }
+          overlays.toast(`Couldn't push to GitHub: ${e.message}`, "error");
         }
-        overlays.toast(`Couldn't push to GitHub: ${e.message}`, "error");
       }
     } finally {
       this.#ghInflightUpserts.clear();
@@ -1395,15 +1509,18 @@ class Sync extends Emitter {
       this.#ghInflightDeleted.clear();
       this.syncing = false;
       this.#running = null;
-      this.#syncSchedulerCounts();
-      if (failedCount) {
-        this.#scheduler?.recordPushResult({ ok: false, fatal: pushFatal, reason: pushReason, retryAfterMs });
-      } else if (committed) {
-        this.#scheduler?.recordPushResult({ ok: true });
+      if (!aborted && isSameWorkspace()) {
+        this.#syncSchedulerCounts();
+        if (failedCount) {
+          this.#scheduler?.recordPushResult({ ok: false, fatal: pushFatal, reason: pushReason, retryAfterMs });
+        } else if (committed) {
+          this.#scheduler?.recordPushResult({ ok: true });
+        }
       }
       this.emit("changed");
     }
 
+    if (aborted) return { ok: false, failedCount: 0, commitSha: null, created: false, aborted: true };
     return { ok: failedCount === 0, failedCount, commitSha, created };
   }
 
@@ -1419,6 +1536,7 @@ class Sync extends Emitter {
           pendingRenames: this.#ghRenames,
           prefetchedHead,
           isDirtyFile: (name) => editors?.isFileDirty?.(name) === true,
+          getUnsavedContent: (name) => editors?.getUnsavedContent?.(name) ?? null,
         }));
         if (!auth.user || auth.provider !== "github" || StorageManager.currentUserEmail !== syncWorkspace || !out) return;
         files.reconcile(out.results);
@@ -1434,6 +1552,7 @@ class Sync extends Emitter {
           else if (r.status === "synced") this.#queue.delete(r.name);
         }
         if (out.etag) this.#refEtag = out.etag;
+        this.#hasSubfolders = !!out.hasSubfolders;
         this.#scheduler?.notePullChecked();
         if (out.truncated) {
           overlays.toast("This GitHub folder has too many entries to list completely; remote deletion cleanup was skipped. Consider selecting a subfolder in GitHub sync.", "info", 7000);
@@ -1563,7 +1682,10 @@ const actions = {
     });
     if (next == null) return null;
     const final = files.normalize(next, ext);
-    if (final !== name) files.rename(name, final);
+    if (final !== name) {
+      try { files.rename(name, final); }
+      catch (err) { overlays.toast(err?.message || `Couldn't rename "${name}".`, "error"); return null; }
+    }
     return final;
   },
   async remove(name) {
@@ -1579,9 +1701,14 @@ const actions = {
     return ok;
   },
   duplicate(name) {
-    const copy = files.duplicate(name);
-    host.open(`file:${copy.name}`);
-    return copy.name;
+    try {
+      const copy = files.duplicate(name);
+      host.open(`file:${copy.name}`);
+      return copy.name;
+    } catch (err) {
+      overlays.toast(err?.message || `Couldn't duplicate "${name}".`, "error");
+      return null;
+    }
   },
   export(name) {
     const f = files.get(name);
@@ -1612,7 +1739,12 @@ export const host = {
         engine.setFile(ev.name, files.get(ev.name).content);
         let moved = false;
         for (const e of reports.entries) {
-          if (e.file === ev.oldName) { e.file = ev.name; moved = true; }
+          if (e.file === ev.oldName) {
+            e.file = ev.name;
+            e.format = inputFormatOf(ev.name);
+            if (e.format !== "journal") e.forecast = false;
+            moved = true;
+          }
         }
         if (moved) reports.emit("changed");
       }
@@ -1629,6 +1761,8 @@ export const host = {
   },
   open: (uri, opts) => editors.open(uri, opts),
   close: (uri) => editors.closeByUri(uri),
+  isFileDirty: (name) => editors?.isFileDirty?.(name) ?? false,
+  reloadFile: (name) => editors?.reloadFile?.(name),
   /** Opens the locator's file and shows that exact record (Activity uses this). Resolves { ok } or { ok:false, reason, message }. */
   reveal: (locator) => editors.reveal(`file:${locator.file}`, locator),
 };

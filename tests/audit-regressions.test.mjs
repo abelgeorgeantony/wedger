@@ -102,7 +102,9 @@ test("format.js guards invalid dates, balance assertions, quoted hyphenated comm
   assert.equal(isNegativeText('-"US-DOLLAR" 100'), true);
   assert.equal(needsRawEditing("2026-01-01=2026-01-05 Paid\n    expenses:food  $5\n    assets:cash"), true);
   assert.equal(needsRawEditing("2026-01-01 Paid\n    # note\n    expenses:food  $5\n    assets:cash"), true);
-  assert.equal(needsRawEditing("\n2026-01-01 * Cleared\n    expenses:food  $5\n    assets:cash"), true);
+  assert.equal(needsRawEditing("\n2026-01-01 * Cleared\n    expenses:food  $5\n    assets:cash"), false);
+  assert.equal(needsRawEditing("\n2026-01-01 * (CHK42) Cleared\n    expenses:food  $5\n    assets:cash"), true);
+  assert.equal(needsRawEditing("2026-01-01 Paid\n    expenses:food  $5 ; posting note\n    assets:cash"), true);
 });
 
 /* ------------------------------------------------------------------ find */

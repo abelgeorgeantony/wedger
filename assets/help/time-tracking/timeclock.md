@@ -26,6 +26,6 @@ A `.timeclock` file records exact timestamps when you start (`i`) and stop (`o`)
 
 ## Editing, filtering & deleting sessions
 
-- **Edit or delete a session**: hover or focus a session row (or swipe it on touch screens) and click **Edit**, **Delete**, or **More** (to inspect it in Raw view or manage individual events). You can also press [[shortcut:toggleView]] to edit the raw `.timeclock` text directly.
+- **Edit, duplicate, or delete a session**: use the **Edit**, **Delete**, and **More** buttons on any session row (on touch screens, swipe the row left to reveal them) to edit, delete, duplicate a session, inspect it in Raw view, or manage individual events. You can also press [[shortcut:toggleView]] to edit the raw `.timeclock` text directly.
 - **Bulk delete**: choose **Sessions → Select sessions** (or **Select all visible**), check sessions, and click **Delete…**.
 - **Filters, Sort & Search**: use **Filters** to narrow by date range, **Account**, **Project**, or **Status** (**All sessions**, **Running**, **Completed**, **With problems**); use **Sort** to order by date, duration, or account; and press [[shortcut:focusSearch]] to search with Match Case (`Aa`), Whole Word (`ab`), or Regex (`.*`).

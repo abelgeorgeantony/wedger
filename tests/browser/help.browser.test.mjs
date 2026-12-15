@@ -163,12 +163,8 @@ test("Help special file: layout, single h1, search quality, unclipped populated 
 });
 
 test("Help mobile layout (<= 820px): Topics drawer opens inside visible viewport without losing scroll", async () => {
-  const context = await browser.newContext({ viewport: { width: 500, height: 700 } });
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (e) => errors.push(String(e)));
+  const { context, page, errors } = await openApp(browser, srv.url, { viewport: { width: 500, height: 700 } });
   try {
-    await page.goto(srv.url, { waitUntil: "domcontentloaded" });
     await page.waitForSelector("#loading-overlay", { state: "hidden" });
     await page.click("#show-sidebar-btn");
     await page.click("#help-btn");

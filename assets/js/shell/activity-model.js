@@ -40,7 +40,15 @@ export function activityFormatOf(name) {
 }
 
 /* ----------------------------------------------------------------- helpers */
-const isIsoDate = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && isValidYmd(+s.slice(0, 4), +s.slice(5, 7), +s.slice(8, 10));
+/** Years the calendar and picker support: Date helpers are defined from year 1 and the calendar runs 1000–9999. */
+export const MIN_YEAR = 1000, MAX_YEAR = 9999;
+export const clampYear = (y) => Math.min(MAX_YEAR, Math.max(MIN_YEAR, Math.trunc(Number(y)) || MIN_YEAR));
+
+const isIsoDate = (s) => {
+  if (typeof s !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const y = +s.slice(0, 4);
+  return y >= MIN_YEAR && y <= MAX_YEAR && isValidYmd(y, +s.slice(5, 7), +s.slice(8, 10));
+};
 const byFileThenOrder = (a, b) => a.file.localeCompare(b.file) || a.order - b.order;
 const messagesAt = (model, lines) => {
   const want = new Set(lines.filter((n) => n != null));
@@ -124,7 +132,11 @@ export function readJournal(name, text, txns, rev = textRev(text)) {
     r.status = r.date ? "ok" : "problem";
     r.title = String(t.description ?? "").trim() || "(no description)";
     r.detail = { postings, hasDescription: !!String(t.description ?? "").trim() };
-    r.haystack = [date, r.date ? formatDateLong(r.date) : "", t.description ?? "", ...postings.map((p) => `${p.account} ${p.amount}`)].join("\n");
+    r.haystack = [
+      name, date, r.date ? formatDateLong(r.date) : "",
+      t.code ?? "", t.description ?? "", t.comment ?? "", t.rawText ?? "",
+      ...postings.map((p) => `${p.account} ${p.amount}`),
+    ].filter(Boolean).join("\n");
     r.matchKey = journalMatchKey(t);
     return r;
   });
@@ -138,21 +150,24 @@ export function readTimeclock(name, text, rev = textRev(text)) {
   let order = 0;
   for (const s of model.sessions) {
     const r = base({ file: name, format: "timeclock", kind: "session", id: s.id, order: order++, rev, line: s.line, endLine: Math.max(s.line, s.outEvent?.line ?? 0, ...s.inEvent.commentLines, ...(s.outEvent?.commentLines ?? [])) });
-    const crosses = !!s.end && s.end.date !== s.start.date;
-    r.date = s.start.date;
-    r.endDate = crosses ? s.end.date : null;
+    const startDate = isIsoDate(s.start.date) ? s.start.date : null;
+    const endDate = s.status === "closed" && s.end && isIsoDate(s.end.date) ? s.end.date : null;
+    const crosses = !!(startDate && endDate && endDate !== startDate);
+    r.date = startDate;
+    r.endDate = crosses ? endDate : null;
     r.timed = s.start.secondsOfDay != null;
     r.startSec = s.start.secondsOfDay;
     r.endSec = s.status === "closed" ? s.end.secondsOfDay : null;
     r.title = s.account || "(no account)";
-    r.status = s.status === "open" ? "running" : s.status === "invalid" ? "problem" : s.problems.length ? "warn" : "ok";
+    r.status = !startDate ? "problem" : s.status === "open" ? "running" : s.status === "invalid" ? "problem" : s.problems.length ? "warn" : "ok";
     r.problems = messagesAt(model, [s.line, s.outEvent?.line]);
+    if (!startDate && s.start.date && !r.problems.length) r.problems.push(`The date “${s.start.date}” isn't a date Activity can place on the calendar.`);
     r.detail = {
       account: s.account, description: s.description, comment: s.comment,
       running: s.status === "open", liveWall: s.status === "open" ? s.start.wall : null,
       seconds: s.status === "closed" ? s.durationSeconds : null, crossesMidnight: crosses,
     };
-    r.haystack = sessionHaystack(s);
+    r.haystack = `${name}\n${sessionHaystack(s)}`;
     r.matchKey = sessionMatchKey(s);
     records.push(r);
   }
@@ -161,14 +176,14 @@ export function readTimeclock(name, text, rev = textRev(text)) {
   for (const ev of model.events) {
     if (ev.type === "ignored" || ev.sessionId != null) continue;
     const r = base({ file: name, format: "timeclock", kind: "event", id: ev.id, order: order++, rev, line: ev.line, endLine: Math.max(ev.line, ...ev.commentLines) });
-    r.date = ev.date;
-    r.timed = ev.secondsOfDay != null && !!ev.date;
+    r.date = isIsoDate(ev.date) ? ev.date : null;
+    r.timed = ev.secondsOfDay != null && !!r.date;
     r.startSec = r.timed ? ev.secondsOfDay : null;
     r.title = ev.account || (ev.type === "in" ? "Clock-in without an account" : "Clock-out");
     r.status = "problem";
     r.problems = messagesAt(model, [ev.line]);
     r.detail = { account: ev.account, description: ev.description, comment: ev.comment, running: false, orphan: ev.type === "out" ? "clock-out" : "clock-in", lineText: model.lines[ev.line - 1]?.text.trim() ?? "" };
-    r.haystack = [ev.account, ev.description, ev.comment, ev.date, ev.dateText, "problem"].filter(Boolean).join("\n");
+    r.haystack = [name, ev.account, ev.description, ev.comment, ev.date, ev.dateText, "problem"].filter(Boolean).join("\n");
     r.matchKey = `event|${model.lines[ev.line - 1]?.text.trim() ?? ev.id}`;
     records.push(r);
   }
@@ -182,18 +197,18 @@ export function readTimedot(name, text, rev = textRev(text)) {
   const records = model.postings.map((p, order) => {
     const day = dayById.get(p.dayId);
     const r = base({ file: name, format: "timedot", kind: "posting", id: p.id, order, rev, line: p.line, endLine: Math.max(p.line, ...p.commentLines) });
-    const badAmount = !p.valid, badDate = !day?.valid;
+    const badAmount = !p.valid, badDate = !day?.valid || !isIsoDate(day?.date);
     r.date = badDate ? null : day.date;
     r.title = p.account || "(no account)";
     r.status = badAmount || badDate ? "problem" : "ok";
     r.problems = messagesAt(model, [p.line, badDate ? day?.line : null]);
-    if (badDate && !r.problems.length) r.problems.push(`The day heading “${day?.dateText ?? ""}” isn't a real date.`);
+    if (badDate && !r.problems.length) r.problems.push(`The day heading “${day?.dateText ?? ""}” isn't a date Activity can place on the calendar.`);
     r.detail = {
       account: p.account, raw: p.raw, notation: p.kind, comment: p.comment, dayDescription: day?.description ?? "",
       types: p.types.map((t) => ({ type: t.type, seconds: t.seconds })),
       seconds: badAmount || badDate ? null : p.seconds, badAmount, badDate,
     };
-    r.haystack = postingHaystack(p, day);
+    r.haystack = `${name}\n${postingHaystack(p, day)}`;
     r.matchKey = postingMatchKey(p, day);
     return r;
   });
@@ -255,7 +270,8 @@ export function filterRecords(records, { excludedFormats = new Set(), excludedFi
     if (excludedFormats.has(r.format) || excludedFiles.has(r.file)) return false;
     if (f.from || f.to) {
       if (!r.date) return false;                                   // an unreadable date can't be compared with a range
-      if ((f.from && r.date < f.from) || (f.to && r.date > f.to)) return false;
+      const lastDate = r.endDate && r.endDate >= r.date ? r.endDate : r.date;
+      if ((f.from && lastDate < f.from) || (f.to && r.date > f.to)) return false;
     }
     if (q && compiled && !compiled.test(r.haystack)) return false;
     return true;
@@ -333,7 +349,11 @@ export function describeRecord(r) {
 }
 
 /* ---------------------------------------------------------------- calendar */
-export const monthTitle = (y, m) => new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+export function monthTitle(y, m) {
+  const d = new Date(0);
+  d.setUTCFullYear(y, m - 1, 1);
+  return d.toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+}
 
 /** Moves a (year, month 1–12) by `delta` months across year boundaries. */
 export function shiftMonth(y, m, delta) {
@@ -412,10 +432,6 @@ export const inRange = (iso, { from = "", to = "" } = {}) => !!(from || to) && (
 
 /** The first and last day of a month as ISO dates. */
 export const monthBounds = (year, month) => ({ first: isoFromParts(year, month, 1), last: isoFromParts(year, month, daysInMonth(year, month)) });
-
-/** Years the picker offers: the date helpers are only defined from year 1, and Date.UTC treats 0–99 as 19xx. */
-export const MIN_YEAR = 1000, MAX_YEAR = 9999;
-export const clampYear = (y) => Math.min(MAX_YEAR, Math.max(MIN_YEAR, Math.trunc(Number(y)) || MIN_YEAR));
 
 /** "2026-11-03" moved by `n` days. Re-exported so the calendar's keyboard handling needs only this module. */
 export const moveDay = (iso, n) => addDaysIso(iso, n);

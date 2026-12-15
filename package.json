@@ -1,7 +1,7 @@
 {
   "name": "wedger",
   "version": "1.0.0",
-  "description": "",
+  "description": "Local-first plain text accounting and time tracking in the browser, powered by hledger in WebAssembly.",
   "type": "module",
   "directories": {
     "doc": "docs"
@@ -15,21 +15,26 @@
     "type": "git",
     "url": "git+https://github.com/abelgeorgeantony/wedger.git"
   },
-  "keywords": [],
-  "author": "",
+  "keywords": [
+    "hledger",
+    "plain-text-accounting",
+    "accounting",
+    "timeclock",
+    "timedot",
+    "wasm",
+    "local-first"
+  ],
+  "author": "Abel George Antony",
   "license": "ISC",
   "bugs": {
     "url": "https://github.com/abelgeorgeantony/wedger/issues"
   },
   "homepage": "https://github.com/abelgeorgeantony/wedger#readme",
-  "dependencies": {
+  "devDependencies": {
     "@codemirror/commands": "6.11.1",
     "@codemirror/search": "6.7.2",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.43.13",
-    "codemirror": "6.0.2"
-  },
-  "devDependencies": {
     "esbuild": "0.28.2",
     "jsdom": "^26.1.0",
     "playwright": "1.63.0"

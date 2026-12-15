@@ -46,7 +46,16 @@ export function bindDialog({ root, close, run, busyLabel = "Saving…" }) {
 
   const clear = () => {
     banner.hidden = true; banner.replaceChildren();
-    for (const el of form.querySelectorAll("[aria-invalid]")) { el.removeAttribute("aria-invalid"); el.removeAttribute("aria-describedby"); }
+    for (const el of form.querySelectorAll("[aria-invalid]")) {
+      el.removeAttribute("aria-invalid");
+      const errId = el.dataset.errDescribedby;
+      if (errId) {
+        const rest = (el.getAttribute("aria-describedby") ?? "").split(/\s+/).filter((t) => t && t !== errId);
+        if (rest.length) el.setAttribute("aria-describedby", rest.join(" "));
+        else el.removeAttribute("aria-describedby");
+        delete el.dataset.errDescribedby;
+      }
+    }
     for (const el of form.querySelectorAll("[data-error-for]")) { el.hidden = true; el.textContent = ""; }
   };
   /** Shows a message beside `field` (and focuses it), or in the banner when it isn't about one field. */
@@ -57,7 +66,11 @@ export function bindDialog({ root, close, run, busyLabel = "Saving…" }) {
     if (target && slot) {
       slot.textContent = message; slot.hidden = false;
       slot.id ||= `err-${field}-${Math.random().toString(36).slice(2, 7)}`;
-      target.setAttribute("aria-invalid", "true"); target.setAttribute("aria-describedby", slot.id);
+      target.setAttribute("aria-invalid", "true");
+      const existing = (target.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean);
+      if (!existing.includes(slot.id)) existing.push(slot.id);
+      target.setAttribute("aria-describedby", existing.join(" "));
+      target.dataset.errDescribedby = slot.id;
       target.focus();
     } else {
       banner.replaceChildren(h("span", {}, message)); banner.hidden = false;

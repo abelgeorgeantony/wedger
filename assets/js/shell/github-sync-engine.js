@@ -540,8 +540,7 @@ export class GitHubSyncScheduler {
       this.#syntaxGraceUntil = null;
       this.#backoffStep = 0;
       this.#backoffUntil = null;
-      this.#fatalPaused = false;
-      this.#fatalReason = null;
+      // Preserve #fatalPaused / #fatalReason (e.g. expired token or missing branch) until explicitly cleared.
     } else {
       if (firstDirtyAt !== undefined) {
         this.#firstDirtyAt = firstDirtyAt ?? this.#now();
@@ -623,7 +622,9 @@ export class GitHubSyncScheduler {
       this.#recompute();
     } else if (state === "hidden") {
       this.#clearPullTimer();
-      // Never spam commits on quick Alt-Tab! Only flush on hide if smart deadline was ALREADY due.
+      // Never spam commits on quick Alt-Tab! Only flush on hide if smart deadline was ALREADY due
+      // and the syntax soft-guard isn't holding the commit back.
+      const now = this.#now();
       if (
         this.#mode === "smart" &&
         this.#pendingCount > 0 &&
@@ -633,9 +634,15 @@ export class GitHubSyncScheduler {
         !this.#checkUnsavedTabs() &&
         !this.#checkModalOrBusy() &&
         this.#firstDirtyAt != null &&
-        this.#now() >= this.#firstDirtyAt + this.#intervalMs &&
-        (!this.#backoffUntil || this.#now() >= this.#backoffUntil)
+        now >= this.#firstDirtyAt + this.#intervalMs &&
+        (!this.#backoffUntil || now >= this.#backoffUntil) &&
+        (!this.#syntaxGraceUntil || now >= this.#syntaxGraceUntil)
       ) {
+        if (this.#syntaxGraceUntil == null && this.#hasSyntaxError()) {
+          this.#syntaxGraceUntil = now + this.#syntaxGraceMs;
+          this.#recompute();
+          return;
+        }
         this.#clearCommitTimer();
         Promise.resolve(this.#onCommit({ trigger: "hidden-overdue" })).catch(() => {});
       }
@@ -817,7 +824,13 @@ export class GitHubSyncScheduler {
     try {
       await this.#onCommit({ trigger: "smart-checkpoint" });
     } catch {
-      /* errors are reported via recordPushResult */
+      if (this.#waitingReason === "committing") this.recordPushResult({ ok: false });
+      return;
+    }
+    // Never stay stuck in "committing" if #onCommit returned early without calling recordPushResult()/syncCounts().
+    if (this.#waitingReason === "committing") {
+      this.#waitingReason = null;
+      this.#emit();
     }
   }
 

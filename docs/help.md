@@ -146,8 +146,8 @@ Other optional keys:
 | `caption`  | text under the figure (searchable)                                      |
 | `callouts` | `[{ "target": "<selector>", "fallback": "<optional selector>", "text": "..." }]`, numbered in order. Callouts on `app`/`shell:` figures get a **Show me** button that highlights the real control in the app |
 | `width`    | natural width of the frame in CSS px (default: the live element's width, or 880/560 for templates) |
-| `height`   | natural height in px (default: measured from content, up to `maxHeight` / 1200) |
-| `maxHeight`| maximum measured height in px (default: 1200, max 4000)                 |
+| `height`   | natural height in px (default: measured from content, up to `maxHeight` / 1450) |
+| `maxHeight`| maximum measured height in px (default: 1450, max 4000)                 |
 | `editor`   | `app` only: a template to show in the editor area instead of the empty state, e.g. `"template:special/welcome.html"` |
 | `fixture`  | templates only: name of a built-in safe sample fixture in `assets/js/help/figures.js` (e.g. `"create-file"`, `"add-transaction"`, `"settings"`) to populate controller-driven slots with realistic UI |
 | `show`     | selectors whose `hidden` attribute is removed (reveal panels, menus)    |

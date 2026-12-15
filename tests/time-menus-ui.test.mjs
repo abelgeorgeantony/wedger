@@ -9,20 +9,15 @@ globalThis.window = globalThis;
 globalThis.location = { protocol: "file:", hostname: "localhost" };
 const html = (rel) => readFileSync(new URL(`../assets/${rel}`, import.meta.url), "utf8");
 const MENUS = { journal: "views/journal-menu.html", timeclock: "special/timeclock-menu.html", timedot: "special/timedot-menu.html" };
+const ALL_SEARCH_MENUS = { ...MENUS, activity: "special/activity-menu.html", reportsOutput: "special/reports-output-menu.html" };
 const FIRST = { journal: "Transactions", timeclock: "Sessions", timedot: "Entries" };
 
 const menuLabels = (src) => [...src.matchAll(/<button class="menubar__btn"[^>]*>\s*([A-Za-z]+)/g)].map((m) => m[1]);
 const searchButton = (src) => /<button[^>]*data-shortcut-title="focusSearch"[^>]*>[\s\S]*?<\/button>/.exec(src)?.[0] ?? "";
 const panelOf = (src, name) => new RegExp(`data-menu="${name}"[\\s\\S]*?(?=\\n  <div class="menubar__item"|\\n</nav>)`).exec(src)?.[0] ?? "";
 
-for (const [format, rel] of Object.entries(MENUS)) {
-  test(`${format}: the first menu keeps its format-specific name; Filters, Sort and Reports follow`, () => {
-    const labels = menuLabels(html(rel));
-    assert.equal(labels[0], FIRST[format]);
-    for (const l of ["Search", "Filters", "Sort", "Reports"]) assert.ok(labels.includes(l), `${format} has ${l}`);
-  });
-
-  test(`${format}: Search says just "Search"; the shortcut lives in the tooltip mechanism`, () => {
+for (const [name, rel] of Object.entries(ALL_SEARCH_MENUS)) {
+  test(`${name}: Search says just "Search"; the shortcut lives in the tooltip mechanism`, () => {
     const src = html(rel);
     const btn = searchButton(src);
     assert.ok(btn, "the Search trigger uses data-shortcut-title");
@@ -31,6 +26,14 @@ for (const [format, rel] of Object.entries(MENUS)) {
     assert.match(btn, /title="Search"/, "the tooltip's base text");
     assert.doesNotMatch(src, /Ctrl\s*\+\s*K|⌘\s*K|Control\+K/i, "the shortcut is never hardcoded");
     assert.doesNotMatch(src, /data-shortcut="focusSearch"/);
+  });
+}
+
+for (const [format, rel] of Object.entries(MENUS)) {
+  test(`${format}: the first menu keeps its format-specific name; Filters, Sort and Reports follow`, () => {
+    const labels = menuLabels(html(rel));
+    assert.equal(labels[0], FIRST[format]);
+    for (const l of ["Search", "Filters", "Sort", "Reports"]) assert.ok(labels.includes(l), `${format} has ${l}`);
   });
 
   test(`${format}: Sort applies immediately (no Apply / Cancel)`, () => {
@@ -67,7 +70,7 @@ test("the Search tooltip carries the configured shortcut and follows a change; a
   const { window: w } = new JSDOM("<!doctype html><body></body>");
   globalThis.document = w.document;
   const { KeyboardShortcuts, bindShortcutHints } = await import("../assets/js/shell/keyboard-shortcuts.js");
-  for (const [format, rel] of Object.entries(MENUS)) {
+  for (const [format, rel] of Object.entries(ALL_SEARCH_MENUS)) {
     const store = new Map();
     const svc = new KeyboardShortcuts({ storage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) }, mac: false });
     w.document.body.innerHTML = html(rel);

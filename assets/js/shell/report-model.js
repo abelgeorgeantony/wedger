@@ -148,17 +148,22 @@ function statementModel(result, { totalLabel = "Net", grouping = "auto" } = {}) 
     const dateHeaders = payload.cbrDates.map(formatSpanHeader);
     const columns = ["Account", ...dateHeaders, "Total"];
     const rows = [];
+    const rowKinds = [];
     for (const sub of subs) {
       const title = typeof sub?.[0] === "string" ? sub[0] : "";
       const subRows = sub?.[1]?.prRows;
       if (!Array.isArray(subRows) || !subRows.length) continue;
-      if (title) rows.push([title, ...dateHeaders.map(() => ""), ""]);
+      if (title) {
+        rows.push([title, ...dateHeaders.map(() => ""), ""]);
+        rowKinds.push("section");
+      }
       for (const r of subRows) {
         rows.push([
           r.prrName ?? "",
           ...(Array.isArray(r.prrAmounts) ? r.prrAmounts.map((a) => formatAmounts(amountsOf(a), grouping)) : dateHeaders.map(() => "")),
           formatAmounts(amountsOf(r.prrTotal), grouping),
         ]);
+        rowKinds.push("");
       }
       const st = sub[1].prTotals;
       if (st) {
@@ -167,6 +172,7 @@ function statementModel(result, { totalLabel = "Net", grouping = "auto" } = {}) 
           ...(Array.isArray(st.prrAmounts) ? st.prrAmounts.map((a) => formatAmounts(amountsOf(a), grouping)) : dateHeaders.map(() => "")),
           formatAmounts(amountsOf(st.prrTotal), grouping),
         ]);
+        rowKinds.push("subtotal");
       }
     }
     if (!rows.length) return { kind: "empty", message: NO_STATEMENT_DATA };
@@ -176,7 +182,7 @@ function statementModel(result, { totalLabel = "Net", grouping = "auto" } = {}) 
       ...(Array.isArray(ct.prrAmounts) ? ct.prrAmounts.map((a) => formatAmounts(amountsOf(a), grouping)) : dateHeaders.map(() => "")),
       formatAmounts(amountsOf(ct.prrTotal), grouping),
     ] : null;
-    return { kind: "table", columns, align: columns.map((_, i) => (i === 0 ? "left" : "right")), rows, ...(footer ? { footer } : {}) };
+    return { kind: "table", columns, align: columns.map((_, i) => (i === 0 ? "left" : "right")), rows, rowKinds, ...(footer ? { footer } : {}) };
   }
 
   const sections = [];
@@ -229,11 +235,16 @@ function formatSpanHeader(pair) {
 
 function registerModel(result, grouping = "auto") {
   const payload = payloadOf(result);
+  if (typeof payload === "string") return textModel(result);
   if (!Array.isArray(payload) || !payload.length) return { kind: "empty", message: "No postings to show." };
   let lastDate = "", lastDesc = "";
   const rows = payload.map((row) => {
-    if (row[0] != null) lastDate = row[0];
-    if (row[2] != null) lastDesc = row[2];
+    if (row[0] != null) {
+      lastDate = row[0];
+      lastDesc = row[2] != null ? row[2] : "";
+    } else if (row[2] != null) {
+      lastDesc = row[2];
+    }
     const p = row[3] ?? {};
     return [lastDate, lastDesc, p.paccount ?? "", formatAmounts(amountsOf(p.pamount), grouping), formatAmounts(amountsOf(row[4]), grouping)];
   });
@@ -263,6 +274,7 @@ function formatBudgetCell(cell, grouping) {
 
 function budgetModel(result, grouping = "auto") {
   const payload = payloadOf(result);
+  if (typeof payload === "string") return textModel(result);
   if (!payload?.prRows?.length) return { kind: "empty", message: "No budget data to show. Add a periodic rule (like ~ monthly) to define a budget." };
   const columns = ["Account", ...(payload.prDates ?? []).map(formatSpanHeader), "Total"];
   const rows = payload.prRows.map((r) => [
@@ -330,7 +342,7 @@ function statsModel(result) {
     ["Tags", String(payload.tagCount ?? 0)],
     ["Market prices", String(payload.marketPriceCount ?? 0)],
   ];
-  return { kind: "table", columns: ["Metric", "Value"], align: ["left", "right"], rows };
+  return { kind: "table", columns: ["Metric", "Value"], align: ["left", "right"], rows, noSign: true, fileCells: [[0, 1]] };
 }
 
 function activityModel(result) {
@@ -420,6 +432,7 @@ function closeModel(result) {
 
 function filesModel(result) {
   const payload = payloadOf(result);
+  if (typeof payload === "string") return textModel(result);
   const list = payload?.files;
   if (!Array.isArray(list) || !list.length) return { kind: "empty", message: "No files." };
   return {
@@ -427,11 +440,13 @@ function filesModel(result) {
     columns: ["File", "Depth", "Lines"],
     align: ["left", "right", "right"],
     rows: list.map((f) => [String(f?.path ?? ""), String(f?.depth ?? 0), String(f?.lines ?? 0)]),
+    fileCols: [0],
   };
 }
 
 function accountTypesModel(result) {
   const payload = payloadOf(result);
+  if (typeof payload === "string") return textModel(result);
   if (!Array.isArray(payload) || !payload.length) return { kind: "empty", message: "No accounts found." };
   return {
     kind: "table",
@@ -481,6 +496,44 @@ function pricesModel(result, grouping = "auto") {
 
 const STATUS_MARK = { Cleared: "*", Pending: "!" };
 
+function formatPrintPrice(aprice, grouping) {
+  if (!aprice || typeof aprice !== "object") return "";
+  const op = aprice.tag === "TotalPrice" ? "@@" : aprice.tag === "UnitPrice" ? "@" : null;
+  if (!op || !aprice.contents) return "";
+  const amt = formatAmounts(amountsOf([aprice.contents]), grouping);
+  return amt ? ` ${op} ${amt}` : "";
+}
+
+function formatPrintAmounts(rawList, grouping) {
+  if (!Array.isArray(rawList) || !rawList.length) return "";
+  return rawList.map((raw) => {
+    const parsed = amountFromHledger(raw);
+    if (!parsed) return "";
+    return `${formatMoney(parsed.value, parsed, grouping)}${formatPrintPrice(raw?.aprice, grouping)}`;
+  }).filter(Boolean).join(", ");
+}
+
+function formatPrintAssertion(ba, grouping) {
+  if (!ba || typeof ba !== "object" || !ba.baamount) return "";
+  const amt = formatAmounts(amountsOf([ba.baamount]), grouping);
+  if (!amt) return "";
+  return ` ${ba.batotal ? "==" : "="}${ba.bainclusive ? "*" : ""} ${amt}`;
+}
+
+function formatPrintAccount(p) {
+  const name = p.paccount ?? "";
+  if (p.ptype === "VirtualPosting") return `(${name})`;
+  if (p.ptype === "BalancedVirtualPosting") return `[${name}]`;
+  return name;
+}
+
+function commentLinesOf(raw) {
+  if (typeof raw !== "string") return [];
+  const parts = raw.replace(/\r\n?/g, "\n").split("\n");
+  while (parts.length && !parts[parts.length - 1].trim()) parts.pop();
+  return parts;
+}
+
 function formatPrintTransaction(t, grouping) {
   const head = [t.tdate || ""];
   if (t.tdate2) head[0] += `=${t.tdate2}`;
@@ -489,17 +542,26 @@ function formatPrintTransaction(t, grouping) {
   if (t.tcode) head.push(`(${t.tcode})`);
   if (t.tdescription) head.push(t.tdescription);
   let first = head.filter(Boolean).join(" ");
-  const tc = typeof t.tcomment === "string" ? t.tcomment.trim() : "";
-  if (tc) first += `  ; ${tc.replace(/\n+/g, " ")}`;
+  const tcLines = commentLinesOf(t.tcomment);
+  if (tcLines.length && tcLines[0].trim()) first += `  ; ${tcLines[0].trim()}`;
   const lines = [first];
+  for (let i = 1; i < tcLines.length; i++) {
+    const c = tcLines[i].trim();
+    lines.push(c ? `    ; ${c}` : "    ;");
+  }
   for (const p of t.tpostings ?? []) {
     const pmark = STATUS_MARK[p.pstatus] ? `${STATUS_MARK[p.pstatus]} ` : "";
-    const amt = formatAmounts(amountsOf(p.pamount), grouping);
-    const pc = typeof p.pcomment === "string" ? p.pcomment.trim() : "";
-    let line = `    ${pmark}${p.paccount ?? ""}`;
-    if (amt) line += `  ${amt}`;
-    if (pc) line += `  ; ${pc.replace(/\n+/g, " ")}`;
+    const amt = formatPrintAmounts(p.pamount, grouping);
+    const assertion = formatPrintAssertion(p.pbalanceassertion, grouping);
+    const pcLines = commentLinesOf(p.pcomment);
+    let line = `    ${pmark}${formatPrintAccount(p)}`;
+    if (amt || assertion) line += `  ${amt}${assertion}`.replace(/^  \s+/, "  ");
+    if (pcLines.length && pcLines[0].trim()) line += `  ; ${pcLines[0].trim()}`;
     lines.push(line);
+    for (let i = 1; i < pcLines.length; i++) {
+      const c = pcLines[i].trim();
+      lines.push(c ? `    ; ${c}` : "    ;");
+    }
   }
   return lines.join("\n");
 }
@@ -615,6 +677,32 @@ export function rawText(result) {
   if (typeof payload === "string") return payload;
   if (result && typeof result === "object") { const { meta, ...fromEngine } = result; return JSON.stringify(fromEngine, null, 2); }   // `meta` is Wedger's note about the run, not engine output
   return JSON.stringify(result, null, 2);
+}
+
+/** Plain-text summary of a rendered model for search matching. */
+export function modelToSearchText(model, grouping = "auto") {
+  if (!model) return "";
+  const parts = [];
+  if (model.kind === "table") {
+    if (model.columns?.length) parts.push(model.columns.join(" "));
+    for (const r of model.rows ?? []) parts.push(r.join(" "));
+    if (model.footer) parts.push(model.footer.join(" "));
+  } else if (model.kind === "tree") {
+    for (const s of model.sections ?? []) {
+      if (s.title) parts.push(s.title);
+      for (const r of treeToRows(s.nodes ?? [])) parts.push(`${r.full} ${formatAmounts(r.amounts, grouping)}`);
+      if (s.total) parts.push(`Total ${formatAmounts(s.total, grouping)}`);
+    }
+    if (model.total) parts.push(`${model.totalLabel ?? "Total"} ${formatAmounts(model.total, grouping)}`);
+  } else if (model.kind === "text") {
+    parts.push(model.text ?? "");
+  } else if (model.kind === "empty") {
+    parts.push(model.message ?? "");
+  } else if (model.kind === "svg" && typeof model.csv === "string") {
+    parts.push(model.csv);
+  }
+  if (model.notes?.length) parts.push(...model.notes);
+  return parts.join("\n");
 }
 
 /** Plain-text/CSV exports of a model (copy & download). */

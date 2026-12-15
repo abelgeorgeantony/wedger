@@ -104,11 +104,18 @@ export function createTimeShell({ root, view, host, kind, menubar, render, onMen
 
   /* ----- raw editor: the textarea is the value bridge, CodeMirror the editor; undo survives rendered edits ----- */
   const ta = slot("text");
+  // Seed textarea BEFORE mounting CodeMirror so initial load isn't pushed as an undoable "" -> file edit.
+  ta.value = session.text;
   const editor = createBoundEditor(ta, {
     dispatchInput: true, resetHistoryOnSet: false, lineWrapping: false, language: kind,
     lineNumbers: !!host.settings.get("lineNumbers"), onSelection: () => updatePos(),
   });
-  ta.value = session.text;
+  const syncEditorFromSession = ({ resetHistory = false } = {}) => {
+    const norm = session.text.replace(/\r\n?/g, "\n");
+    if (!resetHistory && norm === editor.value) return;
+    if (typeof editor.setValue === "function") editor.setValue(session.text, { resetHistory });
+    else ta.value = session.text;
+  };
   ta.addEventListener("input", () => {
     host.sync.noteActivity?.();
     session.setText(ta.value, "raw");
@@ -144,7 +151,10 @@ export function createTimeShell({ root, view, host, kind, menubar, render, onMen
   const renderSoon = debounce(renderNow, 200);
 
   session.on("text", ({ source }) => {
-    if (source !== "raw") ta.value = session.text;               // programmatic: no input event, undo history kept
+    if (source !== "raw") {
+      // External sync / store reloads reset undo history; in-app rendered mutations keep undo history.
+      syncEditorFromSession({ resetHistory: source === "external" || source === "reload" });
+    }
     if (source === "raw") { stale = true; if (mode === "rendered") renderSoon(); }
     else renderNow();
     renderStatus({ deferIssues: source === "raw" });
@@ -169,8 +179,9 @@ export function createTimeShell({ root, view, host, kind, menubar, render, onMen
     sync.classList.toggle("statusbar__warn", st === "error" || st === "conflict");
     sync.title = (st === "error" || st === "conflict")
       ? (host.sync.errorOf(name()) ?? "")
-      : (host.auth.user ? "Open GitHub sync" : "");
-    sync.style.cursor = host.auth.user ? "pointer" : "";
+      : (host.auth.user ? `Open ${host.sync.providerName || "cloud"} sync` : "");
+    if ("disabled" in sync) sync.disabled = !host.auth.user;
+    else sync.style.cursor = host.auth.user ? "pointer" : "";
     slot("status-saved").textContent = session.isDirty ? "Unsaved changes" : "Saved";
     if (deferIssues) renderIssuesSoon(); else renderIssuesPart();
   }
@@ -206,7 +217,7 @@ export function createTimeShell({ root, view, host, kind, menubar, render, onMen
     for (const el of menubar.querySelectorAll("[data-needs=rendered]")) el.disabled = mode !== "rendered";
     menu.close();
     if (mode === "rendered") { if (stale) renderNow(); }
-    else { ta.value = session.text; requestAnimationFrame(() => { if (!disposed) editor.refresh(); }); updatePos(); }
+    else { syncEditorFromSession(); requestAnimationFrame(() => { if (!disposed) editor.refresh(); }); updatePos(); }
     renderStatus();
     shell.emit("mode", mode);
   }
@@ -215,9 +226,19 @@ export function createTimeShell({ root, view, host, kind, menubar, render, onMen
   /** Shows a source line in the Raw editor (used by every "Line N" button). */
   function gotoLine(n) {
     setMode("raw");
-    const line = session.model.lines[n - 1];
-    if (!line) return;
-    requestAnimationFrame(() => { if (disposed) return; editor.refresh(); editor.setSelection(line.start, line.end); editor.focus(); updatePos(); });
+    requestAnimationFrame(() => {
+      if (disposed) return;
+      const doc = editor.view?.state?.doc;
+      if (doc && typeof doc.line === "function") {
+        if (n < 1 || n > doc.lines) return;
+        const line = doc.line(n);
+        editor.refresh(); editor.setSelection(line.from, line.to); editor.focus(); updatePos();
+      } else {
+        const line = session.model.lines[n - 1];
+        if (!line) return;
+        editor.refresh(); editor.setSelection(line.start, line.end); editor.focus(); updatePos();
+      }
+    });
   }
 
   /* ----- housekeeping ----- */
@@ -244,7 +265,8 @@ export function createTimeShell({ root, view, host, kind, menubar, render, onMen
       return true;
     },
     onShow() { syncHeading(); editor.refresh(); setMode(mode); if (mode === "raw") { editor.focus(); updatePos(); } shell.emit("show"); },
-    onHide() { session.flush(); shell.emit("hide"); },
+    onHide() { menu.close(); session.flush(); shell.emit("hide"); },
+    getText: () => session.text,
     save: () => session.save(),
     flush: () => session.flush(),
     reloadFromStore: () => session.reloadFromStore(),

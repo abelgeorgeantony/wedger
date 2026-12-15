@@ -28,6 +28,7 @@ export const assets = {
   },
   async json(rel) { return JSON.parse(await this.text(rel)); },
   module(rel) { return import(new URL(rel, ASSETS).href); },
+  clearCache() { cache.clear(); },
 };
 
 function matches(sel, { uri, scheme, path }) {

@@ -20,7 +20,7 @@ A `.timedot` file groups time entries by **day**, making it fast to log how you 
 ## How do I log, edit, or organize time?
 
 - **Add entries & days**: open **Entries → Add entry…** or **Entries → Add day…** in the menu bar. Each day header also has a **`+`** button to add an entry straight to that day and a **`⋮`** menu for day-level actions (edit day description/date or delete the day).
-- **Edit, delete, or inspect in Raw**: hover or focus any entry row (or swipe it on touch screens) to reveal **Edit**, **Delete**, and **Raw** (jump to that line in Raw view). Use **Entries → Select entries** to delete multiple entries at once.
+- **Edit, duplicate, or delete**: use the **Edit**, **Delete**, and **More** buttons on any entry row (on touch screens, swipe the row left to reveal them) to edit, delete, duplicate an entry, or jump straight to that line in Raw view. Use **Entries → Select entries** to delete multiple entries at once.
 - **Filters, Sort & Search**: filter by date range, **Account**, or **Project**; sort by date (grouped by day), duration, or account; or press [[shortcut:focusSearch]] to search across accounts, comments, notation, dates, and letter types.
 
 ## Supported `.timedot` quantities

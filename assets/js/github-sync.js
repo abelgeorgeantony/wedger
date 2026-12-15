@@ -365,6 +365,7 @@ export const GitHubSync = {
         };
       }
     } catch { /* corrupt session */ }
+    storageRemove(globalThis.localStorage, "wedger_github_session_moved");
     storageRemove(globalThis.localStorage, SESSION_KEY);
     storageRemove(globalThis.sessionStorage, SESSION_KEY);
     return null;
@@ -383,8 +384,13 @@ export const GitHubSync = {
     });
     if (this.remember === false) {
       storageSet(globalThis.sessionStorage, SESSION_KEY, payload);
-      storageRemove(globalThis.localStorage, SESSION_KEY);
+      if (storageGet(globalThis.localStorage, SESSION_KEY) != null) {
+        // Distinguish moving the session to sessionStorage from an explicit sign-out for sibling tabs.
+        storageSet(globalThis.localStorage, "wedger_github_session_moved", String(Date.now()));
+        storageRemove(globalThis.localStorage, SESSION_KEY);
+      }
     } else {
+      storageRemove(globalThis.localStorage, "wedger_github_session_moved");
       storageSet(globalThis.localStorage, SESSION_KEY, payload);
       storageRemove(globalThis.sessionStorage, SESSION_KEY);
     }
@@ -413,6 +419,7 @@ export const GitHubSync = {
     this.expired = false;
     this.tokenExpiresAt = null;
     this.remember = true;
+    storageRemove(globalThis.localStorage, "wedger_github_session_moved");
     storageRemove(globalThis.localStorage, SESSION_KEY);
     storageRemove(globalThis.sessionStorage, SESSION_KEY);
   },
@@ -487,14 +494,18 @@ export const GitHubSync = {
     };
   },
 
-  async listBranches(token, owner, name, { signal = null } = {}) {
-    const { status, data } = await apiRequest(
-      token,
-      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/branches?per_page=100`,
-      { allowStatuses: [409], signal }
-    );
-    if (status === 409 || !Array.isArray(data)) return [];
-    return data.map((b) => b.name);
+  async listBranches(token, owner, name, { maxPages = 5, signal = null } = {}) {
+    const out = [];
+    let nextPath = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/branches?per_page=100`;
+    let page = 0;
+    while (nextPath && page < maxPages) {
+      page++;
+      const { status, data, headers } = await apiRequest(token, nextPath, { allowStatuses: [409], signal });
+      if (status === 409 || !Array.isArray(data)) return out;
+      for (const b of data) if (b?.name) out.push(b.name);
+      nextPath = parseNextLinkPath(headers.get("link"));
+    }
+    return out;
   },
 
   /**
@@ -525,12 +536,13 @@ export const GitHubSync = {
     const prevWs = this.workspaceId();
     const nextWs = `github_${repoInfo.owner}/${repoInfo.name}@${cleanBranch}${cleanFolder ? `/${cleanFolder}` : ""}`;
     const keepHead = preserveHeadIfSame && prevWs === nextWs ? this.headSha : null;
+    const sameToken = token && token === this.token;
 
     this.token = token;
     this.user = user;
     this.expired = false;
     this.remember = remember !== false;
-    this.tokenExpiresAt = tokenExpiresAt ?? this.tokenExpiresAt ?? null;
+    this.tokenExpiresAt = tokenExpiresAt ?? (sameToken ? this.tokenExpiresAt : null) ?? null;
     this.repo = {
       owner: repoInfo.owner,
       name: repoInfo.name,
@@ -700,7 +712,7 @@ export const GitHubSync = {
    * Respects staged local deletes & renames — and detects delete/modify or rename/modify
    * conflicts when another device modified the remote file since it was deleted/renamed.
    */
-  async syncAll(store, { pendingDeletes = null, pendingRenames = null, prefetchedHead = null, isDirtyFile = null } = {}) {
+  async syncAll(store, { pendingDeletes = null, pendingRenames = null, prefetchedHead = null, isDirtyFile = null, getUnsavedContent = null } = {}) {
     const syncWorkspace = store.currentUserEmail;
     const head = await this.getBranchHead({ prefetchedHead });
     if (store.currentUserEmail !== syncWorkspace) return null;
@@ -784,15 +796,19 @@ export const GitHubSync = {
         }
 
         if (local) {
+          const isOpenDirty = !!isDirtyFile?.(remote.name);
+          const unsavedText = isOpenDirty ? getUnsavedContent?.(remote.name) : null;
+          const effectiveLocal = unsavedText != null ? unsavedText : local.content;
+
           // Non-UTF-8 remote file (e.g. Latin-1 bank CSV) whose remote SHA is unchanged and wasn't edited locally
-          if (local.nonUtf8 && local.remoteSha === remote.sha && local.dirty !== true) {
+          if (local.nonUtf8 && local.remoteSha === remote.sha && local.dirty !== true && !isOpenDirty) {
             return { id: remote.path, sha: remote.sha, name: remote.name, status: "synced", content: local.content, nonUtf8: true };
           }
 
-          const localSha = gitBlobSha(local.content);
+          const localSha = gitBlobSha(effectiveLocal);
           // Exact byte-for-byte match: nothing to download or upload.
           if (localSha === remote.sha) {
-            if (local.dirty || local.remoteSha !== remote.sha || local.remoteId !== remote.path) {
+            if (!isOpenDirty && (local.dirty || local.remoteSha !== remote.sha || local.remoteId !== remote.path)) {
               store.saveLocalFile(remote.name, local.content, local.modifiedTime, {
                 modifiedTime: local.modifiedTime ?? null,
                 remoteId: remote.path,
@@ -802,15 +818,15 @@ export const GitHubSync = {
                 nonUtf8: false,
               });
             }
-            return { id: remote.path, sha: remote.sha, name: remote.name, status: "synced", content: local.content };
+            return { id: remote.path, sha: remote.sha, name: remote.name, status: "synced", content: effectiveLocal };
           }
 
-          if (local.dirty === true || isDirtyFile?.(remote.name)) {
+          if (local.dirty === true || isOpenDirty) {
             // Did remote change since we last synced this file?
             const baseSha = local.remoteSha ?? null;
             if (baseSha && baseSha === remote.sha) {
               // Remote untouched since our last sync -> safe local edit to push.
-              return { id: remote.path, sha: remote.sha, name: remote.name, status: "synced_local_newer", content: local.content };
+              return { id: remote.path, sha: remote.sha, name: remote.name, status: "synced_local_newer", content: effectiveLocal };
             }
             // True conflict: both local and remote changed independently! Never silently overwrite.
             const { text: remoteContent } = await this.fetchBlobChecked(remote.sha);
@@ -823,7 +839,7 @@ export const GitHubSync = {
               remoteSha: remote.sha,
               baseSha,
               remoteContent,
-              localContent: local.content,
+              localContent: effectiveLocal,
             });
             return {
               id: remote.path,
@@ -874,13 +890,16 @@ export const GitHubSync = {
           continue;
         }
         // Created offline (no remoteSha) or edited locally after remote delete -> keep & push.
+        const isOpenDirty = !!isDirtyFile?.(name);
+        const unsavedText = isOpenDirty ? getUnsavedContent?.(name) : null;
+        const effectiveLocal = unsavedText != null ? unsavedText : local.content;
         if (local.remoteSha) {
-          store.saveLocalFile(name, local.content, local.modifiedTime, {
+          store.saveLocalFile(name, effectiveLocal, local.modifiedTime, {
             modifiedTime: local.modifiedTime ?? null,
             remoteId: null, remoteSha: null, syncedModifiedTime: null, dirty: true,
           });
         }
-        results.push({ id: null, sha: null, name, status: "synced_local_newer", content: local.content });
+        results.push({ id: null, sha: null, name, status: "synced_local_newer", content: effectiveLocal });
       }
     }
 
@@ -910,69 +929,85 @@ export const GitHubSync = {
    */
   async pushBatch({ upserts = [], deletes = [], renames = [], message = "" }) {
     const base = this._repoBase();
-    const folder = this.repo.folder;
+    const token = this.token;
+    const repo = { ...this.repo };
+    const folder = repo.folder;
+    const expectedWs = this.workspaceId();
+    const expectedHead = this.headSha;
     const explicitMessage = String(message ?? "").trim();
+    const stillSameSession = () => this.workspaceId() === expectedWs && this.token === token;
 
-    let head = await this.getBranchHead();
+    let head = await this._getBranchHeadFor(token, repo.owner, repo.name, repo.branch, repo.fullName);
+    if (!stillSameSession()) return { aborted: true, commitSha: null, created: false, blobShas: new Map() };
 
     // If the branch has commits and differs from our last reconciled headSha (including headSha === null),
     // refuse blind overwrite and ask caller to reconcile first.
-    if (!head.emptyRepo && head.headSha !== this.headSha) {
+    if (!head.emptyRepo && head.headSha !== expectedHead) {
       return { needReconcile: true, remoteHeadSha: head.headSha };
     }
 
     const blobShas = new Map();
     let bootstrappedName = null;
 
-    // Unborn / empty repository: bootstrap initial commit via Contents API (Git Data API cannot create the root commit).
-    if (head.emptyRepo) {
-      if (!upserts.length) {
-        return { commitSha: null, created: false, blobShas };
-      }
-      const first = upserts[0];
-      const firstPath = toRepoPath(first.name, folder);
-      const initMsg = upserts.length === 1
-        ? (explicitMessage || buildCommitMessage({ added: [first] }))
-        : `Initialize repository with ${first.name}`;
-      // Omit `branch` on an unborn repo so GitHub cleanly initializes the repository's default branch!
-      const putRes = await apiRequest(this.token, `${base}/contents/${encodePathSegments(firstPath)}`, {
-        method: "PUT",
-        body: {
-          message: initMsg,
-          content: encodeBase64Utf8(first.content),
-        },
-      });
-      const firstBlobSha = putRes.data?.content?.sha || gitBlobSha(first.content);
-      const firstCommitSha = putRes.data?.commit?.sha || null;
-      blobShas.set(first.name, firstBlobSha);
-      bootstrappedName = first.name;
-
-      // If the user configured a custom branch name different from defaultBranch, create that branch ref pointing to the root commit.
-      if (firstCommitSha && this.repo.branch && this.repo.defaultBranch && this.repo.branch !== this.repo.defaultBranch) {
-        await apiRequest(this.token, `${base}/git/refs`, {
-          method: "POST",
-          body: { ref: `refs/heads/${this.repo.branch}`, sha: firstCommitSha },
-          allowStatuses: [422],
-        });
-      }
-
-      this.headSha = firstCommitSha;
-      this.saveSession();
-
-      if (upserts.length === 1 && !deletes.length) {
-        return { commitSha: firstCommitSha, created: true, blobShas };
-      }
-      // Continue with remaining files via atomic Git Data commit on top of the brand-new HEAD!
-      upserts = upserts.slice(1);
-    }
-
     try {
+      // Unborn / empty repository: bootstrap initial commit via Contents API (Git Data API cannot create the root commit).
+      if (head.emptyRepo) {
+        if (!upserts.length) {
+          return { commitSha: null, created: false, blobShas };
+        }
+        const first = upserts[0];
+        const firstPath = toRepoPath(first.name, folder);
+        const initMsg = upserts.length === 1
+          ? (explicitMessage || buildCommitMessage({ added: [first] }))
+          : `Initialize repository with ${first.name}`;
+        // Omit `branch` on an unborn repo so GitHub cleanly initializes the repository's default branch!
+        const putRes = await apiRequest(token, `${base}/contents/${encodePathSegments(firstPath)}`, {
+          method: "PUT",
+          body: {
+            message: initMsg,
+            content: encodeBase64Utf8(first.content),
+          },
+        });
+        const firstBlobSha = putRes.data?.content?.sha || gitBlobSha(first.content);
+        const firstCommitSha = putRes.data?.commit?.sha || null;
+
+        // If the user configured a custom branch name different from defaultBranch, create that branch ref pointing to the root commit.
+        if (firstCommitSha && repo.branch && repo.defaultBranch && repo.branch !== repo.defaultBranch) {
+          const refCreateRes = await apiRequest(token, `${base}/git/refs`, {
+            method: "POST",
+            body: { ref: `refs/heads/${repo.branch}`, sha: firstCommitSha },
+            allowStatuses: [422],
+          });
+          if (refCreateRes.status === 422 && !/already exists/i.test(refCreateRes.data?.message || "")) {
+            throw new GitHubError(
+              `Could not create branch "${repo.branch}" (${refCreateRes.data?.message || "422 Unprocessable Entity"}).`,
+              { status: 422, code: "branch_protected", details: refCreateRes.data }
+            );
+          }
+        }
+
+        blobShas.set(first.name, firstBlobSha);
+        bootstrappedName = first.name;
+
+        if (!stillSameSession()) return { aborted: true, commitSha: firstCommitSha, created: true, blobShas };
+        this.headSha = firstCommitSha;
+        this.saveSession();
+
+        if (upserts.length === 1 && !deletes.length) {
+          return { commitSha: firstCommitSha, created: true, blobShas };
+        }
+        // Continue with remaining files via atomic Git Data commit on top of the brand-new HEAD!
+        upserts = upserts.slice(1);
+      }
+
       if (bootstrappedName) {
-        head = await this.getBranchHead();
+        head = await this._getBranchHeadFor(token, repo.owner, repo.name, repo.branch, repo.fullName);
+        if (!stillSameSession()) return { aborted: true, commitSha: null, created: true, blobShas };
       }
 
       // Read current target folder entries so we never try to delete a path that doesn't exist remotely.
-      const existingRemote = await this.listRemoteFiles(head.treeSha);
+      const existingRemote = await this._listRemoteFilesFor(token, repo.owner, repo.name, head.treeSha, folder);
+      if (!stillSameSession()) return { aborted: true, commitSha: null, created: !!bootstrappedName, blobShas };
 
       const treeEntries = [];
       const upsertNames = new Set(upserts.map((u) => u.name));
@@ -984,13 +1019,14 @@ export const GitHubSync = {
 
       // Create blobs for upserts with bounded concurrency (max 3 POSTs at once to respect secondary rate limits).
       await mapWithConcurrency(upserts, 3, async ({ name, content }) => {
+        if (!stillSameSession()) return;
         const localSha = gitBlobSha(content);
         const remote = existingRemote.get(name);
         if (remote && remote.sha === localSha) {
           blobShas.set(name, remote.sha);
           return; // identical content already on branch
         }
-        const { data } = await apiRequest(this.token, `${base}/git/blobs`, {
+        const { data } = await apiRequest(token, `${base}/git/blobs`, {
           method: "POST",
           body: { content: encodeBase64Utf8(content), encoding: "base64" },
         });
@@ -1007,6 +1043,8 @@ export const GitHubSync = {
         else if (remote) actualUpdated.push({ name, content });
         else actualAdded.push({ name, content });
       });
+
+      if (!stillSameSession()) return { aborted: true, commitSha: null, created: !!bootstrappedName, blobShas };
 
       const renameFromSet = new Set(actualRenamed.map((r) => r.from));
 
@@ -1035,12 +1073,12 @@ export const GitHubSync = {
       });
 
       // Create tree -> commit -> non-force ref update
-      const { data: newTree } = await apiRequest(this.token, `${base}/git/trees`, {
+      const { data: newTree } = await apiRequest(token, `${base}/git/trees`, {
         method: "POST",
         body: { base_tree: head.treeSha, tree: treeEntries },
       });
 
-      const { data: newCommit } = await apiRequest(this.token, `${base}/git/commits`, {
+      const { data: newCommit } = await apiRequest(token, `${base}/git/commits`, {
         method: "POST",
         body: {
           message: commitMessage,
@@ -1049,7 +1087,9 @@ export const GitHubSync = {
         },
       });
 
-      const refRes = await apiRequest(this.token, `${base}/git/refs/heads/${encodePathSegments(this.repo.branch)}`, {
+      if (!stillSameSession()) return { aborted: true, commitSha: null, created: !!bootstrappedName, blobShas };
+
+      const refRes = await apiRequest(token, `${base}/git/refs/heads/${encodePathSegments(repo.branch)}`, {
         method: "PATCH",
         body: { sha: newCommit.sha, force: false },
         allowStatuses: [422],
@@ -1062,11 +1102,12 @@ export const GitHubSync = {
           return { needReconcile: true };
         }
         throw new GitHubError(
-          `GitHub rejected the push (${refMsg || "422 Unprocessable Entity"}). Check branch protection rules or repository rulesets on "${this.repo.branch}".`,
+          `GitHub rejected the push (${refMsg || "422 Unprocessable Entity"}). Check branch protection rules or repository rulesets on "${repo.branch}".`,
           { status: 422, code: "branch_protected", details: refRes.data }
         );
       }
 
+      if (!stillSameSession()) return { aborted: true, commitSha: newCommit.sha, created: true, blobShas };
       this.headSha = newCommit.sha;
       this.saveSession();
       return { commitSha: newCommit.sha, created: true, blobShas };

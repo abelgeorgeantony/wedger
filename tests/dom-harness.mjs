@@ -43,9 +43,9 @@ export function fakeHost(initial, { autoSave = true, defaultView = "rendered", w
   });
   const values = { autoSave, defaultView, weekStart, lineNumbers: false };
   const settings = Object.assign(new Emitter(), { get: (k) => values[k], set(k, v) { values[k] = v; this.emit(k, v); } });
-  const toasts = [], dialogs = [], opened = [];
+  const toasts = [], openedDialogs = [], opened = [];
   const host = {
-    files, settings, store, toasts, dialogs, opened,
+    files, settings, store, toasts, openedDialogs, opened,
     open: async (uri) => { opened.push(uri); },
     sync: Object.assign(new Emitter(), { statusOf: () => "local", errorOf: () => null }),
     auth: new Emitter(),
@@ -56,7 +56,7 @@ export function fakeHost(initial, { autoSave = true, defaultView = "rendered", w
         const dialog = document.createElement("div");
         dialog.className = "test-dialog"; dialog.append(content); document.body.append(dialog);
         const d = { dialog, done, close: (r) => { dialog.remove(); resolve(r); } };
-        dialogs.push(d);
+        openedDialogs.push(d);
         return d;
       },
       confirmAnswer: true,
@@ -74,28 +74,6 @@ const mounted = [];
 export const disposeAll = () => { while (mounted.length) { try { mounted.pop().dispose(); } catch { /* already disposed */ } } };
 
 export const read = (p) => readFileSync(new URL(`../assets/${p}`, import.meta.url), "utf8");
-
-/** Mounts a viewer exactly as the special renderer would: template into root, menu template into the menubar. */
-export async function mountViewer(kind, initialText, opts = {}) {
-  const env = await load();
-  if (!env) return null;
-  const name = `w.${kind}`;
-  const { host, raw, values } = fakeHost({ [name]: initialText }, opts);
-  document.body.replaceChildren();
-  const root = document.createElement("div");
-  root.className = `sf sf-${kind}`;
-  root.innerHTML = read(`special/${kind}.html`);
-  const menubar = document.createElement("div");
-  menubar.innerHTML = read(`special/${kind}-menu.html`);
-  document.body.append(menubar, root);
-  let dirty = false;
-  const view = { uri: `file:${name}`, setDirty: (d) => { dirty = d; }, params: {} };
-  const mod = await import(`../assets/special/${kind}.js`);
-  const api = mod.mount({ root, view, host, assets: {}, params: {}, contrib: {}, menubar });
-  api.onShow();
-  mounted.push(api);
-  return { ...env, host, raw, values, root, menubar, api, name, view, isDirty: () => dirty };
-}
 
 /** Mounts a wizard page (create-file, import-file) the way the special renderer does. */
 export async function mountSpecial(name, { files = {}, assetsJson = {} } = {}) {

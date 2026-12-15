@@ -1,11 +1,11 @@
 <style>
   .sf-create__info { font-family: var(--font-read); font-size: .9rem; color: var(--text-muted); margin: 0.25rem 0 1rem; max-width: 40rem; }
   .sf-create__name { flex: 3 1 14rem; }
+  .sf-create__cur { flex: 0 1 7.5rem; }
   .template-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: .75rem; margin-top: .4rem; }
   .template-card { position: relative; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; cursor: pointer; transition: border-color .12s, box-shadow .12s; }
   .template-card:hover { border-color: var(--border-strong); }
   .template-card.is-selected { border-color: var(--text); box-shadow: 0 0 0 1px var(--text); }
-  .template-card.is-disabled { opacity: .45; cursor: not-allowed; }
   .template-card input { position: absolute; opacity: 0; width: 1px; height: 1px; }
   .template-card:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
   .template-card__preview { height: 5.2rem; padding: .55rem .7rem; background: var(--surface-2); border-bottom: 1px solid var(--border); font-family: var(--font-raw); font-size: .74rem; line-height: 1.45; color: var(--text-muted); overflow: hidden; white-space: pre; }
@@ -14,7 +14,6 @@
 </style>
 <form data-slot="form" novalidate>
   <h1 class="sf__title">Create file</h1>
-  <!--<p class="sf__subtitle">Name your file and pick a starting point.</p>-->
   <p class="sf-create__info" data-slot="type-info" aria-live="polite"></p>
 
   <div class="form-row">
@@ -29,6 +28,22 @@
         <option value=".timeclock" data-info=".timeclock : A log of clock-in and clock-out times against accounts. Suited to tracking work sessions as they happen.">.timeclock</option>
         <option value=".timedot" data-info=".timedot : A day-by-day record of time spent per account. Suited to filling in your time after the fact.">.timedot</option>
       </select>
+    </div>
+    <div class="field sf-create__cur" data-slot="currency-field">
+      <label class="field__label" for="cf-currency">Currency</label>
+      <input class="input" id="cf-currency" name="currency" list="cf-currencies" maxlength="6" placeholder="$" autocomplete="off" spellcheck="false">
+      <datalist id="cf-currencies">
+        <option value="$"></option>
+        <option value="€"></option>
+        <option value="£"></option>
+        <option value="₹"></option>
+        <option value="¥"></option>
+        <option value="CHF"></option>
+        <option value="USD"></option>
+        <option value="EUR"></option>
+        <option value="GBP"></option>
+        <option value="INR"></option>
+      </datalist>
     </div>
   </div>
   <p class="field__error" data-slot="error" role="alert" hidden style="margin-top:.4rem"></p>

@@ -76,8 +76,9 @@ export async function openApp(browser, url, { viewport = { width: 1400, height: 
       data: String(text).trim().split(/\n\s*\n/).filter(Boolean).map((block, id) => {
         const lines = block.split("\n");
         const m = /^(\d{4}-\d{2}-\d{2})\s*(.*)$/.exec(lines[0]);
+        if (!m) return null;
         return { id, date: m[1], description: m[2], rawText: block, postings: lines.slice(1).map((l) => { const [account, amount] = l.trim().split(/\s{2,}/); return { account, amount: amount ?? "" }; }) };
-      }),
+      }).filter(Boolean),
     });
   });
   return { context, page, errors };

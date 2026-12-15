@@ -134,23 +134,23 @@ describe("calendar", () => {
     await context.close();
   });
 
-  test("the key explains shapes, fill and counts, and doesn't depend on hover", async () => {
+  test("the calendar footer shows format filter toggles for Journal, Timeclock and Timedot", async () => {
     const { page, context } = await fresh();
-    const cal = page.locator('[data-slot="cal"]');
-    const key = page.locator('[data-slot="key"]');
-    const panel = cal.locator('[data-slot="key-panel"]');
-    assert.ok(await key.isVisible());
-    assert.equal(await cal.locator(".ax-key__formats .ax-key__toggle").count(), 3);
-    const barText = await cal.locator(".ax-key__formats").textContent();
-    for (const w of ["Journal", "Timeclock", "Timedot"]) assert.match(barText, new RegExp(w));
-    assert.equal(await panel.isHidden(), true);
-    await key.locator('[data-act="toggle-key"]').click();
-    assert.equal(await panel.isVisible(), true);
-    const body = await panel.textContent();
-    assert.match(body, /same icons as the Files list/i); assert.match(body, /exact count/i); assert.match(body, /no combined total/i);
-    assert.match(body, /rises from the bottom/i); assert.match(body, /taller and deeper/i); assert.match(body, /From and To/i);
-    assert.equal(await panel.locator(".ax-key__step").count(), 4);
-    await context.close();
+    try {
+      const cal = page.locator('[data-slot="cal"]');
+      const key = page.locator('[data-slot="key"]');
+      assert.ok(await key.isVisible());
+      assert.equal(await cal.locator(".ax-key__formats .ax-key__toggle").count(), 3);
+      const barText = await cal.locator(".ax-key__formats").textContent();
+      for (const w of ["Journal", "Timeclock", "Timedot"]) assert.match(barText, new RegExp(w));
+      const journalToggle = cal.locator('.ax-key__toggle[data-fmt="journal"]');
+      assert.equal(await journalToggle.getAttribute("aria-pressed"), "true");
+      await journalToggle.click();
+      assert.equal(await journalToggle.getAttribute("aria-pressed"), "false");
+      assert.equal(await page.locator('.ax-day[data-date="2026-12-05"] .ax-fmt--journal').count(), 0);
+    } finally {
+      await context.close();
+    }
   });
 
   test("filters change what is counted: excluding a format removes its shapes and changes the fill", async () => {
@@ -242,10 +242,9 @@ describe("selection and the Filters From/To", () => {
     await day(page, "2026-12-05").click();
     assert.deepEqual(await range(page), { from: "2026-12-05", to: "2026-12-05", marked: ["2026-12-05"] });
     assert.deepEqual(await feedDates(page), ["2026-12-05"]);
-    assert.deepEqual(await chips(page), ["Date: 5 Dec 2026"].map((c) => c).slice(0, 1).length ? [await chips(page).then((c) => c[0])] : []);
-    assert.match((await chips(page))[0], /^Date:/);
+    assert.deepEqual(await chips(page), ["Date: Sat, 5 Dec 2026"]);
     assert.equal(await page.textContent('[data-slot="filter-count"]'), "2");
-    assert.equal(await page.getAttribute('.ax-day[data-date="2026-12-05"]', "aria-selected").catch(() => null), null);
+    assert.equal(await page.getAttribute('.ax-day[data-date="2026-12-05"]', "aria-selected"), null);
     assert.equal(await page.locator('.ax-cell[aria-selected="true"]').count(), 1);
     const cellHAfter = await page.evaluate(() => document.querySelector(".ax-day").getBoundingClientRect().height);
     assert.ok(Math.abs(cellHAfter - cellHBefore) < 0.5, `calendar cells stayed steady (${cellHBefore} -> ${cellHAfter})`);
@@ -537,11 +536,10 @@ describe("responsive layout", () => {
       const shapesFit = await page.evaluate(() => [...document.querySelectorAll('.ax-day[data-date="2026-12-05"] .ax-fmt')].every((e) => { const d = e.closest(".ax-day").getBoundingClientRect(), r = e.getBoundingClientRect(); return r.left >= d.left - .5 && r.right <= d.right + .5 && r.bottom <= d.bottom + .5; }));
       assert.ok(shapesFit, "all three count shapes fit inside the cell");
       const overlap = await page.evaluate(() => { const d = document.querySelector('.ax-day[data-date="2026-12-05"]'); const n = d.querySelector(".ax-day__num > span").getBoundingClientRect(); return [...d.querySelectorAll(".ax-fmt")].some((e) => { const r = e.getBoundingClientRect(); return r.top < n.bottom - 1 && r.bottom > n.top + 1 && r.left < n.right && r.right > n.left; }); });
-      assert.equal(overflow(overlap), false, "the date number and the shapes don't collide");
+      assert.equal(overlap, false, "the date number and the shapes don't collide");
       await context.close();
     });
   }
-  const overflow = (v) => v;
 
   test("the layout follows the pane (container), not the window: hiding the sidebar changes it", async () => {
     const { page, context } = await fresh({ viewport: { width: 1000, height: 800 } });
@@ -641,13 +639,21 @@ describe("interactive enhancements", () => {
     await context.close();
   });
 
-  test("empty month offers Jump to latest and returns to records", async () => {
+  test("empty month shows no busy days and picker returns to a month with records", async () => {
     const { page, context } = await fresh();
-    await monthTo(page, 2027, 4);
-    await page.waitForSelector('[data-act="jump-latest"]');
-    await page.click('[data-act="jump-latest"]');
-    assert.equal(await page.textContent('[data-slot="cal-title"]'), "December 2026");
-    await context.close();
+    try {
+      await monthTo(page, 2027, 4);
+      assert.equal(await page.textContent('[data-slot="cal-title"]'), "April 2027");
+      assert.equal(await page.locator(".ax-day.has-records").count(), 0);
+      await page.click('[data-act="picker"]');
+      await page.click('[data-act="year-prev"]');
+      assert.ok(await page.locator('.ax-picker__month[data-month="12"].has-records').count() === 1);
+      await page.click('[data-month="12"]');
+      assert.equal(await page.textContent('[data-slot="cal-title"]'), "December 2026");
+      assert.ok(await page.locator(".ax-day.has-records").count() > 0);
+    } finally {
+      await context.close();
+    }
   });
 
   test("live running-session banner appears even when filtered to another date and opens the session", async () => {

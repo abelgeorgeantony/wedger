@@ -47,7 +47,8 @@
         "uri": "wedger:welcome"
       },
       "priority": 10,
-      "template": "special/welcome.html"
+      "template": "special/welcome.html",
+      "controller": "special/welcome.js"
     },
     {
       "viewType": "wedger.createFile",

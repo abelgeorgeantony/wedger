@@ -61,17 +61,20 @@ export function mount({ root, view, host, menubar }) {
     selection.bind(model.text);                                    // a different text may put other records behind the same ids
     if (pendingExit) { selection.setMode(false); pendingExit = false; }
     selection.prune(new Set(model.sessions.map((s) => s.id)));
+    const projects = projectsOf(model);
+    if (filter.values.project && !projects.includes(filter.values.project)) filter.values.project = "";
     const now = localNow();
     const v = clockView(model, { filters: filter.values, compiled: search.compiled, query: search.query, sort: sorter.value, now });
     shown = v.rows;
 
-    syncMenus(model, v);
+    syncMenus(model, v, projects);
     $s("issues").replaceChildren(...(model.counts.error + model.counts.warning ? [issuesList(model, { onGo: shell.gotoLine })] : []));
     paintList(model, v, now);
     paintNotices(model, v);
     paintRecent(model);
     paintSelectionUI();
     tick();
+    syncTicker();
   }
 
   function paintNotices(model, v) {
@@ -122,7 +125,7 @@ export function mount({ root, view, host, menubar }) {
       empty.hidden = true;
       list.replaceChildren(...(v.grouped
         ? groupClockRows(v.rows).map((g) => h("section", { class: "tv-day", "aria-label": formatDateLong(g.date) },
-          h("div", { class: "tv-day__head" }, h("h3", { class: "tv-day__date" }, formatDateLong(g.date)), h("span", { class: "tv-day__count" }, `${g.items.length} ${g.items.length === 1 ? "session" : "sessions"}`)),
+          h("div", { class: "tv-day__head" }, h("h2", { class: "tv-day__date" }, formatDateLong(g.date)), h("span", { class: "tv-day__count" }, `${g.items.length} ${g.items.length === 1 ? "session" : "sessions"}`)),
           ...g.items.map((s) => sessionRow(s, now))))
         : v.rows.map((s) => sessionRow(s, now))));
     }
@@ -162,6 +165,7 @@ export function mount({ root, view, host, menubar }) {
           h("button", { class: "icon-btn row-ctl__btn row-ctl__btn--aux", type: "button", title: "More actions", "aria-label": `More actions for ${full}`, "aria-haspopup": "menu", onclick: (e) => rowMenu(e.currentTarget, s) }, icon("dots"), h("span", {}, "More")))));
   }
 
+  const STATUS_CHIP_LABEL = { running: "Running", completed: "Completed", problems: "With problems" };
   /* ----- what is narrowing the list ----- */
   function paintChipsRow() {
     const { f } = effectiveFilters(filter.values, { status: true });
@@ -171,7 +175,7 @@ export function mount({ root, view, host, menubar }) {
     if (f.to) items.push(["To", f.to, "Remove the To date", clearField("to")]);
     if (f.account) items.push(["Account", f.account, "Remove the account filter", clearField("account")]);
     if (f.project) items.push(["Project", f.project, "Remove the project filter", clearField("project")]);
-    if (f.status && f.status !== "all") items.push(["Status", f.status, "Remove the status filter", clearField("status", "all")]);
+    if (f.status && f.status !== "all") items.push(["Status", STATUS_CHIP_LABEL[f.status] ?? f.status, "Remove the status filter", clearField("status", "all")]);
     if (search.query) items.push(["Search", search.query, "Clear the search", () => { search.clear(); shell.renderNow(); }]);
     if (sorter.value !== DEFAULT_CLOCK_SORT) items.push(["Sort", CLOCK_SORTS[sorter.value].label, "Back to the default sort", () => { sorter.reset(); shell.renderNow(); }]);
     paintChips($s("chips"), items, resetAll);
@@ -179,8 +183,7 @@ export function mount({ root, view, host, menubar }) {
   function resetAll() { filter.clear(); search.clear(); sorter.reset(); shell.renderNow(); }
 
   /* ----- menus ----- */
-  function syncMenus(model, v) {
-    const projects = projectsOf(model);
+  function syncMenus(model, v, projects = projectsOf(model)) {
     const sel = filter.form.elements.project;
     if (filter.values.project && !projects.includes(filter.values.project)) filter.values.project = "";
     sel.replaceChildren(h("option", { value: "" }, "All projects"), ...projects.map((p) => h("option", { value: p }, p)));
@@ -230,9 +233,15 @@ export function mount({ root, view, host, menubar }) {
     if (!ok) return;
     if (session.text !== selection.boundText) { host.notify("The file changed while you were deciding. Nothing was deleted; select again.", "error"); return; }
     busy = true; pendingExit = true; paintSelectionUI();
-    const res = session.apply((t) => deleteSessions(t, targets.map((s) => s.id)));      // ONE edit: one reparse, one refresh
-    busy = false;
-    if (!res.ok) { pendingExit = false; paintSelectionUI(); host.notify(res.error, "error"); return; }
+    let res;
+    try {
+      res = session.apply((t) => deleteSessions(t, targets.map((s) => s.id)));      // ONE edit: one reparse, one refresh
+    } finally {
+      busy = false;
+      if (!res?.ok) pendingExit = false;
+      paintSelectionUI();
+    }
+    if (!res.ok) { host.notify(res.error, "error"); return; }
     if (session.save()) host.notify(`${res.deleted} ${res.deleted === 1 ? "session" : "sessions"} deleted`, "ok");
   }
 
@@ -277,6 +286,20 @@ export function mount({ root, view, host, menubar }) {
       controller: DIALOG_JS, label: "Add a past session",
       params: {
         mode: "add", accounts: accounts(),
+        submit: async (v) => {
+          const err = attempt((t) => addSession(t, { account: v.account, description: v.description, start: v.start, end: v.end }));
+          if (!err) host.notify("Session added", "ok");
+          return err;
+        },
+      },
+    });
+  }
+
+  function duplicateSessionDialog(s) {
+    return host.dialogs.openTemplate(DIALOG, {
+      controller: DIALOG_JS, label: "Duplicate session",
+      params: {
+        mode: "duplicate", session: s, accounts: accounts(),
         submit: async (v) => {
           const err = attempt((t) => addSession(t, { account: v.account, description: v.description, start: v.start, end: v.end }));
           if (!err) host.notify("Session added", "ok");
@@ -353,6 +376,7 @@ export function mount({ root, view, host, menubar }) {
   function rowMenu(anchor, s) {
     host.dialogs.menu(anchor, [
       ...(s.status === "open" ? [{ label: "Clock out at a different time…", onSelect: () => clockOutDialog(s) }] : []),
+      { label: "Duplicate session…", onSelect: () => duplicateSessionDialog(s) },
       { label: "Show in Raw view", onSelect: () => shell.gotoLine(s.line) },
       ...(s.outEvent ? [
         { separator: true },
@@ -381,7 +405,8 @@ export function mount({ root, view, host, menubar }) {
   shell.on("mode", (m) => {
     const rendered = m === "rendered";
     paintSearchHelp(rendered);
-    if (!rendered) { selection.setMode(false); stopTicker(); } else startTicker();
+    if (!rendered) selection.setMode(false);
+    syncTicker();
     paintSelectionUI();
   });
   paintSearchHelp(shell.mode === "rendered");
@@ -395,15 +420,23 @@ export function mount({ root, view, host, menubar }) {
       const sub = el.nextElementSibling;
       if (delta < 0) {
         el.textContent = formatDuration(-delta);
+        el.title = "Starts in the future";
         if (sub) sub.textContent = "until start";
       } else {
         el.textContent = formatDuration(delta);
+        el.title = "Time so far: an estimate, not a recorded duration";
         if (sub) sub.textContent = "so far (estimate)";
       }
     }
   }
-  function startTicker() { if (!ticker && visible) ticker = setInterval(tick, 1000); }
+  function syncTicker() {
+    const want = visible && shell.mode === "rendered" && document.visibilityState !== "hidden" && !!root.querySelector("[data-live-wall]");
+    if (want && !ticker) ticker = setInterval(tick, 1000);
+    else if (!want && ticker) { clearInterval(ticker); ticker = null; }
+  }
   function stopTicker() { if (ticker) { clearInterval(ticker); ticker = null; } }
+  const onVisChange = () => { if (document.visibilityState === "visible") tick(); syncTicker(); };
+  document.addEventListener("visibilitychange", onVisChange);
 
   /** Activity: show one exact session (see revealTimeRecord). */
   function reveal(loc) {
@@ -416,8 +449,9 @@ export function mount({ root, view, host, menubar }) {
 
   return {
     reveal,
-    onShow() { visible = true; shell.onShow(); startTicker(); tick(); },
+    onShow() { visible = true; shell.onShow(); tick(); syncTicker(); },
     onHide() { visible = false; stopTicker(); shell.onHide(); },
+    getText: () => shell.getText(),
     save: () => shell.save(),
     flush: () => shell.flush(),
     reloadFromStore: () => shell.reloadFromStore(),
@@ -425,7 +459,7 @@ export function mount({ root, view, host, menubar }) {
     focusSearch() { shell.menu.open("search", { focusFirst: true }); search.input.focus({ preventScroll: true }); search.input.select(); },
     canToggleView: () => true,
     toggleView() { shell.setMode(shell.mode === "rendered" ? "raw" : "rendered"); },
-    dispose() { stopTicker(); rowSwipe.dispose(); selActions?.dispose(); search.dispose(); filter.dispose(); offHints?.(); shell.dispose(); },
+    dispose() { document.removeEventListener("visibilitychange", onVisChange); stopTicker(); rowSwipe.dispose(); selActions?.dispose(); search.dispose(); filter.dispose(); offHints?.(); shell.dispose(); },
   };
 }
 

@@ -1,12 +1,14 @@
 /* main.js — bootstrap. Order matters: settings -> manifest -> host (files, sign-in) -> editors -> sidebar -> tabs.
  * The accounting engine downloads in the background; the shell is usable straight away. */
-import { registry } from "./registry.js";
+import { registry, assets } from "./registry.js";
 import { host } from "./host.js";
 import { engine } from "./engine.js";
 import { editors } from "./editor-service.js";
 import { initSidebar } from "./sidebar.js";
 import { shortcuts } from "./keyboard-shortcuts.js";
 import { fileUri, parseUri, extOf } from "./core.js";
+import { installSampleWorkspace } from "./sample-workspace.js";
+import { offline } from "./offline.js";
 
 const $ = (id) => document.getElementById(id);
 const TABS_KEY = "wedger_open_tabs";
@@ -24,6 +26,12 @@ function tabOptionsMenu() {
     { separator: true },
     { label: "Open Welcome", onSelect: () => host.open("wedger:welcome") },
     { label: "Open Help", onSelect: () => host.open("wedger:help") },
+    { separator: true },
+    {
+      label: offline.refreshing ? "Reloading resources…" : "Reload resources",
+      disabled: offline.refreshing,
+      onSelect: () => offline.reloadAll({ engine, registry, assets, editors, host }),
+    },
   ]);
 }
 
@@ -54,12 +62,16 @@ function initShortcuts() {
           host.notify("Resolve GitHub sync conflicts first.", "error");
           return;
         }
-        await editors.saveAllFiles();
+        const savedAll = await editors.saveAllFiles();
+        if (!savedAll) {
+          host.notify("Couldn't save one or more open files. Fix the issue before committing to GitHub.", "error");
+          return;
+        }
         if (!host.sync.pending) {
           await host.sync.checkRemoteUpdates({ force: false });
           return;
         }
-        const res = await host.sync.commitAndPush();
+        const res = await host.sync.commitAndPush({ skipSave: true });
         if (res?.ok) {
           if (res.created === false) host.notify("Already up to date with GitHub.", "info");
           else host.notify(`Committed${res.commitSha ? ` ${res.commitSha.slice(0, 7)}` : ""} and pushed to GitHub.`, "ok");
@@ -107,6 +119,7 @@ async function boot() {
   const overlay = $("loading-overlay");
   try {
     host.settings.init();
+    offline.init({ engine });
     $("loading-details").textContent = "Loading the file viewer…";
     await registry.load();
 
@@ -128,7 +141,20 @@ async function boot() {
         const crossedJournal = (extOf(ev.oldName) === ".journal") !== (extOf(ev.name) === ".journal");
         if (tab && wanted && (tab.contrib?.viewType !== wanted.viewType || crossedJournal)) {
           const focus = editors.activeId === tab.id;
-          Promise.resolve(tab.instance?.save?.()).catch(() => { }).then(() => editors.close(tab.id, { force: true })).then(() => editors.open(newUri, { focus }));
+          const tabIndex = editors.tabs.indexOf(tab);
+          Promise.resolve(tab.instance?.save?.())
+            .then(async (saved) => {
+              if (saved === false) {
+                host.notify("Couldn't save unsaved edits before switching viewers. Save the file, then reopen it.", "error");
+                return;
+              }
+              await editors.close(tab.id, { force: true });
+              const reopened = await editors.open(newUri, { focus });
+              if (tabIndex >= 0 && reopened) editors.move(reopened.id, Math.min(tabIndex, editors.tabs.length - 1));
+            })
+            .catch((err) => {
+              host.notify(err?.message || "Couldn't save unsaved edits before switching viewers.", "error");
+            });
         }
       }
       if (ev.kind === "remove") editors.closeByUri(fileUri(ev.name));
@@ -145,6 +171,15 @@ async function boot() {
     $("editor-empty").querySelectorAll("[data-open]").forEach((b) => b.addEventListener("click", () => host.open(b.dataset.open)));
 
     await restoreTabs();
+    try {
+      const qs = new URLSearchParams(location.search);
+      if (qs.get("demo") === "1") {
+        await installSampleWorkspace(host);
+        qs.delete("demo");
+        const nextUrl = `${location.pathname}${qs.toString() ? `?${qs}` : ""}${location.hash}`;
+        history.replaceState?.(null, "", nextUrl);
+      }
+    } catch { /* ignore demo query errors */ }
     editors.on("opened", saveTabs);
     editors.on("activechange", saveTabs);
     editors.on("closed", saveTabs);
@@ -153,6 +188,7 @@ async function boot() {
 
     // Don't lose unsaved raw edits — or forget uncommitted GitHub changes — on an accidental close/reload.
     window.addEventListener("beforeunload", (e) => {
+      editors.flushAutoSavesSync();
       const hasUnsavedTabs = editors.tabs.some((t) => t.dirty);
       const hasUncommittedGitHub = host.auth.provider === "github"
         && host.settings.get("githubWarnOnClose")

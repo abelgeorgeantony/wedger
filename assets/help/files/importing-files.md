@@ -19,10 +19,10 @@ Open [Import file](wedger:import-file) from the sidebar to bring external files 
 }
 ```
 
-## Importing journals, time logs, or pasted text
+## Importing journals, time logs, rules, or .zip archives
 
-- **From a file**: drop or browse for a `.journal`, `.csv`, `.timeclock`, or `.timedot` file (`.txt` files are imported as `.journal`).
-- **Paste text**: switch the source toggle to **Paste text**, choose the **Format** (`Journal`, `CSV`, `Timeclock`, or `Timedot`), and paste directly into the editor.
+- **From files**: drop or browse for one or more `.journal`, `.hledger`, `.ledger`, `.j`, `.csv`, `.rules`, `.timeclock`, `.timedot`, `.txt`, or `.zip` files. Common journal extensions (`.hledger`, `.ledger`, `.j`, `.txt`, and leading-dot names like `.hledger.journal`) are normalized to `.journal` automatically. Dropping multiple files or a `.zip` archive switches to batch import so you can bring an entire multi-file ledger in at once.
+- **Paste text**: switch the source toggle to **Paste text**, choose the **Format** (`Journal`, `CSV`, `CSV rules`, `Timeclock`, or `Timedot`), and paste directly into the editor.
 - **Destination**: choose **Create a new file**, **Add to an existing file** (appended to a file of the same type), or **Replace an existing file** (asks for confirmation first).
 - **Repairing time logs with errors**: if a `.timeclock` or `.timedot` file has syntax errors, Wedger lists them in the preview and lets you tick **Import it anyway, exactly as it is, so I can fix the errors in the editor** to bring it in for repair.
 

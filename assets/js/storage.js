@@ -24,6 +24,21 @@ function lsKeys() {
     } catch { return []; }
 }
 
+const VFS_LEGACY_PREFIX = "hledger_vfs_";
+const VFS_V2_PREFIX = "hledger_vfs_v2_";
+
+function parseV2Key(key) {
+    if (!key.startsWith(VFS_V2_PREFIX)) return null;
+    const rest = key.slice(VFS_V2_PREFIX.length);
+    const sep = rest.indexOf(":");
+    if (sep < 0) return null;
+    try {
+        return { workspaceId: decodeURIComponent(rest.slice(0, sep)), filename: rest.slice(sep + 1) };
+    } catch {
+        return null;
+    }
+}
+
 export const StorageManager = {
     // Active workspace key ("guest" or "github_owner/repo@branch[/folder]").
     currentUserEmail: "guest",
@@ -33,19 +48,38 @@ export const StorageManager = {
     },
 
     _getPrefix(workspaceId = this.currentUserEmail) {
-        return `hledger_vfs_${workspaceId}_`;
+        return `${VFS_V2_PREFIX}${encodeURIComponent(workspaceId)}:`;
+    },
+
+    _getLegacyPrefix(workspaceId = this.currentUserEmail) {
+        return `${VFS_LEGACY_PREFIX}${workspaceId}_`;
+    },
+
+    keyFor(filename, workspaceId = this.currentUserEmail) {
+        return this._getPrefix(workspaceId) + filename;
+    },
+
+    /** Exact workspace membership test for both v2 collision-free keys and legacy keys. */
+    belongsToWorkspace(key, workspaceId = this.currentUserEmail) {
+        if (typeof key !== "string") return false;
+        const v2 = parseV2Key(key);
+        if (v2) return v2.workspaceId === workspaceId;
+        if (!key.startsWith(VFS_LEGACY_PREFIX) || key.startsWith(VFS_V2_PREFIX)) return false;
+        const legacyPrefix = this._getLegacyPrefix(workspaceId);
+        if (!key.startsWith(legacyPrefix)) return false;
+        const tail = key.slice(legacyPrefix.length);
+        // Valid Wedger filenames never contain '/' or '@', which rules out collisions with deeper branches/folders.
+        return !!tail && !tail.includes("/") && !tail.includes("@");
     },
 
     cleanupDanglingFiles() {
-        const prefix = this._getPrefix();
-        const guestPrefix = this._getPrefix("guest");
-        const protectedPrefixes = [prefix, guestPrefix];
+        const protectedWorkspaces = new Set([this.currentUserEmail, "guest"]);
 
         // Protect any workspace with durable pending GitHub operations (deletes/renames/dirty queue).
         for (const k of lsKeys()) {
             if (k.startsWith("wedger_gh_pending_")) {
                 const ws = k.slice("wedger_gh_pending_".length);
-                if (ws) protectedPrefixes.push(this._getPrefix(ws));
+                if (ws) protectedWorkspaces.add(ws);
             }
         }
         // Protect an expired or active GitHub session workspace (in localStorage or sessionStorage).
@@ -56,14 +90,23 @@ export const StorageManager = {
                 const s = JSON.parse(raw);
                 if (s?.repo?.owner && s?.repo?.name && s?.repo?.branch) {
                     const f = s.repo.folder ? `/${s.repo.folder}` : "";
-                    protectedPrefixes.push(this._getPrefix(`github_${s.repo.owner}/${s.repo.name}@${s.repo.branch}${f}`));
+                    protectedWorkspaces.add(`github_${s.repo.owner}/${s.repo.name}@${s.repo.branch}${f}`);
                 }
             } catch { /* ignore */ }
         }
 
         for (const k of lsKeys()) {
-            if (!k.startsWith("hledger_vfs_")) continue;
-            if (protectedPrefixes.some((p) => k.startsWith(p))) continue;
+            if (!k.startsWith(VFS_LEGACY_PREFIX)) continue;
+            const v2 = parseV2Key(k);
+            if (v2) {
+                if (protectedWorkspaces.has(v2.workspaceId)) continue;
+            } else {
+                let isProtected = false;
+                for (const ws of protectedWorkspaces) {
+                    if (this.belongsToWorkspace(k, ws)) { isProtected = true; break; }
+                }
+                if (isProtected) continue;
+            }
             // Never delete a dangling file that still has unsynced local edits (dirty === true).
             const raw = lsGet(k);
             if (raw) {
@@ -77,14 +120,14 @@ export const StorageManager = {
     },
 
     clearUserFiles(workspaceId) {
-        const prefix = this._getPrefix(workspaceId);
         for (const k of lsKeys()) {
-            if (k.startsWith(prefix)) lsRemove(k);
+            if (this.belongsToWorkspace(k, workspaceId)) lsRemove(k);
         }
     },
 
     saveLocalFile(filename, content, forcedTime = null, meta = null) {
         const key = this._getPrefix() + filename;
+        const legacyKey = this._getLegacyPrefix() + filename;
         const prev = meta ? null : this.getLocalFileMetadata(filename);
         const modTime = meta && "modifiedTime" in meta
             ? meta.modifiedTime
@@ -99,6 +142,7 @@ export const StorageManager = {
             ...(meta && "nonUtf8" in meta ? (meta.nonUtf8 ? { nonUtf8: true } : {}) : (prev?.nonUtf8 ? { nonUtf8: true } : {})),
         };
         localStorage.setItem(key, JSON.stringify(data));
+        if (legacyKey !== key && lsGet(legacyKey) != null) lsRemove(legacyKey);
     },
 
     /** Persists updated remote bookkeeping (e.g. remoteSha after an in-flight push) without clearing dirty or overwriting newer content. */
@@ -114,7 +158,11 @@ export const StorageManager = {
             dirty: "dirty" in patch ? patch.dirty : (meta.dirty ?? true),
             ...(meta.nonUtf8 && !("nonUtf8" in patch) ? { nonUtf8: true } : (patch.nonUtf8 ? { nonUtf8: true } : {})),
         };
-        lsSetSilent(this._getPrefix() + filename, JSON.stringify(next));
+        const key = this._getPrefix() + filename;
+        if (lsSetSilent(key, JSON.stringify(next))) {
+            const legacyKey = this._getLegacyPrefix() + filename;
+            if (legacyKey !== key && lsGet(legacyKey) != null) lsRemove(legacyKey);
+        }
     },
 
     markLocalSynced(filename, remoteId, remoteModifiedTime = null, extra = null) {
@@ -123,19 +171,22 @@ export const StorageManager = {
         const syncedTime = remoteModifiedTime || meta.modifiedTime;
         const nextRemoteId = extra && "remoteId" in extra ? extra.remoteId : (remoteId ?? meta.remoteId ?? null);
         const nextRemoteSha = extra && "remoteSha" in extra ? extra.remoteSha : (meta.remoteSha ?? null);
-        lsSetSilent(this._getPrefix() + filename, JSON.stringify({
+        const key = this._getPrefix() + filename;
+        if (lsSetSilent(key, JSON.stringify({
             content: meta.content,
             modifiedTime: syncedTime,
             remoteId: nextRemoteId,
             remoteSha: nextRemoteSha,
             syncedModifiedTime: syncedTime,
             dirty: false,
-        }));
+        }))) {
+            const legacyKey = this._getLegacyPrefix() + filename;
+            if (legacyKey !== key && lsGet(legacyKey) != null) lsRemove(legacyKey);
+        }
     },
 
-    getLocalFileMetadata(filename) {
-        const key = this._getPrefix() + filename;
-        const val = lsGet(key);
+    getLocalFileMetadata(filename, workspaceId = this.currentUserEmail) {
+        const val = lsGet(this._getPrefix(workspaceId) + filename) ?? lsGet(this._getLegacyPrefix(workspaceId) + filename);
         if (!val) return null;
         try {
             const parsed = JSON.parse(val);
@@ -156,35 +207,36 @@ export const StorageManager = {
 
     deleteLocalFile(filename) {
         lsRemove(this._getPrefix() + filename);
+        lsRemove(this._getLegacyPrefix() + filename);
     },
 
-    listLocalFiles() {
-        const prefix = this._getPrefix();
-        const files = [];
+    listLocalFiles(workspaceId = this.currentUserEmail) {
+        const prefix = this._getPrefix(workspaceId);
+        const legacyPrefix = this._getLegacyPrefix(workspaceId);
+        const names = new Set();
         for (const k of lsKeys()) {
-            if (k.startsWith(prefix)) files.push(k.substring(prefix.length));
+            if (k.startsWith(prefix)) {
+                names.add(k.substring(prefix.length));
+            } else if (!k.startsWith(VFS_V2_PREFIX) && k.startsWith(legacyPrefix)) {
+                const tail = k.substring(legacyPrefix.length);
+                if (tail && !tail.includes("/") && !tail.includes("@")) names.add(tail);
+            }
         }
-        return files.sort();
+        return [...names].sort();
     },
 
     listGuestFiles() {
-        const prefix = this._getPrefix("guest");
         const out = [];
-        for (const k of lsKeys()) {
-            if (!k.startsWith(prefix)) continue;
-            const raw = lsGet(k);
-            if (raw == null) continue;
-            let meta;
-            try {
-                const p = JSON.parse(raw);
-                meta = p && typeof p === "object" && "content" in p ? p : { content: raw };
-            } catch { meta = { content: raw }; }
-            out.push({ name: k.substring(prefix.length), content: meta.content ?? "" });
+        for (const name of this.listLocalFiles("guest")) {
+            const meta = this.getLocalFileMetadata(name, "guest");
+            if (!meta) continue;
+            out.push({ name, content: meta.content ?? "" });
         }
         return out.sort((a, b) => a.name.localeCompare(b.name));
     },
 
     deleteGuestFile(name) {
         lsRemove(this._getPrefix("guest") + name);
+        lsRemove(this._getLegacyPrefix("guest") + name);
     },
 };

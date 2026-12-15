@@ -1,6 +1,6 @@
 # Special files
 
-In Wedger almost everything is a file. Settings, "Create file", "Import file",
+In Wedger almost everything is a file. Settings, Help, "Create file", "Import file",
 GitHub sync, Activity, Reports output, `.timeclock`, and `.timedot` viewers
 all open as **tabs in the file viewer**, exactly like a journal does. None of
 them is hard-coded in `index.html`.
@@ -29,6 +29,7 @@ thing: `host.open("wedger:settings")`.
 | `wedger:import-file`        | Import file wizard                      |
 | `wedger:cloud-sync`         | GitHub repository sync                  |
 | `wedger:settings`           | Settings                                |
+| `wedger:help`               | Help guide & live UI previews           |
 | `wedger:activity`           | Activity calendar & feed                |
 | `wedger:reports-output`     | Reports output                          |
 

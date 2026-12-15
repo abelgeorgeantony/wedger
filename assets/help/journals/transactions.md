@@ -3,7 +3,7 @@ summary: Record new transactions with the form or raw mode, edit or delete exist
 keywords: add transaction, edit, delete, posting, amount, payee, description, date, select, bulk, swipe, include, forecast, raw
 ---
 
-In a rendered journal, add a transaction using the **Add transaction** dialog—press [[shortcut:addTransaction]] (outside text inputs) or open **Transactions → Add transaction** in the menu bar.
+In a rendered journal, add a transaction using the **Add transaction** dialog—press [[shortcut:addTransaction]] (outside text inputs) or open **Transactions → Add transaction**.
 
 ```figure
 {
@@ -13,21 +13,22 @@ In a rendered journal, add a transaction using the **Add transaction** dialog—
   "callouts": [
     { "target": "#atx-date", "text": "Transaction date" },
     { "target": "#atx-desc", "text": "Payee or description" },
+    { "target": "#atx-status", "text": "Transaction status (Unmarked, Cleared *, or Pending !)" },
     { "target": "[data-slot='postings']", "text": "Account and amount rows (add as many postings as needed; leave one amount blank to auto-balance)" },
     { "target": "[data-slot='submit']", "text": "Validate with hledger and save the transaction" }
   ]
 }
 ```
 
-You can also switch the dialog's entry mode from **Form** to **Raw text** to type or paste a complete hledger transaction block directly before hledger checks that it balances.
+In **Form** mode you can also set a **Status** (`*` cleared or `!` pending) and an optional **Note / tags** line (saved as `; ...` on the transaction header). You can switch the dialog's entry mode from **Form** to **Raw text** anytime to enter codes, secondary dates, or posting-level comments directly before hledger checks that it balances.
 
-## Editing, inspecting, or deleting transactions
+## Editing, duplicating, inspecting, or deleting transactions
 
-Hover over or focus a transaction row in rendered view (or swipe the row on touch screens) to reveal its action buttons:
+Each transaction row in rendered view displays cleared (`*`), pending (`!`), `(code)`, and header notes, with action buttons on the right (on touch screens, swipe the row left to reveal them):
 
 - **Edit**: opens that transaction in the editor dialog (you can also switch to **Raw text** via [[shortcut:toggleView]] to edit the file directly).
 - **Delete**: removes that single transaction after confirmation.
-- **Raw**: jumps directly to that transaction's exact lines in Raw view.
+- **More**: opens additional actions — **Duplicate transaction…** (prefills the Add transaction dialog with that transaction's description, note, and postings using today's date) and **Show in Raw view** (jumps directly to that transaction's exact lines in Raw view).
 
 To delete several transactions at once, open **Transactions → Select transactions** (or **Select all visible**), check the rows you want, and click **Delete…** (or **Transactions → Delete selected…**). Only selected transactions that are currently visible under your active filters are deleted—hidden ones stay untouched.
 

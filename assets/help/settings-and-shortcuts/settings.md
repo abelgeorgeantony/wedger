@@ -25,7 +25,7 @@ Open [Settings](wedger:settings) from the gear icon at the bottom of the left si
 - **Amounts**: choose **Digit grouping** (**Automatic** uses Indian lakh grouping for `₹` and thousands for other currencies, or pick **1,00,000 (lakh)**, **100,000 (thousands)**, or **No separators**) and set a **Default currency symbol** automatically applied to untagged amounts in the transaction form.
 - **General**: toggle **Reopen my tabs on start** (on by default; when off, Wedger opens on the Welcome page) and choose **Monday** or **Sunday** for **Week starts on** in the Activity calendar.
 - **Keyboard shortcuts**: customize or reset global shortcuts (see [Keyboard shortcuts](help:settings-and-shortcuts/keyboard-shortcuts)).
-- **Data on this device**: click **Download .zip** under **Back up your files** to export all files stored in this browser as one archive.
+- **Data on this device**: click **Download .zip** under **Back up your files** to export all files stored in this browser as one archive, or click **Restore .zip** to review and restore files from a previous backup. Wedger also warns here if browser local storage approaches its limit.
 - **Reset these settings**: returns every preference on the Settings page—including keyboard shortcuts—to its default without touching your files.
 
 > [!NOTE]

@@ -1,38 +1,253 @@
 <style>
-  .atx__tabs { display: inline-flex; padding: 2px; gap: 2px; background: var(--selected); border-radius: var(--radius); align-self: flex-start; }
-  .atx__tabs label { padding: .25rem .85rem; border-radius: calc(var(--radius) - 2px); cursor: pointer; color: var(--text-muted); font-size: .92rem; }
+  /* The dialog is a 3-zone flex column: pinned header, scrollable body, pinned footer. */
+  dialog.dialog:has(.atx)[open] { display: flex; flex-direction: column; overflow: hidden; }
+  dialog.dialog:has(.atx) > .dialog__surface { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; }
+  .atx { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; }
+
+  .atx__head {
+    flex: none;
+    display: flex; align-items: flex-start; justify-content: space-between; gap: .85rem;
+    padding: 1.15rem 1.4rem .8rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .atx__heading { min-width: 0; }
+  .atx__heading .dialog__message { margin-top: .18rem; font-size: .9rem; }
+
+  .atx__tabs {
+    flex: none; display: inline-flex; padding: 2px; gap: 2px;
+    background: var(--selected); border-radius: var(--radius);
+  }
+  .atx__tabs label {
+    display: inline-flex; align-items: center; justify-content: center;
+    padding: .26rem .8rem; border-radius: calc(var(--radius) - 2px);
+    cursor: pointer; color: var(--text-muted); font-size: .88rem; font-weight: 500;
+    white-space: nowrap; transition: background .12s, color .12s;
+  }
+  .atx__tabs label:hover { color: var(--text); }
   .atx__tabs label:has(input:checked) { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
   .atx__tabs label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
   .atx__tabs input { position: absolute; opacity: 0; width: 1px; height: 1px; }
-  .atx__posting { display: grid; grid-template-columns: 1fr 10rem auto; gap: .5rem; align-items: start; margin-bottom: .4rem; }
-  .atx__remove { padding: .45rem .6rem; }
-  .atx__hint { font-family: var(--font-read); color: var(--text-muted); font-size: .85rem; margin-top: .35rem; }
-  .atx__rawbox .cm-wrapper { height: 11rem; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
-  .atx__rawbox .cm-wrapper:focus-within { border-color: var(--accent); }
-  @media (max-width: 520px) { .atx__posting { grid-template-columns: 1fr 6.5rem auto; } }
+
+  .atx > .dialog__body {
+    overflow-y: auto; overscroll-behavior: contain;
+    flex: 1 1 auto; min-height: 0;
+    padding: 1rem 1.4rem 1.05rem; gap: .85rem;
+  }
+  .atx > .dialog__actions {
+    flex: none;
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+    padding: .8rem 1.4rem;
+  }
+
+  .atx__meta {
+    display: grid; grid-template-columns: 9.8rem minmax(0, 1fr) 7.6rem; gap: .6rem;
+  }
+  .atx__meta .field { min-width: 0; }
+  .atx__note { margin-top: .55rem; }
+
+  .atx__postings-sec { margin-top: .85rem; }
+  .atx__posthead { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: .35rem; }
+  .atx__posthead .field__label { margin: 0; }
+  .atx__count { color: var(--text-faint); font-size: .82rem; font-variant-numeric: tabular-nums; }
+
+  .atx__postings { position: relative; }
+  .atx__postings.is-reordering { user-select: none; }
+  .atx__posting {
+    position: relative;
+    display: grid; grid-template-columns: 1.5rem minmax(0, 1fr) 12.4rem 2rem;
+    gap: .4rem; align-items: stretch; margin-bottom: .45rem;
+    border-radius: var(--radius-sm);
+  }
+  .atx__posting.is-dragging {
+    z-index: 3;
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    outline: 1px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .atx__drag {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 1.5rem; padding: 0; border-radius: var(--radius-sm);
+    color: var(--text-faint); cursor: grab;
+    touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+    transition: background .12s, color .12s;
+  }
+  .atx__drag:hover, .atx__drag:focus-visible { color: var(--text-muted); background: var(--hover); }
+  .atx__posting.is-dragging .atx__drag { cursor: grabbing; color: var(--text); }
+  .atx__drag svg { width: .85rem; height: 1rem; display: block; pointer-events: none; }
+
+  .atx__amount {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch;
+    background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+    overflow: hidden; transition: border-color .12s;
+  }
+  .atx__amount:hover { border-color: var(--text-faint); }
+  .atx__amount:focus-within { outline: 2px solid var(--accent); outline-offset: -1px; border-color: var(--accent); }
+  .atx__amt-input {
+    width: 100%; min-width: 0; padding: .45rem .55rem; border: 0; background: transparent;
+    font-family: var(--font-ui); font-variant-numeric: tabular-nums; text-align: right; color: var(--text);
+  }
+  .atx__amt-input:focus { outline: none; }
+  .atx__amt-input::placeholder { color: var(--text-faint); opacity: .6; }
+  .atx__amt-input.is-autobalance::placeholder { color: var(--accent); opacity: .85; font-style: italic; }
+  .atx__cur, .atx__cur-custom {
+    border: 0; border-left: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+    font-family: var(--font-ui); font-size: .88rem; font-weight: 500;
+  }
+  .atx__cur { width: 4.1rem; padding: .45rem .2rem .45rem .36rem; text-overflow: ellipsis; cursor: pointer; }
+  .atx__cur:focus, .atx__cur-custom:focus { outline: none; background: var(--hover); }
+  .atx__cur.is-overridden { opacity: .42; }
+  .atx__cur-custom { width: 4.6rem; padding: .45rem .3rem; text-align: center; }
+  .atx__cur-custom[hidden], .atx__cur[hidden] { display: none; }
+
+  .atx__remove {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 2rem; padding: 0; border-radius: var(--radius-sm);
+    color: var(--text-faint);
+    transition: background .12s, color .12s;
+  }
+  .atx__remove:hover:not(:disabled), .atx__remove:focus-visible {
+    color: var(--danger); background: var(--danger-soft); border-color: transparent;
+  }
+  .atx__remove svg { width: .85rem; height: .85rem; display: block; pointer-events: none; }
+
+  .atx__add-btn { margin-top: .15rem; }
+  .atx__hint {
+    font-family: var(--font-read); color: var(--text-muted); font-size: .85rem;
+    margin-top: .45rem; font-variant-numeric: tabular-nums;
+  }
+  .atx__hint.is-ok { color: var(--ok); }
+  .atx__again { margin-top: .65rem; font-size: .9rem; }
+  .atx__batch { font-family: var(--font-read); color: var(--text-muted); font-size: .86rem; }
+  .atx__batch:empty { display: none; }
+
+  .atx__rawbox .cm-wrapper {
+    flex: none;
+    height: 13.5rem;
+    min-height: 10rem;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+  }
+  .atx__rawbox .cm-editor, .atx__rawbox .cm-scroller { height: 100%; }
+  .atx__rawbox .cm-wrapper:hover { border-color: var(--text-faint); }
+  .atx__rawbox .cm-wrapper:focus-within { outline: 2px solid var(--accent); outline-offset: -1px; border-color: var(--accent); }
+
+  @media (max-width: 600px) {
+    /* Top-anchored floating modal inside the live visual viewport so the mobile keyboard never covers it. */
+    dialog.dialog:has(.atx) {
+      width: calc(100vw - 1rem);
+      max-width: calc(100vw - 1rem);
+      margin: calc(var(--atx-vv-top, 0px) + .5rem) auto auto;
+      max-height: calc(var(--atx-vv-h, 100dvh) - 1rem);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+    .atx__head {
+      padding: .7rem .85rem .6rem;
+      align-items: center;
+      gap: .5rem;
+    }
+    .atx .dialog__title { font-size: 1.05rem; line-height: 1.25; }
+    .atx .dialog__message { display: none; }
+    .atx__tabs label { padding: .34rem .7rem; font-size: .88rem; min-height: 2.1rem; }
+
+    .atx > .dialog__body { padding: .75rem .85rem .85rem; gap: .65rem; }
+    .atx > .dialog__actions { padding: .6rem .85rem; gap: .55rem; }
+    .atx > .dialog__actions .btn { flex: 1 1 0; min-height: 2.6rem; justify-content: center; }
+    .atx > .dialog__actions .btn--primary { flex: 1.75 1 0; }
+
+    /* 16px inputs prevent iOS Safari auto-zoom on focus; comfortable tap heights throughout. */
+    .atx .input, .atx .select, .atx .atx__amt-input, .atx .atx__cur, .atx .atx__cur-custom {
+      font-size: 1rem; min-height: 2.55rem;
+    }
+    .atx__meta { grid-template-columns: 1fr; gap: .55rem; }
+    .atx__note { margin-top: .5rem; }
+    .atx__postings-sec { margin-top: .7rem; }
+
+    /* Symmetrical 2-row posting card: drag grip on left, stacked account/amount in center, remove spanning both rows on right. */
+    .atx__posting {
+      grid-template-columns: 2.1rem minmax(0, 1fr) 2.1rem;
+      grid-template-rows: auto auto;
+      column-gap: .25rem;
+      row-gap: .4rem;
+      padding: .45rem .25rem;
+      margin-bottom: .5rem;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+    .atx__posting.is-dragging { background: var(--surface); }
+    .atx__drag {
+      grid-column: 1; grid-row: 1 / 3;
+      align-self: stretch; width: 2.1rem; height: auto;
+    }
+    .atx__posting > .input,
+    .atx__posting > [name="account"] { grid-column: 2; grid-row: 1; }
+    .atx__amount { grid-column: 2; grid-row: 2; }
+    .atx__remove {
+      grid-column: 3; grid-row: 1 / 3;
+      align-self: stretch; width: 2.1rem; height: auto; padding: 0;
+    }
+    .atx__cur { width: 4.5rem; padding-inline: .35rem; }
+    .atx__cur-custom { width: 5rem; }
+    .atx__amt-input { padding-inline: .6rem; }
+
+    .atx__add-btn {
+      width: 100%; min-height: 2.55rem; justify-content: center;
+      border: 1px dashed var(--border-strong); background: transparent;
+      margin-top: .2rem;
+    }
+    .atx__again { padding: .25rem 0; font-size: .92rem; }
+    .atx__again input { width: 1.15rem; height: 1.15rem; flex: none; }
+
+    /* Raw editor dynamically sizes to fit cleanly above the open mobile keyboard. */
+    .atx__rawbox .cm-wrapper {
+      height: clamp(6.5rem, calc(var(--atx-vv-h, 100dvh) - 13.5rem), 15rem);
+      min-height: 6.5rem;
+    }
+    .atx__rawbox .cm-editor { font-size: 1rem; }
+    .atx .banner { font-size: .9rem; }
+  }
 </style>
-<form data-slot="form" novalidate>
-  <div class="dialog__body">
-    <div>
+<form class="atx" data-slot="form" novalidate>
+  <div class="atx__head">
+    <div class="atx__heading">
       <h2 class="dialog__title" data-slot="title">Add transaction</h2>
       <p class="dialog__message" data-slot="subtitle">hledger checks that it balances before anything is saved.</p>
     </div>
-
     <div class="atx__tabs" role="radiogroup" aria-label="Entry mode">
       <label><input type="radio" name="mode" value="form" checked> Form</label>
       <label><input type="radio" name="mode" value="raw"> Raw text</label>
     </div>
+  </div>
 
+  <div class="dialog__body">
     <div data-slot="pane-form">
-      <div class="form-row">
+      <div class="atx__meta">
         <div class="field"><label class="field__label" for="atx-date">Date</label><input class="input" id="atx-date" name="date" type="date" required></div>
-        <div class="field" style="flex:3 1 14rem"><label class="field__label" for="atx-desc">Description</label><input class="input" id="atx-desc" name="description" placeholder="e.g. Groceries" autocomplete="off" required></div>
+        <div class="field"><label class="field__label" for="atx-desc">Description</label><input class="input" id="atx-desc" name="description" list="atx-descriptions" placeholder="e.g. Groceries" autocomplete="off" required></div>
+        <div class="field">
+          <label class="field__label" for="atx-status">Status</label>
+          <select class="select" id="atx-status" name="status">
+            <option value="">Unmarked</option>
+            <option value="*">Cleared (*)</option>
+            <option value="!">Pending (!)</option>
+          </select>
+        </div>
       </div>
-      <div style="margin-top:.8rem">
-        <div class="field__label" style="margin-bottom:.3rem">Postings</div>
-        <div data-slot="postings"></div>
-        <button class="btn btn--small btn--ghost" type="button" data-act="add-posting"><span class="icon icon--plus" aria-hidden="true"></span> Add posting</button>
-        <p class="atx__hint">Leave one amount empty and hledger fills in the balancing amount.</p>
+      <div class="field atx__note">
+        <label class="field__label" for="atx-comment">Note / tags <span class="atx__count">(optional)</span></label>
+        <input class="input" id="atx-comment" name="comment" placeholder="e.g. lunch with team  tag:work" autocomplete="off">
+      </div>
+      <div class="atx__postings-sec">
+        <div class="atx__posthead"><span class="field__label">Postings</span><span class="atx__count" data-slot="count"></span></div>
+        <div class="atx__postings" data-slot="postings"></div>
+        <button class="btn btn--small btn--ghost atx__add-btn" type="button" data-act="add-posting"><span class="icon icon--plus" aria-hidden="true"></span> Add posting</button>
+        <p class="atx__hint" data-slot="hint">Leave one amount empty and hledger fills in the balancing amount.</p>
       </div>
     </div>
 
@@ -40,11 +255,19 @@
       <div class="field atx__rawbox"><span class="field__label">Transaction text</span><textarea class="textarea atx__raw" name="raw" rows="9" spellcheck="false" wrap="off" aria-label="Transaction text"></textarea></div>
     </div>
 
+    <label class="check atx__again" data-slot="again-row">
+      <input type="checkbox" name="again">
+      <span>Keep this window open to add another transaction</span>
+    </label>
+
+    <p class="atx__batch" data-slot="batch-status" role="status" aria-live="polite"></p>
     <p class="banner banner--warn" data-slot="notice" role="status" hidden></p>
     <p class="banner banner--warn" data-slot="warning" role="status" hidden></p>
     <div class="banner banner--error" data-slot="error" role="alert" hidden></div>
     <datalist id="atx-accounts"></datalist>
+    <datalist id="atx-descriptions"></datalist>
   </div>
+
   <div class="dialog__actions">
     <button class="btn" type="button" data-act="cancel">Cancel</button>
     <button class="btn btn--primary" type="submit" data-slot="submit">Add transaction</button>

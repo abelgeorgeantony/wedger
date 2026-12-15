@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildTransactionText, parseTxnText, normalizeAmountInput } from "../assets/js/shell/format.js";
+import {
+  buildTransactionText, parseTxnText, normalizeAmountInput,
+  quoteCommodityIfNeeded, extractJournalCommodities, splitSimpleAmount,
+  composePostingAmount, evaluateMathExpr,
+} from "../assets/js/shell/format.js";
+import { journalHighlightSpans } from "../assets/js/shell/journal-highlight.js";
 
 const txn = (postings, extra = {}) => ({ date: "2026-01-02", description: "Test", postings, ...extra });
 
@@ -97,4 +102,70 @@ test("date and description survive", () => {
 test("throws instead of emitting text that would not round-trip", () => {
   assert.throws(() => buildTransactionText(txn([{ account: "", amountText: "$5" }, { account: "a:b", amountText: "" }])), /round-trip/);
   assert.throws(() => buildTransactionText(txn([{ account: "a:b", amountText: "$5 ; note" }, { account: "c:d", amountText: "" }])), /round-trip/);
+});
+
+test("splitSimpleAmount and composePostingAmount preserve styles, verbatim costs/assertions, and quoted commodities", () => {
+  const styles = new Map([
+    ["$", { side: "L", spaced: false, places: 2 }],
+    ["₹", { side: "L", spaced: true, places: 2 }],
+    ["EUR", { side: "R", spaced: true, places: 2 }],
+  ]);
+
+  const s1 = splitSimpleAmount("-$45.00");
+  assert.equal(s1.commodity, "$");
+  assert.equal(s1.amount, "-45.00");
+  assert.equal(composePostingAmount(s1.amount, s1.commodity, styles), "-$45.00");
+
+  const s2 = splitSimpleAmount("₹ 1,240.00");
+  assert.equal(s2.commodity, "₹");
+  assert.equal(s2.amount, "1,240.00");
+  assert.equal(composePostingAmount(s2.amount, s2.commodity, styles), "₹ 1,240.00");
+
+  const s3 = splitSimpleAmount("50.00 EUR");
+  assert.equal(s3.commodity, "EUR");
+  assert.equal(s3.amount, "50.00");
+  assert.equal(composePostingAmount(s3.amount, s3.commodity, styles), "50.00 EUR");
+
+  // Complex amounts stay verbatim with commodity "" so nothing is mangled.
+  assert.deepEqual(splitSimpleAmount("100 USD @ 83.50 INR"), { commodity: "", amount: "100 USD @ 83.50 INR", style: null });
+  assert.equal(composePostingAmount("100 USD @ 83.50 INR", "$", styles), "100 USD @ 83.50 INR");
+  assert.deepEqual(splitSimpleAmount("$100.00 = $500.00"), { commodity: "", amount: "$100.00 = $500.00", style: null });
+
+  // Explicit commodity typed in amount is never double-prefixed.
+  assert.equal(composePostingAmount("$50", "₹", styles), "$50");
+  assert.equal(composePostingAmount("10 INFY", "$", styles), "10 INFY");
+
+  // Unobserved alphabetic tickers get spaced; complex names get auto-quoted.
+  assert.equal(composePostingAmount("10", "INFY"), "10 INFY");
+  assert.equal(quoteCommodityIfNeeded("S&P 500"), '"S&P 500"');
+  assert.equal(composePostingAmount("2", "S&P 500"), '2 "S&P 500"');
+});
+
+test("extractJournalCommodities ranks by frequency and captures formatting styles", () => {
+  const info = extractJournalCommodities([
+    { postings: [{ amount: "50.00 EUR" }, { amount: "-50.00 EUR" }] },
+    { postings: [{ amount: "₹1,200.00" }, { amount: "-₹1,200.00" }] },
+    { postings: [{ amount: "20.00 EUR" }, { amount: "-20.00 EUR" }] },
+  ], "");
+  assert.deepEqual(info.list, ["EUR", "₹"]);
+  assert.equal(info.defaultCommodity, "EUR");
+  assert.deepEqual(info.styles.get("EUR"), { side: "R", spaced: true, places: 2 });
+  assert.deepEqual(info.styles.get("₹"), { side: "L", spaced: false, places: 2 });
+});
+
+test("evaluateMathExpr evaluates arithmetic safely without flagging plain numbers", () => {
+  assert.deepEqual(evaluateMathExpr("-42.50"), { ok: true, value: -42.5, isExpr: false });
+  assert.deepEqual(evaluateMathExpr("12.50 + 4.25"), { ok: true, value: 16.75, isExpr: true });
+  assert.deepEqual(evaluateMathExpr("(100 + 20) / 3"), { ok: true, value: 40, isExpr: true });
+  assert.equal(evaluateMathExpr("10 / 0").ok, false);
+  assert.equal(evaluateMathExpr("alert(1)").ok, false);
+});
+
+test("journalHighlightSpans produces non-overlapping sorted spans", () => {
+  const header = journalHighlightSpans("2026-03-15 * (101) Coffee  ; morning");
+  assert.deepEqual(header.map((s) => s.cls), ["daydate", "in", "org", "desc", "comment"]);
+  for (let i = 1; i < header.length; i++) assert.ok(header[i].from >= header[i - 1].to);
+
+  const posting = journalHighlightSpans("    expenses:food    $5.00  ; latte");
+  assert.deepEqual(posting.map((s) => s.cls), ["account", "number", "comment"]);
 });

@@ -44,6 +44,12 @@ class EditorService extends Emitter {
         return;
       }
       if (e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.target.closest?.(".tab__close")) return;
+      if (e.key === "Delete" && this.activeId) {
+        const el = e.target.closest?.(".tab");
+        const tab = el && this.tabs.find((t) => `tab-${t.id}` === el.id);
+        if (tab) { e.preventDefault(); this.close(tab.id); return; }
+      }
       const i = this.tabs.findIndex((t) => t.id === this.activeId);
       let next = null;
       if (e.key === "ArrowRight") next = this.tabs[(i + 1) % this.tabs.length];
@@ -80,7 +86,7 @@ class EditorService extends Emitter {
     const contrib = viewType ? registry.byViewType(viewType) : registry.resolve(uri);
     const id = `t${++seq}`;
     const tab = {
-      id, uri, contrib, params, dirty: false, closed: false, closing: false, instance: null, ready: null,
+      id, uri, contrib, params, dirty: false, closed: false, closing: false, failed: false, instance: null, ready: null,
       title: contrib?.title ?? parseUri(uri).path,
       panel: h("div", { class: "view", role: "tabpanel", id: `panel-${id}`, "aria-labelledby": `tab-${id}`, hidden: true }),
       menu: h("div", { class: "view-menu", hidden: true }),
@@ -111,6 +117,7 @@ class EditorService extends Emitter {
   }
 
   async #mount(tab) {
+    tab.failed = false;
     tab.panel.replaceChildren();
     tab.menu.replaceChildren();
     const loading = h("div", { class: "view__loading", role: "status" }, h("div", { class: "spinner" }), h("p", {}, "Loading…"));
@@ -125,6 +132,7 @@ class EditorService extends Emitter {
       if (this.activeId === tab.id) tab.instance.onShow?.();
     } catch (err) {
       console.error(`Failed to open ${tab.uri}`, err);
+      tab.failed = true;
       if (!tab.closed) this.#showError(tab, err);
     } finally {
       loading.remove();
@@ -160,8 +168,9 @@ class EditorService extends Emitter {
     if (!tab) return;
     const prev = this.active;
     if (prev && prev.id !== id) {
-      prev.panel.hidden = true; prev.menu.hidden = true;
+      prev.menu.querySelector(".menubar")?._closeMenu?.();
       prev.instance?.onHide?.();
+      prev.panel.hidden = true; prev.menu.hidden = true;
     }
     this.activeId = id;
     tab.panel.hidden = false; tab.menu.hidden = false;
@@ -273,6 +282,13 @@ class EditorService extends Emitter {
     return this.tabs.some((t) => parseUri(t.uri).scheme === "file" && parseUri(t.uri).path === name && t.dirty);
   }
 
+  /** Returns the live unsaved text of an open dirty tab for `name`, or null if none is dirty/available. */
+  getUnsavedContent(name) {
+    const tab = this.tabs.find((t) => parseUri(t.uri).scheme === "file" && parseUri(t.uri).path === name && t.dirty);
+    const val = tab?.instance?.getText?.();
+    return typeof val === "string" ? val : null;
+  }
+
   /** Returns true if a mounted view for `name` currently reports a syntax/parse error. */
   hasParseError(name) {
     return this.tabs.some((t) => parseUri(t.uri).scheme === "file" && parseUri(t.uri).path === name && t.instance?.hasParseError?.() === true);
@@ -285,6 +301,17 @@ class EditorService extends Emitter {
         try { tab.instance?.reloadFromStore?.(); } catch { /* ignore */ }
       }
     }
+  }
+
+  /** Re-mounts any open tabs that previously failed to load (e.g. opened while offline before caching completed). */
+  async retryFailed() {
+    const failed = this.tabs.filter((t) => !t.closed && t.failed);
+    if (!failed.length) return 0;
+    await Promise.all(failed.map((t) => {
+      t.ready = this.#mount(t);
+      return t.ready;
+    }));
+    return failed.length;
   }
 
   /** Scrolls the active tab into view. Only on open/activate, never on incidental re-renders. */
@@ -400,12 +427,12 @@ class EditorService extends Emitter {
 
     strip.addEventListener("pointerdown", (e) => {
       if (this.#reorder) finish();                                   // stray state from an interrupted press: start clean
-      if (e.pointerType === "mouse" ? e.button !== 0 : !e.isPrimary) return;
+      if (e.pointerType !== "touch" ? e.button !== 0 : !e.isPrimary) return;
       if (e.target.closest?.(".tab__close")) return;                 // the close button never starts a drag
       const tab = tabOf(e.target);
       if (!tab) return;
       this.#reorder = { id: tab.id, pointerId: e.pointerId, type: e.pointerType, startX: e.clientX, startY: e.clientY, x: e.clientX, active: false, dead: false, slot: null, timer: 0, raf: 0 };
-      if (e.pointerType !== "mouse") this.#reorder.timer = setTimeout(activate, REORDER_HOLD_MS);
+      if (e.pointerType === "touch") this.#reorder.timer = setTimeout(activate, REORDER_HOLD_MS);
     });
 
     strip.addEventListener("pointermove", (e) => {
@@ -414,7 +441,7 @@ class EditorService extends Emitter {
       r.x = e.clientX;
       if (!r.active) {
         const moved = Math.hypot(e.clientX - r.startX, e.clientY - r.startY);
-        if (r.type !== "mouse") { if (moved > REORDER_TOUCH_SLOP) { r.dead = true; clearTimeout(r.timer); } return; }   // moved before the hold finished: a swipe, not a drag
+        if (r.type === "touch") { if (moved > REORDER_TOUCH_SLOP) { r.dead = true; clearTimeout(r.timer); } return; }   // moved before the hold finished: a swipe, not a drag
         if (moved < REORDER_MOUSE_SLOP) return;
         activate();
         if (!this.#reorder?.active) return;
@@ -431,7 +458,7 @@ class EditorService extends Emitter {
       const moved = Math.hypot(e.clientX - r.startX, e.clientY - r.startY);
       finish({ commit: active && !dead });
       // A touch press-and-hold that never moved is "open the menu" (the context menu a long press would give).
-      if (active && type !== "mouse" && moved <= REORDER_TOUCH_SLOP) {
+      if (active && type === "touch" && moved <= REORDER_TOUCH_SLOP) {
         const tab = this.tabs.find((t) => t.id === id), el = tab && strip.querySelector(`#tab-${tab.id}`);
         if (tab && el) { const b = el.getBoundingClientRect(); this.#tabMenu(tab, { x: Math.min(e.clientX, b.right - 4), y: b.bottom }); }
       }
@@ -441,7 +468,7 @@ class EditorService extends Emitter {
     const abort = (e) => { if (this.#reorder && (e.pointerId == null || e.pointerId === this.#reorder.pointerId)) finish(); };
     strip.addEventListener("pointercancel", abort);
     strip.addEventListener("lostpointercapture", abort);
-    strip.addEventListener("pointerleave", (e) => { if (this.#reorder && !this.#reorder.active && e.pointerType === "mouse") finish(); });
+    strip.addEventListener("pointerleave", (e) => { if (this.#reorder && !this.#reorder.active && e.pointerType !== "touch") finish(); });
     window.addEventListener("blur", abort);
     document.addEventListener("visibilitychange", () => { if (document.hidden) abort({}); });
     // Once a touch drag has begun the strip must not scroll under the finger. (Before it begins, scrolling is left alone.)
@@ -476,14 +503,14 @@ class EditorService extends Emitter {
       onauxclick: (e) => { if (e.button === 1) { e.preventDefault(); this.close(tab.id); } },
       oncontextmenu: (e) => {
         e.preventDefault();
-        if (this.#reorder && this.#reorder.type !== "mouse") return;      // a touch hold is a drag first; releasing it without moving opens the menu (see #initReorder)
+        if (this.#reorder && this.#reorder.type === "touch") return;      // a touch hold is a drag first; releasing it without moving opens the menu (see #initReorder)
         this.#tabMenu(tab, { x: e.clientX, y: e.clientY });
       },
     },
       parseUri(tab.uri).scheme === "file" && fileIconEl(parseUri(tab.uri).path, { className: "tab__icon" }),
       h("span", { class: "tab__title" }, tab.title),
       tab.dirty && h("span", { class: "tab__dirty", role: "img", "aria-label": "Unsaved changes" }, "●"),
-      h("button", { class: "tab__close", type: "button", "aria-label": `Close ${tab.title}`, ...(selected ? shortcutAttrs("closeTab", `Close ${tab.title}`) : {}), onclick: () => this.close(tab.id) }, icon("close")));
+      h("button", { class: "tab__close", type: "button", tabindex: "-1", "aria-label": `Close ${tab.title}`, ...(selected ? shortcutAttrs("closeTab", `Close ${tab.title}`) : {}), onclick: () => this.close(tab.id) }, icon("close")));
   }
 }
 

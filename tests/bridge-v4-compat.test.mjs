@@ -62,8 +62,10 @@ test("engine.report forwards v4 ReportOptions and supports all v4 report types +
 
   const ch = await engine.report("chart", JOURNAL, { query: "acct:expenses", options: { chartReport: "balance", svg: { width: 640 } } });
   assert.equal(ch.ok, true, ch.error);
-  const chCall = log.calls.find((c) => c[0] === "report" && c[1] === "chart");
-  assert.deepEqual(chCall[5], { chartReport: "balance", svg: { width: 640 } });
+  const chCall = log.calls.find((c) => c[0] === "chart");
+  assert.equal(chCall[1], "balance", "chartReport is forwarded as the first argument");
+  assert.equal(chCall[2], "acct:expenses");
+  assert.deepEqual(chCall[3], { svg: { width: 640 } }, "chartReport is stripped from options before calling s.chart()");
 
   // balancesheetequity is also gated on statements-cli-semantics for old builds
   const old = await freshEngine(OLD_INFO);

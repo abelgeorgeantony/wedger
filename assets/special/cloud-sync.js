@@ -1,5 +1,6 @@
 /* special/cloud-sync.js — GitHub sync status, staged commits, conflicts, and repository settings. */
 import { h, relativeTime } from "../js/shell/core.js";
+import { fileLinkEl } from "../js/shell/file-icons.js";
 import { computeLineDiff } from "../js/shell/github-sync-engine.js";
 
 const STATUS_LABEL = {
@@ -34,19 +35,26 @@ function formatCommitResultToast(res) {
   return { text: `Committed${sha} and pushed to GitHub.`, tone: "ok" };
 }
 
+const conflictDescCache = new WeakMap();
+
 function describeConflict(c) {
+  if (conflictDescCache.has(c)) return conflictDescCache.get(c);
+  let desc;
   if (c.kind === "delete-modify") {
     const rLines = c.remoteContent ? String(c.remoteContent).split(/\r?\n/).length : 0;
-    return `Deleted on this device, but edited on GitHub (${rLines} ${rLines === 1 ? "line" : "lines"}).`;
+    desc = `Deleted on this device, but edited on GitHub (${rLines} ${rLines === 1 ? "line" : "lines"}).`;
+  } else {
+    const diff = computeLineDiff(c.localContent ?? "", c.remoteContent ?? "");
+    desc = c.kind === "rename-modify"
+      ? `Renamed from ${c.remoteName} → ${c.name}, while ${c.remoteName} was also edited on GitHub (+${diff.added} / −${diff.removed} lines).`
+      : `Local: ${diff.localLines} ${diff.localLines === 1 ? "line" : "lines"} · GitHub: ${diff.remoteLines} ${diff.remoteLines === 1 ? "line" : "lines"} (+${diff.added} / −${diff.removed})`;
   }
-  const diff = computeLineDiff(c.localContent ?? "", c.remoteContent ?? "");
-  if (c.kind === "rename-modify") {
-    return `Renamed from ${c.remoteName} → ${c.name}, while ${c.remoteName} was also edited on GitHub (+${diff.added} / −${diff.removed} lines).`;
-  }
-  return `Local: ${diff.localLines} ${diff.localLines === 1 ? "line" : "lines"} · GitHub: ${diff.remoteLines} ${diff.remoteLines === 1 ? "line" : "lines"} (+${diff.added} / −${diff.removed})`;
+  conflictDescCache.set(c, desc);
+  return desc;
 }
 
 export function mount({ root, host }) {
+  let lastStagedKey = "";
   const slot = (n) => root.querySelector(`[data-slot="${n}"]`);
   const intervalSelect = root.querySelector('[data-act="gh-interval"]');
   const warnCloseSwitch = root.querySelector('[data-act="gh-warn-close"]');
@@ -158,9 +166,11 @@ export function mount({ root, host }) {
       const daysLeft = Math.ceil(msLeft / 86_400_000);
       if (daysLeft <= EXPIRY_WARN_DAYS) {
         expiringCard.hidden = false;
-        slot("expiring-main").textContent = daysLeft <= 0
-          ? "Your GitHub token expires today"
-          : `Your GitHub token expires in ${daysLeft} ${daysLeft === 1 ? "day" : "days"}`;
+        slot("expiring-main").textContent = msLeft <= 0
+          ? "Your GitHub token has expired"
+          : daysLeft <= 1 && msLeft < 86_400_000
+            ? "Your GitHub token expires today"
+            : `Your GitHub token expires in ${daysLeft} ${daysLeft === 1 ? "day" : "days"}`;
       } else {
         expiringCard.hidden = true;
       }
@@ -189,6 +199,8 @@ export function mount({ root, host }) {
         btn.textContent = host.sync.syncing ? "Committing…" : "Commit & push now";
       }
     }
+    const subCard = slot("subfolders-card");
+    if (subCard) subCard.hidden = !(host.auth.user && host.sync.hasSubfolders);
   }
 
   function paintConflicts() {
@@ -211,7 +223,7 @@ export function mount({ root, host }) {
           ];
       return h("div", { class: "gs-conflict" },
         h("div", {},
-          h("div", { class: "gs-conflict__name" }, c.name),
+          h("div", { class: "gs-conflict__name" }, fileLinkEl(c.name, host, { showIcon: true })),
           h("div", { class: "gs-conflict__sub" }, describeConflict(c))),
         h("div", { class: "gs-conflict__actions" }, ...actions));
     }));
@@ -223,7 +235,11 @@ export function mount({ root, host }) {
     if (sched.mode === "manual") return "Manual mode — push whenever you're ready below.";
     if (sched.waitingReason === "offline") return "You're offline. Changes are saved on this device and will sync when back online.";
     if (sched.waitingReason === "fatal-error") return `Auto-sync paused (${sched.fatalReason || "check settings"}). Fix the issue or push manually.`;
-    if (sched.waitingReason === "unsaved-tabs") return "Auto-sync paused — save open tabs (Ctrl+S) first, or push staged files below.";
+    if (sched.waitingReason === "unsaved-tabs") {
+      const saveKey = host.shortcuts?.get?.("save");
+      const label = saveKey ? host.shortcuts.label(saveKey).replace(/\s*\+\s*/g, "+") : "Ctrl+S";
+      return `Auto-sync paused — save open tabs (${label}) first, or push staged files below.`;
+    }
     if (sched.waitingReason === "modal-open") return "Waiting for the open dialog to close before auto-syncing.";
     if (sched.waitingReason === "backoff") {
       return `Previous push failed — retrying in ${formatCountdown(sched.backoffUntil)}, or push now below.`;
@@ -284,13 +300,22 @@ export function mount({ root, host }) {
     const staged = sync.stagedSummary();
     commitBox.hidden = staged.length === 0;
     if (!commitBox.hidden) {
-      slot("gh-staged-list").replaceChildren(...staged.map((item) => {
-        const meta = STAGED_TAG[item.kind] ?? STAGED_TAG.edit;
-        const text = item.kind === "rename" ? `${item.from} → ${item.name}` : item.name;
-        return h("li", { class: "gs-staged__chip", title: `${meta.label}: ${text}` },
-          h("span", { class: `gs-staged__tag ${meta.cls}`, "aria-hidden": "true" }, meta.sym),
-          text);
-      }));
+      const stagedKey = staged.map((i) => `${i.kind}:${i.from ?? ""}:${i.name}`).join("|");
+      if (stagedKey !== lastStagedKey) {
+        lastStagedKey = stagedKey;
+        slot("gh-staged-list").replaceChildren(...staged.map((item) => {
+          const meta = STAGED_TAG[item.kind] ?? STAGED_TAG.edit;
+          const text = item.kind === "rename" ? `${item.from} → ${item.name}` : item.name;
+          const content = item.kind === "delete"
+            ? [item.name]
+            : item.kind === "rename"
+              ? [`${item.from} → `, fileLinkEl(item.name, host)]
+              : [fileLinkEl(item.name, host)];
+          return h("li", { class: "gs-staged__chip", title: `${meta.label}: ${text}` },
+            h("span", { class: `gs-staged__tag ${meta.cls}`, "aria-hidden": "true" }, meta.sym),
+            ...content);
+        }));
+      }
       const commitBtn = slot("gh-commit-btn");
       commitBtn.disabled = isExpired || sync.syncing || staged.length === 0;
       const shortcut = host.shortcuts?.get("githubCommit");
@@ -333,7 +358,7 @@ export function mount({ root, host }) {
           : relativeTime(f.modified);
         return h("tr", {},
           h("td", { class: "gs-files__name", title: f.remoteSha ? `Git blob ${f.remoteSha.slice(0, 7)}` : "" },
-            f.name,
+            fileLinkEl(f.name, host, { showIcon: true }),
             err && h("div", { class: "gs-files__err" }, err)),
           h("td", {}, editedCell),
           h("td", {}, h("span", { class: `pill${st === "synced" ? " pill--ok" : (st === "error" || st === "conflict") ? " pill--error" : ""}` }, statusText)));
@@ -416,7 +441,7 @@ export function mount({ root, host }) {
   });
 
   paint();
-  const ticker = setInterval(paintSync, 15000);
+  const ticker = setInterval(() => { paintSync(); paintFiles(); }, 15000);
   const offs = [
     host.auth.on("changed", paint),
     host.sync.on("changed", () => { paintAccount(); paintRestored(); paintConflicts(); paintSync(); paintFiles(); }),
@@ -424,6 +449,7 @@ export function mount({ root, host }) {
     host.settings.on("githubSyncMode", paintSync),
     host.settings.on("githubCommitIntervalMin", paintSync),
     host.settings.on("githubWarnOnClose", paintSync),
-  ];
+    host.shortcuts?.on?.("changed", paintSync),
+  ].filter(Boolean);
   return { dispose() { clearInterval(ticker); offs.forEach((o) => o()); } };
 }

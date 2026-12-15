@@ -109,19 +109,25 @@ test("templates: each extension is only offered its own templates", () => {
 });
 
 test("every time template makes a valid file with no fabricated records", () => {
-  for (const t of templates.filter((x) => x.types.some((y) => y === ".timeclock" || y === ".timedot"))) {
+  const clockTpls = templatesFor(templates, ".timeclock");
+  const dotTpls = templatesFor(templates, ".timedot");
+  assert.ok(clockTpls.length > 0, "at least one .timeclock template exists");
+  assert.ok(dotTpls.length > 0, "at least one .timedot template exists");
+  for (const t of clockTpls) {
     const text = resolveTemplate(t, 2026);
     assert.ok(!text.includes("{{year}}"), t.id);
     assert.ok(t.name && t.description && previewOf(t, 2026).length > 0, t.id);
-    if (t.types.includes(".timeclock")) {
-      const m = parseTimeclock(text);
-      assert.equal(m.counts.error + m.counts.warning, 0, t.id);
-      assert.equal(m.events.length, 0, `${t.id} must not contain records`);
-    } else {
-      const m = parseTimedot(text);
-      assert.equal(m.counts.error + m.counts.warning, 0, t.id);
-      assert.equal(m.postings.length, 0, `${t.id} must not contain records`);
-    }
+    const m = parseTimeclock(text);
+    assert.equal(m.counts.error + m.counts.warning, 0, t.id);
+    assert.equal(m.events.length, 0, `${t.id} must not contain records`);
+  }
+  for (const t of dotTpls) {
+    const text = resolveTemplate(t, 2026);
+    assert.ok(!text.includes("{{year}}"), t.id);
+    assert.ok(t.name && t.description && previewOf(t, 2026).length > 0, t.id);
+    const m = parseTimedot(text);
+    assert.equal(m.counts.error + m.counts.warning, 0, t.id);
+    assert.equal(m.postings.length, 0, `${t.id} must not contain records`);
   }
 });
 

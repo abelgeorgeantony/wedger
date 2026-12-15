@@ -49,7 +49,14 @@ export function initMenubar(bar, { onOpen } = {}) {
     panel.hidden = false;
     place(panel);
     onOpen?.(item.dataset.menu, panel);
-    if (focusFirst) panel.querySelector("input:not([type=radio]):not([type=checkbox]):not([disabled]), button:not([disabled]), input:not([disabled])")?.focus();
+    if (focusFirst) {
+      const first =
+        panel.querySelector("input:not([type=radio]):not([type=checkbox]):not([type=hidden]):not([disabled])") ||
+        panel.querySelector("select:not([disabled])") ||
+        panel.querySelector("button:not([disabled])") ||
+        panel.querySelector("input:not([type=hidden]):not([disabled])");
+      first?.focus();
+    }
   }
 
   bar.addEventListener("click", (e) => {
@@ -83,13 +90,19 @@ export function initMenubar(bar, { onOpen } = {}) {
   document.addEventListener("pointerdown", onOutside);
   const onResize = () => { if (current) place(panelOf(current)); };
   window.addEventListener("resize", onResize);
+  bar._closeMenu = () => close();
 
   return {
     close,
     /** Opens a top-level menu by its data-menu name (used by keyboard shortcuts). */
     open(name, opts) { const item = items().find((i) => i.dataset.menu === name); if (item) open(item, opts); },
     get isOpen() { return !!current; },
-    dispose() { document.removeEventListener("pointerdown", onOutside); window.removeEventListener("resize", onResize); },
+    dispose() {
+      close();
+      delete bar._closeMenu;
+      document.removeEventListener("pointerdown", onOutside);
+      window.removeEventListener("resize", onResize);
+    },
   };
 }
 

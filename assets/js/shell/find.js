@@ -21,7 +21,7 @@ export function compileQuery(query, { caseSensitive = false, wholeWord = false, 
   const q = String(query ?? "");
   if (q === "") return { ok: true, test: () => false, ranges: () => [] };
 
-  const flags = `gu${caseSensitive ? "" : "i"}`;
+  const flags = `gmu${caseSensitive ? "" : "i"}`;
   // The pattern must be valid on its own: wrapping it must not be able to "repair" something like `a)(b`.
   if (regexp) { try { new RegExp(q, flags); } catch (err) { return { ok: false, error: oneLine(err?.message) }; } }
   const core = regexp ? q : escapeRegExp(q);
@@ -29,6 +29,7 @@ export function compileQuery(query, { caseSensitive = false, wholeWord = false, 
   let re;
   try { re = new RegExp(source, flags); }
   catch (err) { return { ok: false, error: oneLine(err?.message) }; }
+  const testRe = new RegExp(re.source, re.flags.replace("g", ""));
 
   const ranges = (haystack) => {
     const text = String(haystack ?? "");
@@ -45,10 +46,7 @@ export function compileQuery(query, { caseSensitive = false, wholeWord = false, 
     }
     return out;
   };
-  const test = (haystack) => {
-    const rx = new RegExp(re.source, re.flags.replace("g", ""));
-    return rx.test(String(haystack ?? ""));
-  };
+  const test = (haystack) => testRe.test(String(haystack ?? ""));
   return { ok: true, test, ranges };
 }
 

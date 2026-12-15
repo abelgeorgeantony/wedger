@@ -31,8 +31,8 @@
   --font-brand: "Pirata One", system-ui, sans-serif;
   --font-ui: "Work Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-read: "Archivo", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  /* raw text + line numbers. Archivo is proportional: change this ONE token for a monospace face. */
-  --font-raw: "Archivo", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* raw text + line numbers: monospace preserves two-space account/amount separators, timedot blocks, and report columns. */
+  --font-raw: ui-monospace, "SFMono-Regular", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, "Liberation Mono", monospace;
 
   --bg: #f6f6f7;
   --surface: #ffffff;
@@ -41,8 +41,8 @@
   --border: #e3e4e8;
   --border-strong: #cfd1d8;
   --text: #1a1c20;
-  --text-muted: #5d626d;
-  --text-faint: #8b909b;
+  --text-muted: #4f545f;
+  --text-faint: #666b76;
 
   --hover: rgba(22, 26, 38, .05);
   --selected: rgba(22, 26, 38, .08);
@@ -338,16 +338,6 @@ h4 {
   opacity: .9;
 }
 
-.icon-github {
-  display: inline-block;
-  width: 1.1rem;
-  height: 1.1rem;
-  flex: none;
-  background-color: currentColor;
-  -webkit-mask: url("../icons/github.svg") center / contain no-repeat;
-  mask: url("../icons/github.svg") center / contain no-repeat;
-}
-
 .icon-btn {
   display: inline-flex;
   align-items: center;
@@ -432,8 +422,8 @@ h2#sidebar-left-logo {
 }
 
 .sidebar__section-toggle .icon {
-  width: 2.5em;
-  height: 2.5em;
+  width: 1em;
+  height: 1em;
   transition: transform .15s ease;
 }
 
@@ -567,11 +557,6 @@ h2#sidebar-left-logo {
 .sidebar__flag .icon {
   width: .95em;
   height: .95em;
-}
-
-.sidebar__file:hover .sidebar__flag,
-.sidebar__file:focus-within .sidebar__flag {
-  right: 2.2rem;
 }
 
 .sidebar__file:has(.sidebar__flag) .sidebar__row {
@@ -836,6 +821,11 @@ body.sidebar-hidden #resizer {
 .tab:hover {
   background: var(--hover);
   color: var(--text);
+}
+
+.tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 /* Reordering by drag: the dragged tab dims, and a thin bar marks the gap it will drop into.
@@ -1315,7 +1305,7 @@ button.chip:hover {
   z-index: 200;
 }
 
-#overlay-root>* {
+#overlay-root>*:not(.toast-stack) {
   pointer-events: auto;
 }
 

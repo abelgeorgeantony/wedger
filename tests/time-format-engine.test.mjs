@@ -192,7 +192,7 @@ test("journal transaction edits are journal-only: they always load their text as
   assert.equal(r.ok, true);
   assert.equal(calls("loadJournal").length, 1, "edits load the text as a journal, even right after a timeclock file");
   assert.equal(calls("loadFile").length, 0);
-  assert.equal(engine.addTransaction.length >= 0, true);
+  assert.equal(calls("balanceTransaction").length, 1);
   // there is no way to name a time format for an edit
   assert.equal((await engine.deleteTransactions(JOURNAL, [0])).ok, true);
   assert.equal(calls("loadFile").length, 0);

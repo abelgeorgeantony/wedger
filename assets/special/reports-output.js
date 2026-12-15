@@ -4,10 +4,10 @@
  * The menu bar has View, Filter, Search and Output (re-run, copy, download, clear).
  */
 import { h, icon, relativeTime } from "../js/shell/core.js";
-import { fileIconEl } from "../js/shell/file-icons.js";
+import { fileIconEl, fileLinkEl } from "../js/shell/file-icons.js";
 import { initMenubar } from "../js/shell/menubar.js";
 import { bindShortcutHints } from "../js/shell/keyboard-shortcuts.js";
-import { buildModel, rawText, modelToCsv } from "../js/shell/report-model.js";
+import { buildModel, rawText, modelToCsv, modelToSearchText } from "../js/shell/report-model.js";
 import { renderModel, setAllOpen } from "../js/shell/report-view.js";
 import { createBoundEditor } from "../js/codemirror/bundle.js";
 
@@ -23,6 +23,7 @@ export function mount({ root, host, menubar }) {
   let activeId = null;
   let cachedGrouping = grouping();
   let modelCache = new WeakMap();             // entry.result -> model (cleared whenever numberGrouping changes)
+  let searchCache = new WeakMap();            // entry.result -> lowercase rendered+raw search text
   let resultSeq = 0;
   const resultIds = new WeakMap();            // entry.result -> monotonic id for stable renderKey comparison
 
@@ -35,9 +36,18 @@ export function mount({ root, host, menubar }) {
   const modelOf = (entry) => {
     if (!entry.result) return null;
     const g = grouping();
-    if (g !== cachedGrouping) { cachedGrouping = g; modelCache = new WeakMap(); }
+    if (g !== cachedGrouping) { cachedGrouping = g; modelCache = new WeakMap(); searchCache = new WeakMap(); }
     if (!modelCache.has(entry.result)) modelCache.set(entry.result, buildModel(entry.type, entry.result, { format: entry.format, grouping: g }));
     return modelCache.get(entry.result);
+  };
+
+  const searchableBody = (entry) => {
+    if (entry.status !== "ok" || !entry.result) return raw(entry).toLowerCase();
+    const m = modelOf(entry);
+    if (!searchCache.has(entry.result)) {
+      searchCache.set(entry.result, `${modelToSearchText(m, grouping())}\n${raw(entry)}`.toLowerCase());
+    }
+    return searchCache.get(entry.result);
   };
 
   const destroyEntryEditor = (rec) => {
@@ -69,18 +79,22 @@ export function mount({ root, host, menubar }) {
     const q = view.search.trim().toLowerCase();
     let list = host.reports.entries.filter((e) =>
       (!view.types.size || view.types.has(e.type)) && (!view.file || e.file === view.file) &&
-      (!q || `${e.label} ${e.query} ${e.file} ${raw(e)}`.toLowerCase().includes(q)));
+      (!q || `${e.label} ${e.query} ${e.file}`.toLowerCase().includes(q) || searchableBody(e).includes(q)));
     if (view.order === "oldest") list = [...list].reverse();
     return list;
   }
 
   /* ----------------------------------------------------------------- entries */
-  const metaText = (entry) => [
-    entry.file,
-    entry.forecast ? "with forecast" : null,
-    entry.status === "running" || entry.ms == null ? null : `${entry.ms} ms`,
-    relativeTime(entry.at),
-  ].filter(Boolean).join(" · ");
+  const metaRestText = (entry) => {
+    const parts = [
+      entry.options?.interval ? entry.options.interval : null,
+      entry.options?.depth ? `depth ${entry.options.depth}` : null,
+      entry.forecast ? "with forecast" : null,
+      entry.status === "running" || entry.ms == null ? null : `${entry.ms} ms`,
+      relativeTime(entry.at),
+    ].filter(Boolean);
+    return parts.length ? `· ${parts.join(" · ")}` : "";
+  };
 
   const bodyRenderKey = (entry) => {
     const isCollapsed = collapsed.has(entry.id);
@@ -128,7 +142,11 @@ export function mount({ root, host, menubar }) {
         rec.rawEditor = createBoundEditor(ta, { editable: false, lineWrapping: false, lineNumbers: !!host.settings.get("lineNumbers") });
       }
     } else {
-      node = renderModel(modelOf(entry), { grouping: grouping(), closedBranches: closedBranches.get(entry.id) });
+      node = renderModel(modelOf(entry), {
+        grouping: grouping(),
+        closedBranches: closedBranches.get(entry.id),
+        renderFile: (rawName) => fileLinkEl(rawName, host, { showIcon: true }),
+      });
     }
     rec.bodyEl.replaceChildren(node);
     rec.renderKey = bodyRenderKey(entry);
@@ -198,18 +216,17 @@ export function mount({ root, host, menubar }) {
 
   function createEntryNode(entry) {
     const btn = (label, name, onclick, extra = "") => h("button", { class: `icon-btn${extra}`, type: "button", "aria-label": label, title: label, onclick }, icon(name));
-    const metaTextEl = h("span", {}, metaText(entry));
-    const metaEl = h("span", { class: "ro-entry__meta" }, fileIconEl(entry.file), metaTextEl);
+    const fileEl = fileLinkEl(entry.file, host, { showIcon: true, className: "ro-entry__file" });
+    const metaRestEl = h("span", { class: "ro-entry__meta-rest" }, metaRestText(entry));
+    const metaEl = h("div", { class: "ro-entry__meta" }, fileEl, metaRestEl);
     const toggleBtn = h("button", {
       class: "ro-entry__toggle", type: "button",
       onclick: () => toggleEntry(entry.id),
     },
       h("span", { class: "ro-entry__chev" }, icon("chevron")),
-      h("span", { class: "ro-entry__heading" },
-        h("span", { class: "ro-entry__title-row" },
-          h("span", { class: "ro-entry__title" }, entry.label),
-          entry.query && h("span", { class: "ro-entry__query", title: "Query" }, entry.query)),
-        metaEl));
+      h("span", { class: "ro-entry__title-row" },
+        h("span", { class: "ro-entry__title" }, entry.label),
+        entry.query && h("span", { class: "ro-entry__query", title: "Query" }, entry.query)));
     const foldBtn = h("button", { class: "ro-entry__fold", type: "button", hidden: true, onclick: () => toggleEntryBranches(entry.id) }, "Fold tree");
     const rerunBtn = btn("Run again", "refresh", () => host.reports.rerun(entry.id));
     const copyBtn = btn("Copy", "copy", () => copy(textFor(entry)));
@@ -218,19 +235,31 @@ export function mount({ root, host, menubar }) {
     const bodyEl = h("div", { class: "ro-entry__body" });
     const el = h("article", { class: "ro-entry", dataset: { id: entry.id } },
       h("header", { class: "ro-entry__head" },
-        toggleBtn,
+        h("div", { class: "ro-entry__lead" }, toggleBtn, metaEl),
         h("div", { class: "ro-entry__controls" },
           foldBtn,
           h("div", { class: "ro-entry__actions" }, rerunBtn, copyBtn, downloadBtn, removeBtn))),
       bodyEl);
-    const rec = { el, toggleBtn, metaEl: metaTextEl, bodyEl, foldBtn, rerunBtn, copyBtn, downloadBtn, rawEditor: null, renderKey: null };
+    const rec = { el, toggleBtn, fileEl, metaEl: metaRestEl, lastFile: entry.file, lastExists: host.files?.exists?.(entry.file) ?? false, bodyEl, foldBtn, rerunBtn, copyBtn, downloadBtn, rawEditor: null, renderKey: null };
     entryNodes.set(entry.id, rec);
     return rec;
   }
 
+  function syncEntryFileLink(entry, rec) {
+    const exists = host.files?.exists?.(entry.file) ?? false;
+    if (rec.lastFile !== entry.file || rec.lastExists !== exists) {
+      const nextFileEl = fileLinkEl(entry.file, host, { showIcon: true, className: "ro-entry__file" });
+      rec.fileEl.replaceWith(nextFileEl);
+      rec.fileEl = nextFileEl;
+      rec.lastFile = entry.file;
+      rec.lastExists = exists;
+    }
+  }
+
   function syncEntryNode(entry) {
     const rec = entryNodes.get(entry.id) ?? createEntryNode(entry);
-    rec.metaEl.textContent = metaText(entry);
+    syncEntryFileLink(entry, rec);
+    rec.metaEl.textContent = metaRestText(entry);
     const running = entry.status === "running";
     rec.rerunBtn.disabled = running;
     rec.copyBtn.disabled = running;
@@ -281,7 +310,9 @@ export function mount({ root, host, menubar }) {
     const model = e.status === "ok" ? modelOf(e) : null;
     const csv = view.mode === "rendered" && model ? modelToCsv(model, grouping()) : null;
     const base = `${e.type}-${e.file.replace(/\.[^.]+$/, "")}`;
-    if (csv != null) host.download(`${base}.csv`, csv, "text/csv"); else host.download(`${base}.txt`, textFor(e));
+    if (csv != null) host.download(`${base}.csv`, csv, "text/csv");
+    else if (view.mode === "rendered" && model?.kind === "svg") host.download(`${base}.svg`, model.svg, "image/svg+xml");
+    else host.download(`${base}.txt`, textFor(e));
   }
   const combined = (list) => list.map((e) => `# ${stamp(e)}\n${textFor(e)}`).join("\n\n");
 
@@ -318,9 +349,11 @@ export function mount({ root, host, menubar }) {
         const tag = e.status === "running" ? h("span", { class: "ro-rail__tag ro-rail__tag--run" }, "Running")
           : e.status === "error" ? h("span", { class: "ro-rail__tag ro-rail__tag--err" }, "Error")
             : collapsed.has(e.id) ? h("span", { class: "ro-rail__tag" }, "Hidden") : null;
+        const active = e.id === activeId;
         return h("button", {
-          class: `ro-rail__item${e.id === activeId ? " is-active" : ""}${collapsed.has(e.id) ? " is-collapsed" : ""}`,
+          class: `ro-rail__item${active ? " is-active" : ""}${collapsed.has(e.id) ? " is-collapsed" : ""}`,
           type: "button",
+          "aria-current": active ? "true" : null,
           dataset: { id: e.id },
           onclick: () => jumpToEntry(e.id),
         },
@@ -348,7 +381,9 @@ export function mount({ root, host, menubar }) {
     if (Number.isFinite(id) && id !== activeId) {
       activeId = id;
       for (const btn of slot("rail").querySelectorAll(".ro-rail__item")) {
-        btn.classList.toggle("is-active", Number(btn.dataset.id) === activeId);
+        const active = Number(btn.dataset.id) === activeId;
+        btn.classList.toggle("is-active", active);
+        if (active) btn.setAttribute("aria-current", "true"); else btn.removeAttribute("aria-current");
       }
     }
   }
@@ -391,7 +426,7 @@ export function mount({ root, host, menubar }) {
     empty.hidden = list.length > 0;
     empty.replaceChildren();
     if (!all.length) empty.append(h("strong", {}, "No reports yet"), "Open a file and choose a report from its Reports menu. The output appears here.");
-    else if (!list.length) empty.append(h("strong", {}, "No reports match"), h("button", { class: "btn", type: "button", style: "margin-top:.8rem", onclick: resetFilters }, "Reset filters"));
+    else if (!list.length) empty.append(h("strong", {}, "No reports match"), h("button", { class: "btn", type: "button", style: "margin-top:.8rem", onclick: resetAll }, "Reset filters & search"));
 
     const chips = slot("chips");
     const items = [...view.types].map((t) => [all.find((e) => e.type === t)?.label ?? t, () => { view.types.delete(t); paint(); }]);
@@ -403,6 +438,8 @@ export function mount({ root, host, menubar }) {
     const badge = slot("filter-count", menubar);
     const n = view.types.size + (view.file ? 1 : 0);
     badge.hidden = !n; badge.textContent = n;
+    const resetBtn = menubar.querySelector('[data-act="reset-filters"]');
+    if (resetBtn) resetBtn.disabled = !n;
 
     paintRail(list);
     paintSearchHint(list.length);
@@ -414,6 +451,10 @@ export function mount({ root, host, menubar }) {
   }
 
   function resetFilters() {
+    view.types.clear(); view.file = "";
+    paintFilterOptions(); paint();
+  }
+  function resetAll() {
     view.types.clear(); view.file = ""; view.search = "";
     menubar.querySelector("[name=search]").value = "";
     paintFilterOptions(); paint();
@@ -426,9 +467,13 @@ export function mount({ root, host, menubar }) {
     else if (t.name === "order") { view.order = t.value; paint(); }
     else if (t.name === "file") { view.file = t.value; paint(); }
   });
-  menubar.querySelector("[name=search]").addEventListener("input", (e) => {
+  const searchInput = menubar.querySelector("[name=search]");
+  searchInput.addEventListener("input", (e) => {
     view.search = e.target.value;
     paint();
+  });
+  searchInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); menu.close({ restoreFocus: false }); }
   });
 
   menubar.addEventListener("click", async (e) => {
@@ -475,6 +520,12 @@ export function mount({ root, host, menubar }) {
   paint();
   const offs = [
     host.reports.on("changed", paint),
+    host.files?.on?.("changed", () => {
+      for (const entry of host.reports.entries) {
+        const rec = entryNodes.get(entry.id);
+        if (rec) syncEntryFileLink(entry, rec);
+      }
+    }),
     host.engine.on("status", paint),
     host.settings.on("numberGrouping", paint),
     host.settings.on("lineNumbers", () => {
@@ -482,7 +533,7 @@ export function mount({ root, host, menubar }) {
       for (const rec of entryNodes.values()) rec.rawEditor?.setLineNumbers(on);
     }),
     bindShortcutHints(menubar),
-  ];
+  ].filter(Boolean);
 
   /** The View menu's radios show what the state says — never what the DOM remembers. */
   function syncMenuUI() {
@@ -490,12 +541,19 @@ export function mount({ root, host, menubar }) {
     for (const r of menubar.querySelectorAll("[name=order]")) r.checked = r.value === view.order;
     for (const entry of host.reports.entries) {
       const rec = entryNodes.get(entry.id);
-      if (rec) rec.metaEl.textContent = metaText(entry);
+      if (rec) {
+        syncEntryFileLink(entry, rec);
+        rec.metaEl.textContent = metaRestText(entry);
+      }
     }
   }
 
   return {
-    onShow: syncMenuUI,
+    onShow() {
+      syncMenuUI();
+      requestAnimationFrame(() => { for (const rec of entryNodes.values()) rec.rawEditor?.refresh(); });
+    },
+    onHide() { menu.close({ restoreFocus: false }); },
     canFocusSearch: () => true,
     focusSearch: () => {
       menu.open("search");

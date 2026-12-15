@@ -79,7 +79,9 @@ export function sessionHaystack(s) {
 export function clockView(model, { filters = {}, compiled = null, query = "", sort = DEFAULT_CLOCK_SORT, now }) {
   const { f, issues } = effectiveFilters(filters, { status: true });
   const q = String(query ?? "").trim();
-  if (q && compiled && !compiled.ok) return { rows: [], grouped: !!CLOCK_SORTS[sort]?.grouped, issues, invalidSearch: true };
+  const key = CLOCK_SORTS[sort] ? sort : DEFAULT_CLOCK_SORT;
+  const grouped = !!CLOCK_SORTS[key].grouped;
+  if (q && compiled && !compiled.ok) return { rows: [], grouped, issues, invalidSearch: true };
   const rows = model.sessions.filter((s) => {
     if (!accountMatches(s.account, f.account)) return false;
     if (f.project && projectOf(s.account) !== f.project) return false;
@@ -98,8 +100,8 @@ export function clockView(model, { filters = {}, compiled = null, query = "", so
     "duration-asc": (a, b) => durationKey(a, now) - durationKey(b, now) || a.start.wall - b.start.wall || byLine(a, b),
     "account-asc": (a, b) => a.account.localeCompare(b.account) || b.start.wall - a.start.wall || byLine(a, b),
     "account-desc": (a, b) => b.account.localeCompare(a.account) || b.start.wall - a.start.wall || byLine(a, b),
-  }[CLOCK_SORTS[sort] ? sort : DEFAULT_CLOCK_SORT];
-  return { rows: [...rows].sort(cmp), grouped: !!CLOCK_SORTS[sort]?.grouped, issues, invalidSearch: false };
+  }[key];
+  return { rows: [...rows].sort(cmp), grouped, issues, invalidSearch: false };
 }
 
 /** Consecutive rows that share a start date: [{ date, items }] (what the day pills are drawn from). */
@@ -188,7 +190,7 @@ export function dotView(model, { filters = {}, compiled = null, query = "", sort
   let days = [...byKey.values()].filter((day) => {
     if (day.postings.length) return true;
     if (day.groups.some((g) => model.postings.some((p) => p.dayId === g.id))) return false;     // it has entries, but none passed
-    if (narrowing && !(q && !f.account && !f.project && compiled?.test(day.groups.map((g) => `${g.description}\n${g.comment}\n${g.dateText}`).join("\n")))) return false;
+    if (narrowing && !(q && !f.account && !f.project && compiled?.test(day.groups.map((g) => [g.description, g.comment, g.date, g.dateText, g.date ? formatDateLong(g.date) : null].filter(Boolean).join("\n")).join("\n")))) return false;
     return day.groups.some(dayPasses);                                                           // a day with no entries yet (just added)
   });
   for (const day of days) day.seconds = secondsOf(day.postings);

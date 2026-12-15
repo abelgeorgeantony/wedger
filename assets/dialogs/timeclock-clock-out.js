@@ -33,12 +33,13 @@ export function mount({ root, params, close }) {
     summary.textContent = r.wall == null ? "" : r.error ? "The end is before the start." : `Duration: ${formatDuration(r.wall - s.start.wall)} (${formatHours(r.wall - s.start.wall)} h)`;
   }
   form.addEventListener("input", refresh);
+  form.addEventListener("change", refresh);
   root.addEventListener("click", (e) => {
-    if (e.target.closest("[data-now]")) { const t = localNow(); f.ed.value = t.date; f.et.value = t.time; refresh(); }
+    if (e.target.closest("[data-now]")) { const t = localNow(); f.ed.value = t.date; f.et.value = t.time; ui.clear(); refresh(); }
   });
   refresh();
 
-  bindDialog({
+  const ui = bindDialog({
     root, close, busyLabel: "Clocking out…",
     run: async () => {
       const r = read();

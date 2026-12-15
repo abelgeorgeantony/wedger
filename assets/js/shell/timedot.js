@@ -66,10 +66,12 @@ export function parseQuantity(raw) {
   return { ok: false, error: "Use dots (.... = 1 hour), a number with an optional unit (1.5, 90m, 2d) or letters (ccec), but not a mix." };
 }
 
+const MAX_DOTS = 400; // 100 hours max in dot notation, preventing huge allocations on pasted numbers
+
 /** A multiple of 15 minutes written as grouped dots: 1.5 h -> ".... ..". */
 export function dotsFor(seconds) {
   const quarters = Rat.of(seconds).div(QUARTER_HOUR);
-  if (!quarters.isInteger || quarters.n <= 0n) return null;
+  if (!quarters.isInteger || quarters.n <= 0n || quarters.n > BigInt(MAX_DOTS)) return null;
   const n = Number(quarters.n);
   return Array.from({ length: Math.ceil(n / 4) }, (_, i) => ".".repeat(Math.min(4, n - i * 4))).join(" ");
 }
@@ -88,6 +90,11 @@ export function buildQuantity(mode, value) {
     else {
       const hours = /^(\d+(?:\.\d+)?|\.\d+)$/.test(v) ? Rat.parseDecimal(v) : null;
       if (!hours) return { ok: false, error: "Type dots (. = 15 minutes), or hours in steps of 0.25." };
+      if (hours.isZero()) return { ok: false, error: "Dots must be a positive multiple of 15-minute steps (0.25 hours). Leave the amount empty or use hours for 0." };
+      const quarters = hours.mul(4n);
+      if (quarters.isInteger && quarters.n > BigInt(MAX_DOTS)) {
+        return { ok: false, error: "That's too many dots to write out — use hours or days instead." };
+      }
       const dots = dotsFor(hours.mul(3600n));
       if (!dots) return { ok: false, error: `${v} hours isn't a whole number of 15-minute steps, so it can't be written as dots. Use minutes or hours instead.` };
       text = dots;
@@ -115,9 +122,20 @@ export function modeOf(posting) {
 }
 
 /* ============================================================== line analysis */
+const FULL_DATE_SHAPE = /^(\*+[ \t]+)?(\d{4}[-/.]\d{1,2}[-/.]\d{1,2})(?=$|[ \t;])/;
 const DATE_SHAPE = /^(\*+[ \t]+)?(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2})(?=$|[ \t;])/;
-const DIRECTIVE_RE = /^(account|alias|apply|bucket|capture|comment|commodity|decimal-mark|end|include|payee|tag|D|P|Y)[ \t]\S|^[~=!@]/;
+const DIRECTIVE_RE = /^(account|alias|apply[ \t]+(?:account|tag|fixed)|bucket|capture|comment|commodity|decimal-mark|end[ \t]+(?:aliases|apply|tag|comment)|include|payee|tag|D|P|Y) \S|^[~=!@]/;
 const SEPARATOR = /[ \t]{2,}|\t/;
+
+/** True when a post-date line looks like `<account>  <valid-quantity>` (or tab-separated), so it shouldn't be mistaken for a directive or short date. */
+function looksLikeTimedotPosting(text) {
+  const semi = text.indexOf(";");
+  const body = (semi < 0 ? text : text.slice(0, semi)).replace(/[ \t]+$/, "");
+  const sep = SEPARATOR.exec(body);
+  if (!sep) return false;
+  const q = body.slice(sep.index + sep[0].length);
+  return !!q && parseQuantity(q).ok;
+}
 
 /**
  * Classifies ONE line and locates its parts (offsets relative to the line). `seenDate` says whether a date line
@@ -130,7 +148,8 @@ export function analyzeTimedotLine(text, { seenDate }) {
   if (first === "#" || first === ";") return { kind: "comment", indented, semicolon: first === ";" };
 
   const dm = DATE_SHAPE.exec(text);
-  if (dm) {
+  const isFullDate = !!dm && FULL_DATE_SHAPE.test(text);
+  if (dm && (isFullDate || !seenDate || !looksLikeTimedotPosting(text))) {
     const prefix = dm[1] ? { start: 0, end: dm[1].length } : null;
     const ds = dm[1]?.length ?? 0;
     const token = { text: dm[2], start: ds, end: ds + dm[2].length, parsed: parseSimpleDate(dm[2]) };
@@ -148,7 +167,7 @@ export function analyzeTimedotLine(text, { seenDate }) {
     };
   }
 
-  const dir = !indented ? DIRECTIVE_RE.exec(text) : null;
+  const dir = !indented && (!seenDate || !looksLikeTimedotPosting(text)) ? DIRECTIVE_RE.exec(text) : null;
   if (dir) return { kind: "directive", name: dir[1] ?? text[0] };
 
   if (!seenDate) {
@@ -164,6 +183,8 @@ export function analyzeTimedotLine(text, { seenDate }) {
   const semi = rest.indexOf(";");
   const body = semi < 0 ? rest : rest.slice(0, semi);
   const trimmed = body.replace(/[ \t]+$/, "");
+  // After the first date, an Org bullet with nothing but a comment ("*   ; note") is a comment, not a blank-account entry.
+  if (org && !trimmed && semi >= 0) return { kind: "comment", indented: false, semicolon: true };
   const sep = SEPARATOR.exec(trimmed);
   const accText = sep ? trimmed.slice(0, sep.index) : trimmed;
   const account = { text: accText, start: bodyStart, end: bodyStart + accText.length };
@@ -290,7 +311,7 @@ export function validateAccount(name) {
   if (s.includes(";")) return "The account can't contain “;” (it starts a comment).";
   if (/[ \t]{2,}|\t/.test(s)) return "The account can't contain a tab or two spaces in a row (that's where the amount starts).";
   if (/^[#*]/.test(s)) return "The account can't start with # or * (those lines are comments and headings).";
-  if (DATE_SHAPE.test(s) || DIRECTIVE_RE.test(s)) return "That looks like a date or a journal directive, not an account.";
+  if (FULL_DATE_SHAPE.test(s) || DIRECTIVE_RE.test(s)) return "That looks like a date or a journal directive, not an account.";
   return null;
 }
 const validateComment = (c) => (/[\r\n]/.test(String(c ?? "")) ? "The comment must be on one line." : null);
@@ -323,7 +344,8 @@ function insertDayBlock(text, model, iso, block) {
   const later = sortedFile ? dated.find((d) => d.date > iso) : null;
   if (later) {
     let i = later.line - 1;
-    while (i > 0 && ["comment", "heading"].includes(model.lines[i - 1].kind)) i--;
+    // Keep comments attached to `later`, but never walk above top-level Org `* Heading` lines (moving a date above a `* Heading` turns it into a 0h entry).
+    while (i > 0 && model.lines[i - 1].kind === "comment") i--;
     const at = model.lines[i].start;
     const prevBlank = i === 0 || model.lines[i - 1].kind === "blank";
     return text.slice(0, at) + (prevBlank ? "" : eol) + block + eol + text.slice(at);
@@ -386,13 +408,20 @@ export function editPosting(text, postingId, patch) {
     const c = patch.comment.trim();
     const lineText = lineOf(model, p.line).text;
     const rel = (o) => o - p.ranges.line.start;
-    if (p.ranges.comment && c) edits.push({ ...p.ranges.comment, text: `; ${c}` });
-    else if (p.ranges.comment) {
-      const wsStart = p.ranges.line.start + lineText.slice(0, rel(p.ranges.comment.start)).replace(/[ \t]+$/, "").length;
-      edits.push({ start: wsStart, end: p.ranges.comment.end, text: "" });
-    } else if (p.commentLines.length) {
-      // The first comment line came from an indented continuation `;` line; update or remove it in place.
-      const cl = lineOf(model, p.commentLines[0]);
+    const inlineText = p.ranges.comment ? lineText.slice(rel(p.ranges.comment.start) + 1, rel(p.ranges.comment.end)).trim() : "";
+    const firstNonEmptyCont = p.commentLines
+      .map((n) => lineOf(model, n))
+      .find((cl) => cl && cl.text.trim().replace(/^;\s?/, "") !== "");
+
+    if (p.ranges.comment && (inlineText || !firstNonEmptyCont)) {
+      if (c) edits.push({ ...p.ranges.comment, text: `; ${c}` });
+      else {
+        const wsStart = p.ranges.line.start + lineText.slice(0, rel(p.ranges.comment.start)).replace(/[ \t]+$/, "").length;
+        edits.push({ start: wsStart, end: p.ranges.comment.end, text: "" });
+      }
+    } else if (firstNonEmptyCont || p.commentLines.length) {
+      // The displayed first comment line came from an indented continuation `;` line; update or remove that line in place.
+      const cl = firstNonEmptyCont ?? lineOf(model, p.commentLines[0]);
       if (c) {
         const semi = cl.text.indexOf(";");
         edits.push({ start: cl.start + semi, end: cl.end, text: `; ${c}` });
