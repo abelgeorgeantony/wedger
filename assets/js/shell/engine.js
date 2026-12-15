@@ -30,7 +30,7 @@ const isPrivateHost = (h) =>
  * Production WASM bundle URL. Pin `@main` to an immutable release tag or commit SHA
  * (e.g. `@v2.0.0`) once a release tag is cut in `abelgeorgeantony/hledger-lib-wasm`.
  */
-export const CDN_LIB_BASE = "https://cdn.jsdelivr.net/gh/abelgeorgeantony/hledger-lib-wasm@main/";
+export const CDN_LIB_BASE = "https://cdn.jsdelivr.net/gh/abelgeorgeantony/hledger-lib-wasm@v2.0.0/";
 
 function normalizeBaseUrl(raw) {
   const s = String(raw ?? "").trim();
