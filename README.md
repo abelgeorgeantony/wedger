@@ -2,14 +2,14 @@
 
 **Plain text accounting and time tracking in your browser, powered by real [hledger](https://hledger.org) compiled to WebAssembly.**
 
-Wedger is a local-first workspace for `.journal`, `.timeclock`, `.timedot`, `.csv`, and `.rules` files. Every balance check, statement, and report is calculated locally inside your browser by `hledger` — no backend server, no account required, and your books stay plain text you own.
+Wedger is a local-first workspace for `.journal`, `.hledger`, `.prices`, `.timeclock`, `.timedot`, `.csv`, and `.rules` files. Every balance check, statement, and report is calculated locally inside your browser by `hledger` — no backend server, no account required, and your books stay plain text you own.
 
 ---
 
 ## Features
 
 - **Real `hledger` in WebAssembly** — balance verification, multi-currency semantics, periodic rules (`~`), balance assertions, and full financial reports run locally via [hledger-lib-wasm](https://github.com/abelgeorgeantony/hledger-lib-wasm).
-- **Five plain-text formats in one workspace** — `.journal`, `.timeclock`, `.timedot`, `.csv`, and `.rules`, each with a structured **Rendered** register and a **CodeMirror 6 Raw** editor with syntax highlighting.
+- **Plain-text formats in one workspace** — `.journal` / `.hledger`, `.timeclock`, and `.timedot` with structured **Rendered** registers and syntax-highlighted **CodeMirror 6 Raw** editors, alongside `.prices` (with journal syntax highlighting), `.csv`, and `.rules` files in Raw view.
 - **Fast transaction entry** — inline math (`120 + 45`), live auto-balance hints, currency detection, status (`*` / `!`) and header notes/tags in Form mode, seamless Form ↔ Raw switching, batch keep-open mode, one-click row duplication, and draft recovery.
 - **Rich reports & Activity calendar** — Balance, Register, Account register, Balance sheet (with or without equity), Income statement, Cash flow, Budget, Holdings, Lots, ROI, Charts, Stats, multi-period intervals (`weekly` / `monthly` / `quarterly` / `yearly`), depth control, CSV export, and a cross-file Activity calendar.
 - **Bank CSV import & backups** — live CSV preview with column-based starter `.rules` generation, multi-file & `.zip` import, and one-click `.zip` backup and restore.
@@ -25,7 +25,6 @@ Wedger has **no backend server**, **no telemetry**, and **no analytics**.
 - **Local by default:** All files and settings stay in your browser's local storage.
 - **Exact outbound network requests:**
   - `cdn.jsdelivr.net` — downloads the `hledger-lib-wasm` engine bundle (cached offline by the service worker).
-  - `fonts.googleapis.com` / `fonts.gstatic.com` — UI typography.
   - `api.github.com` — **only** if you explicitly sign in to GitHub sync.
 
 ---

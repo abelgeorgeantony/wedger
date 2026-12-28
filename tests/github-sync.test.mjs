@@ -141,7 +141,7 @@ test("API-2: PATCH /git/refs 422 distinguishes non-fast-forward from branch prot
   const baseFetch = (refStatus, refMsg) => async (url, opts) => {
     if (url.endsWith("/git/ref/heads/main")) return jsonRes(200, { ref: "refs/heads/main", object: { sha: "h1" } });
     if (url.endsWith("/git/commits/h1")) return jsonRes(200, { tree: { sha: "t1" } });
-    if (url.endsWith("/git/trees/t1")) return jsonRes(200, { tree: [] });
+    if (url.includes("/git/trees/t1")) return jsonRes(200, { tree: [] });
     if (url.endsWith("/git/blobs")) return jsonRes(201, { sha: gitBlobSha("x") });
     if (url.endsWith("/git/trees") && opts.method === "POST") return jsonRes(201, { sha: "t2" });
     if (url.endsWith("/git/commits") && opts.method === "POST") return jsonRes(201, { sha: "h2" });
@@ -190,18 +190,23 @@ test("API-4: getBranchHead treats prefix-match array response as branch_missing"
   });
 });
 
-test("API-7 & API-8: listRemoteFiles skips symlinks/submodules, detects subfolders & truncation, and Latin-1 CSVs don't loop", async () => {
+test("API-7 & API-8: listRemoteFiles syncs nested subfolders recursively, skips dotfolders/symlinks/submodules, handles truncation, and Latin-1 CSVs don't loop", async () => {
   const latin1B64 = Buffer.from([0xA3, 0x35, 0x30]).toString("base64");
+  const nestedContent = "2025-01-01 Jan\n  a  $1\n  b\n";
+  const nestedSha = gitBlobSha(nestedContent);
+  const nestedB64 = Buffer.from(nestedContent, "utf8").toString("base64");
   let blobFetchCount = 0;
 
   await withMockEnv(async (url) => {
     if (url.endsWith("/git/ref/heads/main")) return jsonRes(200, { ref: "refs/heads/main", object: { sha: "h1" } });
     if (url.endsWith("/git/commits/h1")) return jsonRes(200, { tree: { sha: "t1" } });
-    if (url.endsWith("/git/trees/t1")) {
+    if (url.endsWith("/git/trees/t1?recursive=1")) {
       return jsonRes(200, {
         truncated: false,
         tree: [
           { path: "2025", type: "tree", mode: "040000", sha: "sub1" },
+          { path: "2025/jan.journal", type: "blob", mode: "100644", sha: nestedSha },
+          { path: ".github/workflows.journal", type: "blob", mode: "100644", sha: "dotsha" },
           { path: "link.journal", type: "blob", mode: "120000", sha: "sym1" },
           { path: "submod.journal", type: "blob", mode: "160000", sha: "mod1" },
           { path: "bank.csv", type: "blob", mode: "100644", sha: "latin1sha" },
@@ -211,6 +216,10 @@ test("API-7 & API-8: listRemoteFiles skips symlinks/submodules, detects subfolde
     if (url.endsWith("/git/blobs/latin1sha")) {
       blobFetchCount++;
       return jsonRes(200, { encoding: "base64", content: latin1B64 });
+    }
+    if (url.endsWith(`/git/blobs/${nestedSha}`)) {
+      blobFetchCount++;
+      return jsonRes(200, { encoding: "base64", content: nestedB64 });
     }
     throw new Error(`Unexpected: ${url}`);
   }, async () => {
@@ -228,24 +237,27 @@ test("API-7 & API-8: listRemoteFiles skips symlinks/submodules, detects subfolde
     };
 
     const out1 = await GitHubSync.syncAll(store);
-    assert.equal(out1.hasSubfolders, true);
+    assert.equal(out1.hasSubfolders, false);
+    assert.equal(vfs.has("2025/jan.journal"), true, "nested subfolder file is synced recursively");
+    assert.equal(vfs.has(".github/workflows.journal"), false, "dotfolder files must be skipped");
     assert.equal(vfs.has("link.journal"), false, "symlink must be skipped");
     assert.equal(vfs.has("submod.journal"), false, "submodule must be skipped");
     assert.equal(vfs.get("bank.csv").nonUtf8, true);
     assert.equal(vfs.get("bank.csv").modifiedTime, null, "downloaded file must not fake modifiedTime = now");
-    assert.equal(blobFetchCount, 1);
+    assert.equal(blobFetchCount, 2);
 
-    // Second syncAll MUST NOT re-download the unchanged Latin-1 CSV!
+    // Second syncAll MUST NOT re-download the unchanged Latin-1 CSV or nested journal!
     const out2 = await GitHubSync.syncAll(store);
-    assert.equal(blobFetchCount, 1, "unchanged non-UTF-8 file must not enter infinite re-download loop");
+    assert.equal(blobFetchCount, 2, "unchanged non-UTF-8 file must not enter infinite re-download loop");
     assert.equal(out2.results.find((r) => r.name === "bank.csv").status, "synced");
+    assert.equal(out2.results.find((r) => r.name === "2025/jan.journal").status, "synced");
   });
 
   // Truncated tree must NEVER delete local files!
   await withMockEnv(async (url) => {
     if (url.endsWith("/git/ref/heads/main")) return jsonRes(200, { ref: "refs/heads/main", object: { sha: "h1" } });
     if (url.endsWith("/git/commits/h1")) return jsonRes(200, { tree: { sha: "t1" } });
-    if (url.endsWith("/git/trees/t1")) return jsonRes(200, { truncated: true, tree: [] });
+    if (url.includes("/git/trees/t1")) return jsonRes(200, { truncated: true, tree: [] });
     throw new Error(`Unexpected: ${url}`);
   }, async () => {
     GitHubSync.token = "tok";
@@ -323,7 +335,7 @@ test("NEW-1: syncAll raises delete-modify and rename-modify conflicts when remot
   await withMockEnv(async (url) => {
     if (url.endsWith("/git/ref/heads/main")) return jsonRes(200, { ref: "refs/heads/main", object: { sha: "h2" } });
     if (url.endsWith("/git/commits/h2")) return jsonRes(200, { tree: { sha: "t2" } });
-    if (url.endsWith("/git/trees/t2")) {
+    if (url.includes("/git/trees/t2")) {
       return jsonRes(200, {
         tree: [
           { path: "del.journal", type: "blob", mode: "100644", sha: "remote-del-v2" },
@@ -375,7 +387,7 @@ test("NEW-6 & NEW-8: prefetchedHead skips duplicate ref fetch, and no-op pushBat
       return jsonRes(200, { ref: "refs/heads/main", object: { sha: "h1" } });
     }
     if (url.endsWith("/git/commits/h1")) return jsonRes(200, { tree: { sha: "t1" } });
-    if (url.endsWith("/git/trees/t1")) return jsonRes(200, { tree: [{ path: "a.journal", type: "blob", mode: "100644", sha: shaA }] });
+    if (url.includes("/git/trees/t1")) return jsonRes(200, { tree: [{ path: "a.journal", type: "blob", mode: "100644", sha: shaA }] });
     throw new Error(`Unexpected: ${url}`);
   }, async () => {
     GitHubSync.token = "tok";
@@ -411,7 +423,7 @@ test("API-5: syncAll and pushBatch enforce bounded concurrency caps", async () =
   await withMockEnv(async (url) => {
     if (url.endsWith("/git/ref/heads/main")) return jsonRes(200, { ref: "refs/heads/main", object: { sha: "h1" } });
     if (url.endsWith("/git/commits/h1")) return jsonRes(200, { tree: { sha: "t1" } });
-    if (url.endsWith("/git/trees/t1")) return jsonRes(200, { tree });
+    if (url.includes("/git/trees/t1")) return jsonRes(200, { tree });
     if (url.includes("/git/blobs/")) {
       active++;
       maxActive = Math.max(maxActive, active);
@@ -461,7 +473,7 @@ test("SEC-1, SEC-4, API-6, Trap 5, BUG-3: verifyToken expiry/scopes, listRepos p
     if (url.includes("/repos/alice/r1/branches")) return jsonRes(200, [{ name: "main" }]);
     if (url.endsWith("/git/ref/heads/main")) return jsonRes(200, { ref: "refs/heads/main", object: { sha: "h1" } });
     if (url.endsWith("/git/commits/h1")) return jsonRes(200, { tree: { sha: "t1" } });
-    if (url.endsWith("/git/trees/t1")) return jsonRes(200, { tree: [] });
+    if (url.includes("/git/trees/t1")) return jsonRes(200, { tree: [] });
     throw new Error(`Unexpected: ${url}`);
   }, async ({ localStorage, sessionStorage }) => {
     const info = await GitHubSync.verifyToken("ghp_classic123");

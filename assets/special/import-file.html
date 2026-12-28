@@ -6,7 +6,7 @@
   .imp__steps { display: grid; gap: .9rem; min-width: 0; }
 
   .imp-step { min-width: 0; max-width: 100%; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; }
-  .imp-step__title { display: flex; align-items: center; gap: .6rem; font-family: var(--font-read); font-size: 1rem; font-weight: 650; margin-bottom: .8rem; }
+  .imp-step__title { display: flex; align-items: center; gap: .6rem; font-family: var(--font-read); font-size: 1rem; font-weight: 600; margin-bottom: .8rem; }
   .imp-step__num { display: inline-flex; align-items: center; justify-content: center; width: 1.5rem; height: 1.5rem; border-radius: 50%; background: var(--text); color: var(--bg); font-family: var(--font-ui); font-size: .8rem; font-weight: 600; }
   .imp-step__note { font-family: var(--font-read); color: var(--text-muted); font-size: .88rem; margin-top: .5rem; }
 
@@ -24,19 +24,19 @@
 
   .imp__raw { font-family: var(--font-raw); font-variant-numeric: tabular-nums; white-space: pre; font-size: .9rem; min-height: 9rem; }   /* the value bridge; hidden once its editor is mounted */
   .imp-step .cm-wrapper { width: 100%; max-width: 100%; height: 12rem; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
-  .imp-step .cm-wrapper:focus-within { border-color: var(--accent); }
+  .imp-step .cm-wrapper:focus-within { border-color: var(--text); }
   .imp-tools { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .6rem; }
   .imp-tools .select { flex: 1 1 11rem; min-width: 0; }
-  .imp-tools label.btn:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .imp-tools label.btn:has(input:focus-visible) { outline: 2px solid var(--text); outline-offset: 2px; }
   .imp-cols { display: flex; flex-wrap: wrap; gap: .3rem; margin: .1rem 0 .6rem; }
-  .imp-cols .chip { cursor: default; font-family: var(--font-raw); }
+  .imp-cols .chip { cursor: default; }
 
   .imp-dest { display: grid; gap: .5rem; }
   .imp-option { display: grid; grid-template-columns: auto 1fr; gap: .15rem .7rem; padding: .7rem .8rem; border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; }
   .imp-option:hover { border-color: var(--border-strong); }
   .imp-option:has(input:checked) { border-color: var(--text); box-shadow: 0 0 0 1px var(--text); }
-  .imp-option:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .imp-option input[type=radio] { grid-row: 1 / span 2; margin-top: .2rem; accent-color: var(--text); }
+  .imp-option:has(input:focus-visible) { outline: 2px solid var(--text); outline-offset: 2px; }
+  .imp-option input[type=radio] { grid-row: 1 / span 2; margin-top: .2rem; }
   .imp-option__title { font-family: var(--font-read); font-weight: 600; }
   .imp-option__desc { font-family: var(--font-read); font-size: .85rem; color: var(--text-muted); }
   .imp-option__field { grid-column: 2; margin-top: .45rem; }
@@ -45,7 +45,7 @@
   .imp-preview { position: sticky; top: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; min-width: 0; }
   @media (max-width: 900px) { .imp-preview { position: static; } }
   .imp-preview__head { display: flex; align-items: center; justify-content: space-between; gap: .6rem; margin-bottom: .75rem; }
-  .imp-preview__head h2 { font-family: var(--font-read); font-size: 1rem; font-weight: 650; }
+  .imp-preview__head h2 { font-family: var(--font-read); font-size: 1rem; font-weight: 600; }
   .imp-preview__label { font-family: var(--font-read); font-size: .78rem; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--text-muted); margin: .9rem 0 .35rem; }
   .imp-preview__label:first-of-type { margin-top: 0; }
   .imp-code { margin: 0; padding: .6rem .75rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); font-family: var(--font-raw); font-size: .84rem; line-height: 1.5; font-variant-numeric: tabular-nums; white-space: pre; overflow: auto; max-height: 15rem; }
@@ -75,12 +75,17 @@
         </div>
 
         <div data-slot="src-file" style="margin-top:.8rem">
-          <label class="imp-drop" data-slot="dropzone">
-            <input class="sr-only" type="file" name="file" multiple accept=".journal,.hledger,.ledger,.j,.timeclock,.timedot,.csv,.rules,.txt,.zip">
-            <span class="icon icon--import-file" aria-hidden="true"></span>
-            <strong>Drop files here, or browse</strong>
-            <span>.journal · .hledger · .ledger · .csv · .rules · .timeclock · .timedot · .zip</span>
-          </label>
+          <div data-slot="dropzone-wrap">
+            <label class="imp-drop" data-slot="dropzone">
+              <input class="sr-only" type="file" name="file" multiple accept=".journal,.hledger,.ledger,.j,.prices,.timeclock,.timedot,.csv,.rules,.txt,.zip">
+              <span class="icon icon--import-file" aria-hidden="true"></span>
+              <strong>Drop files or a folder here, or browse</strong>
+              <span>.journal · .hledger · .prices · .csv · .rules · .timeclock · .timedot · .zip</span>
+            </label>
+            <div class="imp-tools" style="margin-top:.55rem;margin-bottom:0">
+              <label class="btn btn--small" style="cursor:pointer">Browse folder…<input class="sr-only" type="file" name="folder" webkitdirectory directory multiple></label>
+            </div>
+          </div>
           <div class="imp-file" data-slot="file-card" hidden>
             <span class="icon icon--file" aria-hidden="true"></span>
             <div class="imp-file__text">
@@ -176,6 +181,10 @@
             <span class="imp-option__desc">Replaces matching files on this device. You'll be asked to confirm.</span>
           </label>
         </div>
+        <label class="check" data-slot="strip-root-wrap" style="margin-top:.7rem" hidden>
+          <input type="checkbox" name="stripRoot">
+          <span data-slot="strip-root-label">Strip outer folder</span>
+        </label>
         <p class="field__error" data-slot="batch-error" role="alert" hidden style="margin-top:.5rem"></p>
       </section>
     </div>
@@ -184,7 +193,7 @@
     <aside class="imp-preview" aria-label="Import preview">
       <div class="imp-preview__head">
         <h2>Preview</h2>
-        <span class="pill" data-slot="pill" role="status" aria-live="polite">Waiting for a file</span>
+        <span class="chip" data-slot="pill" role="status" aria-live="polite">Waiting for a file</span>
       </div>
       <div data-slot="preview"></div>
     </aside>

@@ -8,7 +8,7 @@
  * The selectable unit is a SESSION (its clock-in and clock-out together), never a single clock event.
  */
 import { h, icon, parseUri } from "../js/shell/core.js";
-import { createTimeShell, issuesList, revealTimeRecord } from "../js/shell/time-ui.js";
+import { createTimeShell, issuesList, revealTimeRecord, revealTimeLine } from "../js/shell/time-ui.js";
 import { sessionMatchKey } from "../js/shell/record-identity.js";
 import {
   clockIn, clockOut, addSession, editSession, deleteEvent, describeEventDeletion, deleteSessions, liveElapsed, projectsOf,
@@ -119,13 +119,13 @@ export function mount({ root, view, host, menubar }) {
       empty.replaceChildren(
         h("p", {}, !total ? "No sessions in this file yet." : v.invalidSearch ? "That search pattern isn't valid." : "No sessions match the current filters or search."),
         !total
-          ? h("div", { class: "tv-empty__actions" }, h("button", { class: "btn btn--primary", type: "button", onclick: () => clockInDialog() }, "Clock in…"), h("button", { class: "btn", type: "button", onclick: () => addSessionDialog() }, "Add past session…"))
-          : h("div", { class: "tv-empty__actions" }, h("button", { class: "btn", type: "button", onclick: resetAll }, "Reset filters and search")));
+          ? h("div", { class: "empty-state__actions" }, h("button", { class: "btn btn--primary", type: "button", onclick: () => clockInDialog() }, "Clock in…"), h("button", { class: "btn", type: "button", onclick: () => addSessionDialog() }, "Add past session…"))
+          : h("div", { class: "empty-state__actions" }, h("button", { class: "btn", type: "button", onclick: resetAll }, "Reset filters and search")));
     } else {
       empty.hidden = true;
       list.replaceChildren(...(v.grouped
         ? groupClockRows(v.rows).map((g) => h("section", { class: "tv-day", "aria-label": formatDateLong(g.date) },
-          h("div", { class: "tv-day__head" }, h("h2", { class: "tv-day__date" }, formatDateLong(g.date)), h("span", { class: "tv-day__count" }, `${g.items.length} ${g.items.length === 1 ? "session" : "sessions"}`)),
+          h("div", { class: "group-head" }, h("h2", { class: "group-head__title tv-day__date" }, formatDateLong(g.date)), h("span", { class: "group-head__meta" }, `${g.items.length} ${g.items.length === 1 ? "session" : "sessions"}`)),
           ...g.items.map((s) => sessionRow(s, now))))
         : v.rows.map((s) => sessionRow(s, now))));
     }
@@ -235,14 +235,14 @@ export function mount({ root, view, host, menubar }) {
     busy = true; pendingExit = true; paintSelectionUI();
     let res;
     try {
-      res = session.apply((t) => deleteSessions(t, targets.map((s) => s.id)));      // ONE edit: one reparse, one refresh
+      res = session.applyAndSave((t) => deleteSessions(t, targets.map((s) => s.id)));      // ONE edit: one reparse, one refresh, saved immediately
     } finally {
       busy = false;
       if (!res?.ok) pendingExit = false;
       paintSelectionUI();
     }
-    if (!res.ok) { host.notify(res.error, "error"); return; }
-    if (session.save()) host.notify(`${res.deleted} ${res.deleted === 1 ? "session" : "sessions"} deleted`, "ok");
+    if (!res.ok) { if (!res.saveFailed) host.notify(res.error, "error"); return; }
+    host.notify(`${res.deleted} ${res.deleted === 1 ? "session" : "sessions"} deleted`, "ok");
   }
 
   const rowSwipe = bindRowSwipe($s("list"), { rowSelector: ".tv-row", drawerSelector: ".tv-row__actions", isDisabled: () => selection.mode });
@@ -251,18 +251,19 @@ export function mount({ root, view, host, menubar }) {
 
   /* ============================================================== actions */
   const accounts = () => session.model.accounts;
-  const attempt = (fn) => { const r = session.apply(fn); return r.ok ? null : r.error; };       // the refusal text (or null) goes back into the dialog
+  const attempt = (fn) => { const r = session.applyAndSave(fn); return r.ok ? null : r.error; };       // the refusal text (or null) goes back into the dialog
 
   function startNow(account) {
     const n = localNow();
-    const r = session.apply((t) => clockIn(t, { date: n.date, time: n.time, account }));
-    host.notify(r.ok ? `Clocked in to ${account}.` : r.error, r.ok ? "ok" : "error");
+    const r = session.applyAndSave((t) => clockIn(t, { date: n.date, time: n.time, account }));
+    if (r.ok) host.notify(`Clocked in to ${account}.`, "ok");
+    else if (!r.saveFailed) host.notify(r.error, "error");
   }
 
   function stop(s) {
     const n = localNow();
-    const r = session.apply((t) => clockOut(t, s.id, { date: n.date, time: n.time }));                 // exactly THIS session, by id
-    if (!r.ok) { host.notify(r.error, "error"); return; }
+    const r = session.applyAndSave((t) => clockOut(t, s.id, { date: n.date, time: n.time }));                 // exactly THIS session, by id
+    if (!r.ok) { if (!r.saveFailed) host.notify(r.error, "error"); return; }
     const done = r.model.sessions.find((x) => x.inEvent.line === s.line);
     host.notify(`Clocked out of ${s.account}${done?.durationSeconds != null ? ` — ${formatDuration(done.durationSeconds)}` : ""}.`, "ok");
   }
@@ -360,9 +361,9 @@ export function mount({ root, view, host, menubar }) {
     });
     if (!ok) return;
     if (session.text !== snap) { host.notify("This file changed while you were deciding. Nothing was deleted.", "error"); return; }
-    const res = session.apply((t) => deleteSessions(t, [s.id]));
-    if (!res.ok) { host.notify(res.error, "error"); return; }
-    if (session.save()) host.notify("Session deleted", "ok");
+    const res = session.applyAndSave((t) => deleteSessions(t, [s.id]));
+    if (!res.ok) { if (!res.saveFailed) host.notify(res.error, "error"); return; }
+    host.notify("Session deleted", "ok");
   }
 
   async function removeEvent(ev, what) {
@@ -447,11 +448,28 @@ export function mount({ root, view, host, menubar }) {
     });
   }
 
+  /** Jump from an including journal to a 1-based line range (Raw or Rendered session). */
+  function revealLine({ line, endLine = line, raw = true } = {}) {
+    return revealTimeLine({
+      shell, host, line, endLine, raw, list: $s("list"),
+      findId: (ln) => {
+        const s = session.model.sessions.find((x) => {
+          const maxLine = Math.max(x.line, x.outEvent?.line ?? 0, ...(x.inEvent?.commentLines ?? []), ...(x.outEvent?.commentLines ?? []));
+          return ln >= x.line && ln <= maxLine;
+        });
+        return s?.id ?? null;
+      },
+      clearFilters: () => { filter.clear(); search.clear(); },
+    });
+  }
+
   return {
     reveal,
+    revealLine,
     onShow() { visible = true; shell.onShow(); tick(); syncTicker(); },
     onHide() { visible = false; stopTicker(); shell.onHide(); },
     getText: () => shell.getText(),
+    isDirty: () => shell.isDirty(),
     save: () => shell.save(),
     flush: () => shell.flush(),
     reloadFromStore: () => shell.reloadFromStore(),
@@ -459,7 +477,7 @@ export function mount({ root, view, host, menubar }) {
     focusSearch() { shell.menu.open("search", { focusFirst: true }); search.input.focus({ preventScroll: true }); search.input.select(); },
     canToggleView: () => true,
     toggleView() { shell.setMode(shell.mode === "rendered" ? "raw" : "rendered"); },
-    dispose() { document.removeEventListener("visibilitychange", onVisChange); stopTicker(); rowSwipe.dispose(); selActions?.dispose(); search.dispose(); filter.dispose(); offHints?.(); shell.dispose(); },
+    dispose(opts) { document.removeEventListener("visibilitychange", onVisChange); stopTicker(); rowSwipe.dispose(); selActions?.dispose(); search.dispose(); filter.dispose(); offHints?.(); shell.dispose(opts); },
   };
 }
 

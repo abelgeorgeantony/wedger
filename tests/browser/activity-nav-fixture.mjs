@@ -9,7 +9,7 @@ import path from "node:path";
 import { chromium } from "playwright";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
-const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".csv": "text/csv" };
+const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".csv": "text/csv", ".woff2": "font/woff2" };
 
 const STUB_HLEDGER = `
 function parse(text) {
@@ -61,7 +61,6 @@ export async function startApp() {
   /** files: { name: text }.  opts: { width, height, fontPx, theme, reducedMotion }. Resolves { page, close }. */
   async function open(files, opts = {}) {
     const ctx = await browser.newContext({ viewport: { width: opts.width ?? 1280, height: opts.height ?? 800 }, reducedMotion: opts.reducedMotion ? "reduce" : "no-preference" });
-    await ctx.route(/fonts\.(googleapis|gstatic)\.com/, (r) => r.abort());
     await ctx.route("http://localhost:5001/**", (r) => r.fulfill({ contentType: "text/javascript", headers: { "access-control-allow-origin": "*" }, body: STUB_HLEDGER }));
     await ctx.addInitScript(({ files, opts }) => {
       if (sessionStorage.getItem("seeded")) return;

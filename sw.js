@@ -1,27 +1,25 @@
 /* sw.js — full offline Service Worker for Wedger.
  *
  * Strategy:
- *   - Same-origin app shell & ALL runtime assets (CSS, HTML templates, dialogs, special views,
- *     help articles, JS modules, CodeMirror bundle, and every SVG/PNG icon): precached during
- *     install so installing the PWA and going offline immediately works everywhere without
- *     having to open each view or file type first. Served network-first with cache fallback
- *     while online so updates arrive immediately.
+ *   - Same-origin app shell & ALL runtime assets (CSS, self-hosted WOFF2 fonts, HTML templates,
+ *     dialogs, special views, help articles, JS modules, CodeMirror bundle, and every SVG/PNG
+ *     icon): precached during install so installing the PWA and going offline immediately works
+ *     everywhere without having to open each view or file type first. Served network-first with
+ *     cache fallback while online so updates arrive immediately.
  *   - hledger-lib-wasm CDN bundle: cache-first in WASM_CACHE (and warmed right after first load
  *     so even files fetched before the SW claimed the page are available offline).
  *   - Local dev WASM server (:5001): network-first with WASM_CACHE fallback (including HEAD
  *     reachability probes) so local rebuilds stay fresh while online and offline mobile testing
  *     over adb reverse still works when disconnected.
- *   - Google Fonts: cached in FONT_CACHE so offline typography matches online.
  *   - GitHub API (api.github.com): never intercepted.
  *   - Supports explicit client messages:
- *       WARM_EXTERNAL — fills any uncached shell, WASM, and font entries without re-fetching hits.
- *       REFRESH_ALL   — refetches every shell, WASM, and font resource with cache:"reload" while
+ *       WARM_EXTERNAL — fills any uncached shell and WASM entries without re-fetching hits.
+ *       REFRESH_ALL   — refetches every shell and WASM resource with cache:"reload" while
  *                       preserving existing cached entries if any network request fails.
  */
-const SHELL_CACHE = "wedger-shell-v2";
-const WASM_CACHE = "wedger-wasm-v1";
-const FONT_CACHE = "wedger-fonts-v1";
-const ACTIVE_CACHES = new Set([SHELL_CACHE, WASM_CACHE, FONT_CACHE]);
+const SHELL_CACHE = "wedger-shell-v12";
+const WASM_CACHE = "wedger-wasm-v2";
+const ACTIVE_CACHES = new Set([SHELL_CACHE, WASM_CACHE]);
 const PRECACHE_CONCURRENCY = 6;
 
 const PRECACHE_URLS = [
@@ -32,7 +30,19 @@ const PRECACHE_URLS = [
   // Stylesheets
   "./assets/css/base.css",
   "./assets/css/components.css",
+  "./assets/css/fonts.css",
   "./assets/css/time.css",
+
+  // Self-hosted fonts
+  "./assets/fonts/archivo-400.woff2",
+  "./assets/fonts/archivo-500.woff2",
+  "./assets/fonts/archivo-600.woff2",
+  "./assets/fonts/archivo-700.woff2",
+  "./assets/fonts/pirata-one-400.woff2",
+  "./assets/fonts/work-sans-400.woff2",
+  "./assets/fonts/work-sans-500.woff2",
+  "./assets/fonts/work-sans-600.woff2",
+  "./assets/fonts/work-sans-700.woff2",
 
   // Dialogs
   "./assets/dialogs/add-transaction.html",
@@ -58,6 +68,7 @@ const PRECACHE_URLS = [
   "./assets/help/files/creating-files.md",
   "./assets/help/files/importing-files.md",
   "./assets/help/files/managing-files.md",
+  "./assets/help/files/organizing-and-includes.md",
   "./assets/help/files/tabs-and-navigation.md",
   "./assets/help/getting-started/plain-text-accounting.md",
   "./assets/help/getting-started/what-is-wedger.md",
@@ -78,13 +89,19 @@ const PRECACHE_URLS = [
   "./assets/icons/calendar.svg",
   "./assets/icons/close.svg",
   "./assets/icons/csv.svg",
+  "./assets/icons/chevron.svg",
+  "./assets/icons/copy.svg",
+  "./assets/icons/download.svg",
   "./assets/icons/dropdown.svg",
+  "./assets/icons/edit.svg",
   "./assets/icons/file.svg",
   "./assets/icons/github.svg",
+  "./assets/icons/help.svg",
   "./assets/icons/hide-sidebar.svg",
   "./assets/icons/import-file.svg",
   "./assets/icons/journal.svg",
   "./assets/icons/new-file.svg",
+  "./assets/icons/new-folder.svg",
   "./assets/icons/plus.svg",
   "./assets/icons/refresh.svg",
   "./assets/icons/reports.svg",
@@ -92,10 +109,13 @@ const PRECACHE_URLS = [
   "./assets/icons/settings.svg",
   "./assets/icons/timeclock.svg",
   "./assets/icons/timedot.svg",
+  "./assets/icons/trash.svg",
+  "./assets/icons/warning.svg",
   "./assets/icons/wedger-icon-192.png",
   "./assets/icons/wedger-icon-512.png",
   "./assets/icons/wedger-icon-maskable-512.png",
   "./assets/icons/wedger-icon.svg",
+  "./assets/icons/wedger-mark.svg",
 
   // Scripts & modules
   "./assets/js/codemirror/bundle.js",
@@ -110,6 +130,7 @@ const PRECACHE_URLS = [
   "./assets/js/shell/file-icons.js",
   "./assets/js/shell/find.js",
   "./assets/js/shell/format.js",
+  "./assets/js/shell/game-of-life.js",
   "./assets/js/shell/github-sync-engine.js",
   "./assets/js/shell/host.js",
   "./assets/js/shell/import-utils.js",
@@ -119,6 +140,7 @@ const PRECACHE_URLS = [
   "./assets/js/shell/menubar.js",
   "./assets/js/shell/offline.js",
   "./assets/js/shell/overlays.js",
+  "./assets/js/shell/paths.js",
   "./assets/js/shell/record-identity.js",
   "./assets/js/shell/registry.js",
   "./assets/js/shell/renderers/journal.js",
@@ -180,6 +202,7 @@ const PRECACHE_URLS = [
 ];
 
 const customWasmBases = new Set();
+const WASM_ASSET_EXT_RE = /\.(?:m?js|wasm(?:\.gz)?|json)$/i;
 
 function isWasmCdn(url) {
   return url.origin === "https://cdn.jsdelivr.net" && url.pathname.includes("/hledger-lib-wasm");
@@ -189,15 +212,16 @@ function isLocalWasm(url) {
   return url.port === "5001";
 }
 
-function isFontCdn(url) {
-  return url.origin === "https://fonts.googleapis.com" || url.origin === "https://fonts.gstatic.com";
-}
-
 function isCustomWasm(url) {
   for (const base of customWasmBases) {
     if (url.href.startsWith(base)) return true;
   }
   return false;
+}
+
+/** Cross-origin JS/WASM/JSON requests that may already exist in WASM_CACHE after an idle SW restart. */
+function isCrossOriginWasmCandidate(url) {
+  return url.origin !== self.location.origin && WASM_ASSET_EXT_RE.test(url.pathname);
 }
 
 function isSwScript(url) {
@@ -361,37 +385,6 @@ async function cacheWasmUrls(urls = [], { wasmBase = null, cacheMode = "default"
   return { cached, failed, total: queue.length };
 }
 
-async function cacheFontUrls(urls = [], { cacheMode = "default", onlyIfMissing = false, includeExisting = false } = {}) {
-  const cache = await caches.open(FONT_CACHE);
-  const seen = new Set();
-  const list = [];
-  const enqueue = (raw) => {
-    if (typeof raw !== "string" || !raw.trim()) return;
-    try {
-      const u = new URL(raw);
-      if (!isFontCdn(u) || seen.has(u.href)) return;
-      seen.add(u.href);
-      list.push(u.href);
-    } catch { /* ignore */ }
-  };
-  if (includeExisting) {
-    const keys = await cache.keys();
-    for (const req of keys) enqueue(req.url);
-  }
-  for (const u of urls) enqueue(u);
-
-  const outcomes = await runPool(list, PRECACHE_CONCURRENCY, (url) =>
-    cacheUrl(cache, url, { cacheMode, onlyIfMissing, mode: "cors" })
-  );
-  let cached = 0;
-  let failed = 0;
-  for (const r of outcomes) {
-    if (r?.ok) cached++;
-    else failed++;
-  }
-  return { cached, failed, total: list.length };
-}
-
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
     await cacheShell({ cacheMode: "default", onlyIfMissing: false });
@@ -414,19 +407,17 @@ self.addEventListener("message", (event) => {
 
   if (data.type === "WARM_EXTERNAL") {
     event.waitUntil((async () => {
-      const [shell, wasm, fonts] = await Promise.all([
+      const [shell, wasm] = await Promise.all([
         cacheShell({ cacheMode: "default", onlyIfMissing: true }),
         cacheWasmUrls(data.wasmUrls ?? [], { wasmBase: data.wasmBase ?? null, cacheMode: "default", onlyIfMissing: true }),
-        cacheFontUrls(data.fontUrls ?? [], { cacheMode: "default", onlyIfMissing: true }),
       ]);
       const summary = {
-        ok: shell.failed === 0 && wasm.failed === 0 && fonts.failed === 0,
-        cached: shell.cached + wasm.cached + fonts.cached,
-        failed: shell.failed + wasm.failed + fonts.failed,
-        total: shell.total + wasm.total + fonts.total,
+        ok: shell.failed === 0 && wasm.failed === 0,
+        cached: shell.cached + wasm.cached,
+        failed: shell.failed + wasm.failed,
+        total: shell.total + wasm.total,
         shell,
         wasm,
-        fonts,
       };
       replyPort?.postMessage(summary);
       replyPort?.close?.();
@@ -436,7 +427,7 @@ self.addEventListener("message", (event) => {
 
   if (data.type === "REFRESH_ALL") {
     event.waitUntil((async () => {
-      const [shell, wasm, fonts] = await Promise.all([
+      const [shell, wasm] = await Promise.all([
         cacheShell({ cacheMode: "reload", onlyIfMissing: false }),
         cacheWasmUrls(data.wasmUrls ?? [], {
           wasmBase: data.wasmBase ?? null,
@@ -444,20 +435,14 @@ self.addEventListener("message", (event) => {
           onlyIfMissing: false,
           includeExisting: true,
         }),
-        cacheFontUrls(data.fontUrls ?? [], {
-          cacheMode: "reload",
-          onlyIfMissing: false,
-          includeExisting: true,
-        }),
       ]);
       const summary = {
-        ok: shell.failed === 0 && wasm.failed === 0 && fonts.failed === 0,
-        cached: shell.cached + wasm.cached + fonts.cached,
-        failed: shell.failed + wasm.failed + fonts.failed,
-        total: shell.total + wasm.total + fonts.total,
+        ok: shell.failed === 0 && wasm.failed === 0,
+        cached: shell.cached + wasm.cached,
+        failed: shell.failed + wasm.failed,
+        total: shell.total + wasm.total,
         shell,
         wasm,
-        fonts,
       };
       replyPort?.postMessage(summary);
       replyPort?.close?.();
@@ -472,9 +457,9 @@ self.addEventListener("fetch", (event) => {
   // Never intercept GitHub API / website or the service worker script itself.
   if (url.hostname === "api.github.com" || url.hostname === "github.com" || isSwScript(url)) return;
 
-  // Support local dev WASM (:5001) HEAD reachability probes when offline if the entry is cached.
+  // Support local dev (:5001) and custom WASM HEAD reachability probes when offline if the entry is cached.
   if (request.method === "HEAD") {
-    if (!isLocalWasm(url) && !isCustomWasm(url)) return;
+    if (!isLocalWasm(url) && !isCustomWasm(url) && !isCrossOriginWasmCandidate(url)) return;
     event.respondWith((async () => {
       try {
         return await fetch(request);
@@ -524,30 +509,13 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Google Fonts: cache-first for immutable font binaries, network-first for stylesheet CSS.
-  if (isFontCdn(url)) {
+  // Cross-origin custom WASM assets cached before an idle SW restart: serve from WASM_CACHE if present, else pass through.
+  if (isCrossOriginWasmCandidate(url)) {
     event.respondWith((async () => {
-      const cache = await caches.open(FONT_CACHE);
-      if (url.origin === "https://fonts.gstatic.com") {
-        const cached = await cache.match(request, { ignoreVary: true });
-        if (cached) return cached;
-        const res = await fetch(request);
-        if (res.ok && res.status === 200) {
-          cleanResponse(res).then((copy) => cache.put(request, copy)).catch(() => {});
-        }
-        return res;
-      }
-      try {
-        const res = await fetch(request);
-        if (res.ok && res.status === 200) {
-          cleanResponse(res).then((copy) => cache.put(request, copy)).catch(() => {});
-        }
-        return res;
-      } catch {
-        const cached = await cache.match(request, { ignoreVary: true });
-        if (cached) return cached;
-        throw new Error("Offline and not cached");
-      }
+      const cache = await caches.open(WASM_CACHE);
+      const cached = await cache.match(request, { ignoreVary: true });
+      if (cached) return cached;
+      return fetch(request);
     })());
     return;
   }

@@ -32,9 +32,10 @@ Each transaction row in rendered view displays cleared (`*`), pending (`!`), `(c
 
 To delete several transactions at once, open **Transactions → Select transactions** (or **Select all visible**), check the rows you want, and click **Delete…** (or **Transactions → Delete selected…**). Only selected transactions that are currently visible under your active filters are deleted—hidden ones stay untouched.
 
-## Locked transactions (included files & forecasts)
+## Included files & forecast rows
 
-If your journal uses `include` directives to pull entries from another file, or if **Reports → Include forecast transactions** is checked for periodic (`~`) rules, those rows appear in the register with a lock note and cannot be edited or deleted directly from the parent journal. Open the included file (or edit the periodic rule in Raw view) instead.
+- **Included files**: if your journal uses `include` directives to pull entries from other files, each included row shows a clickable `From <file>` badge. You can edit or delete included journal transactions directly (changes save back to the owning file), click `From <file>` to jump to that transaction in its own file, or open **More → Show in `<file>` (Raw)** to inspect its source lines. Entries included from non-journal files (such as `.timeclock`, `.timedot`, or `.csv`) stay read-only here—click the file link to edit them in their own viewer.
+- **Forecast rules**: if **Reports → Include forecast transactions** is checked for periodic (`~`) rules, generated rows appear with a **Forecast** lock badge and cannot be edited or deleted directly—edit the periodic rule in Raw view instead.
 
 > [!TIP]
 > Leave the amount blank on one posting in the Add transaction dialog and hledger calculates the balancing amount for you.

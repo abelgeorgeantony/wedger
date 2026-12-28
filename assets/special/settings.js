@@ -10,7 +10,13 @@
  */
 import { h, formatBytes } from "../js/shell/core.js";
 import { makeZip, readZip } from "../js/shell/zip.js";
-import { normalizeImportFilename, uniqueImportName } from "../js/shell/import-utils.js";
+import {
+  normalizeImportPath,
+  detectCommonRootFolder,
+  stripRootFolder,
+  uniqueImportName,
+  preflightBatchPaths,
+} from "../js/shell/import-utils.js";
 
 export { makeZip };
 
@@ -151,7 +157,33 @@ export function mount({ root, host }) {
       }
     }
   }
-  backupBtn.addEventListener("click", () => {
+  backupBtn.addEventListener("click", async () => {
+    if (host.settings.get("autoSave")) host.flushAutoSavesSync?.();
+    const list = host.files.list();
+    if (!list.length) return;
+    const dirtyFiles = list.map((f) => f.name).filter((n) => host.isFileDirty?.(n));
+    if (dirtyFiles.length) {
+      const names = dirtyFiles.slice(0, 4).join(", ") + (dirtyFiles.length > 4 ? ` and ${dirtyFiles.length - 4} more` : "");
+      let bd;
+      const body = h("div", { class: "dialog__body" },
+        h("h2", { class: "dialog__title" }, "Save unsaved edits before backing up?"),
+        h("p", { class: "dialog__message" },
+          `You have unsaved edits in ${dirtyFiles.length === 1 ? "an open tab" : `${dirtyFiles.length} open tabs`} (${names}). Save them first to include those edits in the .zip backup.`));
+      const actions = h("div", { class: "dialog__actions" },
+        h("button", { class: "btn", type: "button", onclick: () => bd.close(null) }, "Cancel"),
+        h("button", { class: "btn", type: "button", onclick: () => bd.close("saved-only") }, "Back up last saved"),
+        h("button", { class: "btn btn--primary", type: "button", onclick: () => bd.close("save") }, "Save & back up"));
+      bd = host.dialogs.showDialog(h("div", {}, body, actions), { label: "Save unsaved edits before backing up?" });
+      const choice = await bd.done;
+      if (!choice) return;
+      if (choice === "save") {
+        const saved = await host.saveAllFiles?.();
+        if (saved === false) {
+          host.notify("Some tabs couldn't be saved. Backup cancelled.", "error");
+          return;
+        }
+      }
+    }
     const enc = new TextEncoder();
     const entries = host.files.list().map((f) => ({ name: f.name, data: enc.encode(host.files.get(f.name).content) }));
     if (!entries.length) return;
@@ -170,54 +202,114 @@ export function mount({ root, host }) {
       return;
     }
     const dec = new TextDecoder("utf-8", { fatal: false });
-    const seen = new Set();
-    const items = [];
+    const rawItems = [];
     const skipped = [];
     for (const entry of rawEntries) {
-      const norm = normalizeImportFilename(entry.name);
-      if (!norm) { skipped.push(entry.name); continue; }
-      const name = uniqueImportName(norm.name, (cand) => seen.has(cand));
-      seen.add(name);
-      items.push({ name, content: dec.decode(entry.data), size: entry.data.byteLength, exists: host.files.exists(name) });
+      const norm = normalizeImportPath(entry.path || entry.name);
+      if (!norm) { skipped.push(entry.path || entry.name); continue; }
+      rawItems.push({ rawName: norm.name, content: dec.decode(entry.data), size: entry.data.byteLength });
     }
-    if (!items.length) {
-      host.notify("No supported files (.journal, .timeclock, .timedot, .csv, .rules) were found in that .zip.", "warn");
+    if (!rawItems.length) {
+      host.notify("No supported files (.journal, .hledger, .prices, .timeclock, .timedot, .csv, .rules) were found in that .zip.", "warn");
       return;
     }
-    const fresh = items.filter((i) => !i.exists);
-    const existing = items.filter((i) => i.exists);
-    const listEl = h("ul", { style: "margin:.5rem 0 0;padding-left:1.15rem;max-height:11rem;overflow:auto;font-family:var(--font-raw);font-size:.82rem;color:var(--text-muted);" },
-      ...items.map((i) => h("li", {}, `${i.name} (${formatBytes(i.size)}) — ${i.exists ? "exists" : "new"}`)));
-    const summaryParts = [];
-    if (fresh.length) summaryParts.push(`${fresh.length} new ${fresh.length === 1 ? "file" : "files"}`);
-    if (existing.length) summaryParts.push(`${existing.length} already on this device`);
-    if (skipped.length) summaryParts.push(`${skipped.length} unsupported skipped`);
 
+    const commonRoot = detectCommonRootFolder(rawItems.map((x) => x.rawName));
+    let stripOuter = false;
+    const computeItems = () => {
+      const seen = new Set();
+      return rawItems.map((r) => {
+        const base = stripOuter && commonRoot ? stripRootFolder(r.rawName, commonRoot) : r.rawName;
+        const name = uniqueImportName(base, (cand) => seen.has(cand));
+        seen.add(name);
+        return { name, content: r.content, size: r.size, exists: host.files.exists(name) };
+      });
+    };
+
+    let items = computeItems();
+    const msgEl = h("p", { class: "dialog__message" });
+    const listEl = h("ul", { style: "margin:.5rem 0 0;padding-left:1.15rem;max-height:11rem;overflow:auto;font-family:var(--font-raw);font-size:.82rem;color:var(--text-muted);" });
+    const actionsEl = h("div", { class: "dialog__actions" });
     let d;
-    const actions = [h("button", { class: "btn", type: "button", onclick: () => d.close(null) }, "Cancel")];
-    if (existing.length && fresh.length) {
-      actions.push(h("button", { class: "btn", type: "button", onclick: () => d.close("new-only") }, `Add ${fresh.length} new only`));
-      actions.push(h("button", { class: "btn btn--danger-solid", type: "button", onclick: () => d.close("overwrite") }, "Restore & overwrite existing"));
-    } else if (existing.length) {
-      actions.push(h("button", { class: "btn btn--danger-solid", type: "button", onclick: () => d.close("overwrite") }, `Overwrite ${existing.length} ${existing.length === 1 ? "file" : "files"}`));
-    } else {
-      actions.push(h("button", { class: "btn btn--primary", type: "button", onclick: () => d.close("new-only") }, `Restore ${fresh.length} ${fresh.length === 1 ? "file" : "files"}`));
-    }
+
+    const paintRestore = () => {
+      items = computeItems();
+      const fresh = items.filter((i) => !i.exists);
+      const existing = items.filter((i) => i.exists);
+      const summaryParts = [];
+      if (fresh.length) summaryParts.push(`${fresh.length} new ${fresh.length === 1 ? "file" : "files"}`);
+      if (existing.length) summaryParts.push(`${existing.length} already on this device`);
+      if (skipped.length) summaryParts.push(`${skipped.length} unsupported skipped`);
+      const dirtyExisting = existing.filter((i) => host.isFileDirty?.(i.name));
+      const dirtyNote = dirtyExisting.length
+        ? ` Warning: overwriting will discard unsaved edits in ${dirtyExisting.slice(0, 4).map((i) => i.name).join(", ")}${dirtyExisting.length > 4 ? ` and ${dirtyExisting.length - 4} more` : ""}.`
+        : "";
+      msgEl.textContent = `Found ${summaryParts.join(", ")}.${dirtyNote}`;
+      listEl.replaceChildren(...items.map((i) => {
+        const dirtyTag = i.exists && host.isFileDirty?.(i.name) ? ", unsaved tab" : "";
+        return h("li", {}, `${i.name} (${formatBytes(i.size)}) — ${i.exists ? "exists" : "new"}${dirtyTag}`);
+      }));
+      const actions = [h("button", { class: "btn", type: "button", onclick: () => d.close(null) }, "Cancel")];
+      if (existing.length && fresh.length) {
+        actions.push(h("button", { class: "btn", type: "button", onclick: () => d.close("new-only") }, `Add ${fresh.length} new only`));
+        actions.push(h("button", { class: "btn btn--danger-solid", type: "button", onclick: () => d.close("overwrite") }, "Restore & overwrite existing"));
+      } else if (existing.length) {
+        actions.push(h("button", { class: "btn btn--danger-solid", type: "button", onclick: () => d.close("overwrite") }, `Overwrite ${existing.length} ${existing.length === 1 ? "file" : "files"}`));
+      } else {
+        actions.push(h("button", { class: "btn btn--primary", type: "button", onclick: () => d.close("new-only") }, `Restore ${fresh.length} ${fresh.length === 1 ? "file" : "files"}`));
+      }
+      actionsEl.replaceChildren(...actions);
+    };
+
+    const stripToggle = commonRoot
+      ? h("label", { class: "check", style: "margin-top:.55rem" },
+        h("input", {
+          type: "checkbox",
+          onchange: (e) => { stripOuter = !!e.target.checked; paintRestore(); },
+        }),
+        h("span", {}, `Strip outer folder “${commonRoot}/”`))
+      : null;
+
+    paintRestore();
     const body = h("div", { class: "dialog__body" },
       h("h2", { class: "dialog__title" }, `Restore from ${file.name}?`),
-      h("p", { class: "dialog__message" }, `Found ${summaryParts.join(", ")}.`),
+      msgEl,
+      stripToggle,
       listEl);
-    d = host.dialogs.showDialog(h("div", {}, body, h("div", { class: "dialog__actions" }, ...actions)), { label: "Restore backup", wide: true });
+    d = host.dialogs.showDialog(h("div", {}, body, actionsEl), { label: "Restore backup", wide: true });
     const choice = await d.done;
     if (!choice) return;
 
+    const planned = items.filter((item) => !item.exists || choice === "overwrite");
+    const preflight = preflightBatchPaths(
+      planned.map((item) => ({ name: item.name, overwrite: item.exists })),
+      host.files.list().map((f) => f.name),
+    );
+    if (!preflight.ok) {
+      host.notify(preflight.errors[0].error, "error");
+      return;
+    }
+
+    if (choice === "overwrite") {
+      const dirtyTargets = planned.filter((item) => item.exists && host.isFileDirty?.(item.name));
+      if (dirtyTargets.length) {
+        const ok = await host.dialogs.confirm({
+          title: `Discard unsaved edits in ${dirtyTargets.length} ${dirtyTargets.length === 1 ? "open tab" : "open tabs"}?`,
+          message: `Restoring this backup will replace unsaved edits in ${dirtyTargets.slice(0, 4).map((i) => i.name).join(", ")}${dirtyTargets.length > 4 ? ` and ${dirtyTargets.length - 4} more` : ""}.`,
+          confirmLabel: "Discard & restore",
+          danger: true,
+        });
+        if (!ok) return;
+      }
+    }
+
     let added = 0, updated = 0;
     try {
-      for (const item of items) {
+      for (const item of planned) {
         if (!item.exists) {
           host.files.create(item.name, item.content);
           added++;
-        } else if (choice === "overwrite") {
+        } else {
           host.files.write(item.name, item.content);
           host.reloadFile?.(item.name);
           updated++;

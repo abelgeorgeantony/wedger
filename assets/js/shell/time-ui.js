@@ -71,6 +71,31 @@ export function revealTimeRecord({ shell, host, loc, list, hasRecord, clearFilte
   return { ok: true };
 }
 
+/**
+ * Reveals a 1-based source line range in a time file viewer (used when jumping from an including journal).
+ * When `raw` is true, opens Raw view and selects `line..endLine`. When `raw` is false, finds the matching
+ * rendered row via `findId(line, endLine)` (clearing filters if needed) and falls back to Raw view if none matches.
+ */
+export async function revealTimeLine({ shell, host, line, endLine = line, raw = true, list, findId, clearFilters }) {
+  if (!Number.isInteger(line) || line < 1) return { ok: false, reason: "missing", message: "Invalid line number." };
+  if (raw) return shell.gotoLine(line, endLine);
+  shell.setMode("rendered");
+  shell.renderNow();
+  const id = findId?.(line, endLine);
+  if (id == null) return shell.gotoLine(line, endLine);
+  const find = () => list.querySelector(`.tv-row[data-id="${CSS.escape(String(id))}"]`);
+  let row = find();
+  if (!row) {
+    clearFilters?.();
+    shell.renderNow();
+    host.notify("Cleared this file's filters and search to show the record.", "info");
+    row = find();
+  }
+  if (!row) return shell.gotoLine(line, endLine);
+  revealElement(row);
+  return { ok: true };
+}
+
 /* ================================================================== the shell */
 function syncStatusText(st, providerName, { isGitHub = false, syncing = false } = {}) {
   const p = providerName || "cloud";
@@ -223,22 +248,27 @@ export function createTimeShell({ root, view, host, kind, menubar, render, onMen
   }
   for (const r of menubar.querySelectorAll("[name=view]")) r.addEventListener("change", () => { if (r.checked) setMode(r.value); });
 
-  /** Shows a source line in the Raw editor (used by every "Line N" button). */
-  function gotoLine(n) {
+  /** Shows a 1-based source line (or inclusive line range) in the Raw editor. */
+  async function gotoLine(n, endLine = n) {
     setMode("raw");
-    requestAnimationFrame(() => {
-      if (disposed) return;
-      const doc = editor.view?.state?.doc;
-      if (doc && typeof doc.line === "function") {
-        if (n < 1 || n > doc.lines) return;
-        const line = doc.line(n);
-        editor.refresh(); editor.setSelection(line.from, line.to); editor.focus(); updatePos();
-      } else {
-        const line = session.model.lines[n - 1];
-        if (!line) return;
-        editor.refresh(); editor.setSelection(line.start, line.end); editor.focus(); updatePos();
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    if (disposed) return { ok: false, reason: "unavailable", message: "This file was closed." };
+    const doc = editor.view?.state?.doc;
+    if (doc && typeof doc.line === "function") {
+      if (!Number.isInteger(n) || n < 1 || n > doc.lines) {
+        return { ok: false, reason: "missing", message: `Line ${n} is no longer in this file.` };
       }
-    });
+      const first = doc.line(n);
+      const last = doc.line(Math.min(Math.max(n, Number.isInteger(endLine) ? endLine : n), doc.lines));
+      editor.refresh(); editor.setSelection(first.from, last.to); editor.focus(); updatePos();
+      return { ok: true, raw: true };
+    }
+    const first = session.model.lines[n - 1];
+    if (!first) return { ok: false, reason: "missing", message: `Line ${n} is no longer in this file.` };
+    const endIdx = Math.min(Math.max(n, Number.isInteger(endLine) ? endLine : n), session.model.lines.length) - 1;
+    const last = session.model.lines[endIdx] ?? first;
+    editor.refresh(); editor.setSelection(first.start, last.end); editor.focus(); updatePos();
+    return { ok: true, raw: true };
   }
 
   /* ----- housekeeping ----- */
@@ -258,21 +288,22 @@ export function createTimeShell({ root, view, host, kind, menubar, render, onMen
   Object.assign(shell, {
     session, editor, menu, page, root, $, slot,
     setMode, gotoLine, renderNow, renderSoon,
-    /** Runs a mutation; on refusal tells the person why and returns false. */
+    /** Runs a structured mutation and saves immediately; on refusal tells the person why and returns false. */
     run(mutation) {
-      const res = session.apply(mutation);
-      if (!res.ok) { host.notify(res.error, "error"); return false; }
+      const res = session.applyAndSave(mutation);
+      if (!res.ok) { if (!res.saveFailed) host.notify(res.error, "error"); return false; }
       return true;
     },
     onShow() { syncHeading(); editor.refresh(); setMode(mode); if (mode === "raw") { editor.focus(); updatePos(); } shell.emit("show"); },
     onHide() { menu.close(); session.flush(); shell.emit("hide"); },
     getText: () => session.text,
+    isDirty: () => session.isDirty,
     save: () => session.save(),
     flush: () => session.flush(),
     reloadFromStore: () => session.reloadFromStore(),
-    dispose() {
+    dispose(opts = {}) {
       if (disposed) return;
-      session.dispose();                                          // flushes auto-save (or cancels it), unsubscribes
+      session.dispose(opts);                                      // flushes auto-save (or cancels it when discarding), unsubscribes
       disposed = true;
       renderSoon.cancel();
       renderIssuesSoon.cancel();

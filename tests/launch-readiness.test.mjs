@@ -152,11 +152,12 @@ test("makeZip and readZip round-trip stored & deflated entries, skip macOS junk,
 });
 
 /* ---------------------------------------------------------------- import normalization */
-test("normalizeImportFilename handles .hledger, .ledger, .j, .rules, dotfiles, and illegal chars", () => {
+test("normalizeImportFilename handles .hledger, .prices, .ledger, .j, .rules, dotfiles, and illegal chars", () => {
   assert.deepEqual(normalizeImportFilename(".hledger.journal"), {
     name: "hledger.journal", ext: ".journal", originalName: ".hledger.journal", renamed: true,
   });
-  assert.equal(normalizeImportFilename("2026.hledger")?.name, "2026.journal");
+  assert.equal(normalizeImportFilename("2026.hledger")?.name, "2026.hledger");
+  assert.equal(normalizeImportFilename("market.prices")?.name, "market.prices");
   assert.equal(normalizeImportFilename("main.ledger")?.name, "main.journal");
   assert.equal(normalizeImportFilename("books.j")?.name, "books.journal");
   assert.equal(normalizeImportFilename(".hledger")?.name, "hledger.journal");
@@ -288,7 +289,7 @@ test("launch artifacts, PWA manifest, service worker, v4 menu controls, and subf
   assert.doesNotMatch(timedotMenu, /menubar__quick/);
 
   const cloudSyncHtml = readRepo("assets/special/cloud-sync.html");
-  assert.match(cloudSyncHtml, /data-slot="subfolders-card"/);
+  assert.doesNotMatch(cloudSyncHtml, /data-slot="subfolders-card"/);
 
   // Rounded corner ring integrity: revealed/focused rows and segmented action bars inherit corner radii.
   const componentsCss = readRepo("assets/css/components.css");
@@ -581,17 +582,17 @@ test("import-file: direct .rules import and batch .zip import work cleanly", { s
     assert.equal(m2.root.querySelector('[data-slot="submit"]').disabled, false);
     m2.form.dispatchEvent(ev("submit"));
     await wait(30);
-    // Default batch policy is "skip" -> existing.journal untouched, new-ledger.journal + bank.csv.rules created!
-    assert.deepEqual(m2.raw.files.creates.map(([n]) => n), ["new-ledger.journal", "bank.csv.rules"]);
+    // Default batch policy is "skip" -> existing.journal untouched, new-ledger.hledger + bank.csv.rules created!
+    assert.deepEqual(m2.raw.files.creates.map(([n]) => n), ["new-ledger.hledger", "bank.csv.rules"]);
     assert.equal(m2.raw.files.writes.length, 0);
-    assert.deepEqual(m2.raw.opened, ["file:new-ledger.journal"]);
+    assert.deepEqual(m2.raw.opened, ["file:new-ledger.hledger"]);
   } finally {
     harness.disposeAll();
   }
 });
 
-test("cloud-sync surfaces subfolders-card and clickable workspace file links", { skip: skipDom }, async () => {
-  const { raw } = harness.fakeHost({ "books.journal": "2026-01-01 A\n  x  $1\n  y\n" });
+test("cloud-sync renders clickable workspace file links including nested paths", { skip: skipDom }, async () => {
+  const { raw } = harness.fakeHost({ "2026/books.journal": "2026-01-01 A\n  x  $1\n  y\n" });
   Object.assign(raw.auth, {
     user: { login: "alex", name: "Alex" },
     repo: { fullName: "alex/books", htmlUrl: "https://github.com/alex/books", branch: "main", folder: "", private: true },
@@ -605,11 +606,11 @@ test("cloud-sync surfaces subfolders-card and clickable workspace file links", {
     pending: 1,
     conflicts: [],
     restoredPendingCount: 0,
-    hasSubfolders: true,
+    hasSubfolders: false,
     headSha: "abcdef1234567",
     lastSync: Date.now(),
     schedulerState: null,
-    stagedSummary: () => [{ kind: "edit", name: "books.journal" }, { kind: "delete", name: "gone.journal" }],
+    stagedSummary: () => [{ kind: "edit", name: "2026/books.journal" }, { kind: "delete", name: "gone.journal" }],
     statusOf: () => "pending",
     errorOf: () => null,
   });
@@ -623,19 +624,14 @@ test("cloud-sync surfaces subfolders-card and clickable workspace file links", {
   const mod = await import("../assets/special/cloud-sync.js");
   const api = mod.mount({ root, host: raw });
   try {
-    assert.equal(root.querySelector('[data-slot="subfolders-card"]').hidden, false);
-    const fileBtn = root.querySelector('.gs-files__name button.file-link[data-file-link="books.journal"]');
-    assert.ok(fileBtn, "Files table renders clickable link");
+    const fileBtn = root.querySelector('.gs-files__name button.file-link[data-file-link="2026/books.journal"]');
+    assert.ok(fileBtn, "Files table renders clickable nested link");
     fileBtn.click();
-    assert.deepEqual(raw.opened, ["file:books.journal"]);
+    assert.deepEqual(raw.opened, ["file:2026/books.journal"]);
 
-    const stagedBtn = root.querySelector('.gs-staged__chip button.file-link[data-file-link="books.journal"]');
-    assert.ok(stagedBtn, "Edited staged file is clickable");
-    assert.equal(root.querySelector('.gs-staged__chip button[data-file-link="gone.journal"]'), null, "Deleted staged file is not a dead link");
-
-    raw.sync.hasSubfolders = false;
-    raw.sync.emit("changed");
-    assert.equal(root.querySelector('[data-slot="subfolders-card"]').hidden, true);
+    const stagedBtn = root.querySelector('[data-slot="gh-staged-list"] .chip button.file-link[data-file-link="2026/books.journal"]');
+    assert.ok(stagedBtn, "Edited staged nested file is clickable");
+    assert.equal(root.querySelector('[data-slot="gh-staged-list"] .chip button[data-file-link="gone.journal"]'), null, "Deleted staged file is not a dead link");
   } finally {
     api?.dispose?.();
   }
@@ -774,7 +770,34 @@ test("sw.js precaches every runtime asset in assets/ (including all icons, dialo
   assert.ok(precacheSet.has("./") && precacheSet.has("./index.html") && precacheSet.has("./manifest.webmanifest"));
 });
 
-test("sw.js serves untouched assets offline right after install, warms WASM + fonts, handles :5001 offline, and preserves cache on partial refresh", async () => {
+test("self-hosted fonts: zero Google Fonts CDN reliance and every @font-face references a valid local WOFF2", () => {
+  for (const rel of [
+    "index.html",
+    "404.html",
+    "sw.js",
+    "assets/js/shell/offline.js",
+    "assets/js/help/figures.js",
+  ]) {
+    const src = readRepo(rel);
+    assert.doesNotMatch(src, /fonts\.googleapis\.com|fonts\.gstatic\.com/, `${rel} must not reference Google Fonts CDN`);
+  }
+
+  assert.match(readRepo("index.html"), /href="\.\/assets\/css\/fonts\.css"/);
+  assert.match(readRepo("404.html"), /assets\/css\/fonts\.css/);
+  assert.match(readRepo("assets/js/help/figures.js"), /"css\/fonts\.css"/);
+
+  const fontsCss = readRepo("assets/css/fonts.css");
+  const urls = [...fontsCss.matchAll(/url\(["']([^"']+)["']\)/g)].map((m) => m[1]);
+  assert.equal(urls.length, 9, "expected 9 self-hosted @font-face WOFF2 declarations");
+  for (const rel of urls) {
+    const resolved = new URL(rel, new URL("../assets/css/fonts.css", import.meta.url));
+    assert.ok(existsSync(resolved), `missing font file referenced by fonts.css: ${rel}`);
+    const header = readFileSync(resolved).subarray(0, 4).toString("ascii");
+    assert.equal(header, "wOF2", `${rel} must be a valid WOFF2 binary`);
+  }
+});
+
+test("sw.js serves untouched assets and self-hosted fonts offline right after install, warms WASM, handles :5001 offline, and preserves cache on partial refresh", async () => {
   let online = true;
   let failUrl = null;
   let version = 1;
@@ -797,38 +820,39 @@ test("sw.js serves untouched assets offline right after install, warms WASM + fo
     },
   });
 
-  // Seed an outdated cache to verify activate cleans it up.
+  // Seed outdated caches (including legacy Google Fonts cache) to verify activate cleans them up.
   await sw.caches.open("wedger-shell-v1");
+  await sw.caches.open("wedger-fonts-v1");
   await sw.fireLifecycle("install");
   assert.equal(sw.skipWaitingCalled, true);
   await sw.fireLifecycle("activate");
   assert.equal(sw.claimed, true);
   assert.equal((await sw.caches.keys()).includes("wedger-shell-v1"), false, "old shell cache deleted");
+  assert.equal((await sw.caches.keys()).includes("wedger-fonts-v1"), false, "legacy Google Fonts cache deleted");
 
-  // Warm external WASM (including relative worker + wasm.gz discovery) and Google Fonts.
+  // Warm external WASM (including relative worker + wasm.gz discovery).
   const wasmBase = "https://cdn.jsdelivr.net/gh/abelgeorgeantony/hledger-lib-wasm@main/";
   const warmRes = await sw.fireMessage({
     type: "WARM_EXTERNAL",
     wasmBase,
     wasmUrls: [`${wasmBase}js/hledger.js`],
-    fontUrls: [
-      "https://fonts.googleapis.com/css2?family=Work+Sans&display=swap",
-      "https://fonts.gstatic.com/s/worksans/v19/font.woff2",
-    ],
   });
   assert.equal(warmRes.ok, true);
   assert.equal(warmRes.wasm.cached, 3, "hledger.js + relative worker.js + hledger-wasm-final.wasm.gz all cached");
-  assert.equal(warmRes.fonts.cached, 2);
 
   // Also fetch a local dev WASM (:5001) while online so it enters WASM_CACHE.
   const localRes = await sw.fireFetch("http://localhost:5001/js/hledger.js");
   assert.equal(localRes.status, 200);
   await wait(5); // allow async cache.put to settle
 
-  // Cut the connection immediately — untouched icons, dialogs, views, help docs, WASM, and fonts must all load!
+  // Cut the connection immediately — untouched icons, dialogs, views, help docs, self-hosted fonts, and WASM must all load!
   online = false;
   for (const offlineUrl of [
     "https://example.com/wedger/?demo=1",
+    "https://example.com/wedger/assets/css/fonts.css",
+    "https://example.com/wedger/assets/fonts/archivo-400.woff2",
+    "https://example.com/wedger/assets/fonts/pirata-one-400.woff2",
+    "https://example.com/wedger/assets/fonts/work-sans-600.woff2",
     "https://example.com/wedger/assets/icons/timeclock.svg",
     "https://example.com/wedger/assets/icons/csv.svg",
     "https://example.com/wedger/assets/dialogs/timedot-entry.html",
@@ -837,8 +861,6 @@ test("sw.js serves untouched assets offline right after install, warms WASM + fo
     `${wasmBase}js/hledger.js`,
     `${wasmBase}js/worker.js`,
     `${wasmBase}hledger-wasm-final.wasm.gz`,
-    "https://fonts.googleapis.com/css2?family=Work+Sans&display=swap",
-    "https://fonts.gstatic.com/s/worksans/v19/font.woff2",
   ]) {
     const res = await sw.fireFetch(offlineUrl, { mode: offlineUrl.includes("?demo=1") ? "navigate" : "cors" });
     assert.ok(res && res.status === 200, `Expected offline hit for ${offlineUrl}`);
@@ -862,7 +884,6 @@ test("sw.js serves untouched assets offline right after install, warms WASM + fo
     type: "REFRESH_ALL",
     wasmBase,
     wasmUrls: [`${wasmBase}js/hledger.js`],
-    fontUrls: ["https://fonts.googleapis.com/css2?family=Work+Sans&display=swap"],
   });
   assert.equal(refreshRes.ok, false);
   assert.equal(refreshRes.failed, 1);
@@ -896,12 +917,8 @@ test("offline.js collects external resources, reloads all caches in place withou
     perf: {
       getEntriesByType: () => [
         { name: "https://cdn.jsdelivr.net/gh/abelgeorgeantony/hledger-lib-wasm@main/js/worker.js" },
-        { name: "https://fonts.gstatic.com/s/archivo/v1/abc.woff2" },
         { name: "https://api.github.com/user" },
       ],
-    },
-    doc: {
-      querySelectorAll: () => [{ href: "https://fonts.googleapis.com/css2?family=Archivo&display=swap" }],
     },
   });
   assert.deepEqual(collected.wasmUrls, [
@@ -909,10 +926,7 @@ test("offline.js collects external resources, reloads all caches in place withou
     "https://cdn.jsdelivr.net/gh/abelgeorgeantony/hledger-lib-wasm@main/hledger-wasm-final.wasm.gz",
     "https://cdn.jsdelivr.net/gh/abelgeorgeantony/hledger-lib-wasm@main/js/worker.js",
   ]);
-  assert.deepEqual(collected.fontUrls, [
-    "https://fonts.gstatic.com/s/archivo/v1/abc.woff2",
-    "https://fonts.googleapis.com/css2?family=Archivo&display=swap",
-  ]);
+  assert.equal("fontUrls" in collected, false, "self-hosted fonts are precached in shell, not collected as external URLs");
 
   // Offline guard: refuses without clearing caches or calling SW.
   const mgr = new OfflineManager();
@@ -989,5 +1003,202 @@ test("offline.js collects external resources, reloads all caches in place withou
   assert.match(mainJs, /Reload resources/);
   assert.match(mainJs, /offline\.reloadAll/);
   assert.match(mainJs, /offline\.init\(\{\s*engine\s*\}\)/);
+});
+
+/* ---------------------------------------------------------------- mobile swipe + More menu, PWA chrome bars, mini-Monopoly */
+test("mobile swipe drawer stays open when More popup menu opens and closes cleanly on outside press", { skip: skipDom }, async () => {
+  const { JSDOM } = await import("jsdom");
+  const dom = new JSDOM("<!doctype html><html><body><div id='list'><div class='txn'><div class='txn__body'>Coffee</div><div class='txn__actions'><div class='row-ctl'><button class='more-btn' type='button'>More</button></div></div></div></div><div id='overlay-root'></div></body></html>", { url: "http://localhost:4000/" });
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevEl = globalThis.Element;
+  const prevNode = globalThis.Node;
+  const prevGCS = globalThis.getComputedStyle;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.Element = dom.window.Element;
+  globalThis.Node = dom.window.Node;
+  globalThis.getComputedStyle = dom.window.getComputedStyle.bind(dom.window);
+  dom.window.matchMedia = () => ({ matches: true });
+  try {
+    const { bindRowSwipe } = await import("../assets/js/shell/row-swipe.js");
+    const { menu } = await import("../assets/js/shell/overlays.js");
+    const list = dom.window.document.getElementById("list");
+    const row = list.querySelector(".txn");
+    const moreBtn = list.querySelector(".more-btn");
+
+    const swipe = bindRowSwipe(list, { rowSelector: ".txn", drawerSelector: ".txn__actions" });
+
+    // Open drawer by focusing the More button (touch keyboard/reveal path).
+    moreBtn.focus();
+    assert.equal(row.classList.contains("is-swiped"), true, "drawer opens when revealed");
+
+    // Pressing More opens the popup menu and moves focus into .popup-menu (outside row).
+    let selected = 0;
+    const closeMenu = menu(moreBtn, [
+      { label: "Duplicate transaction…", onSelect: () => { selected++; } },
+      { label: "Show in Raw view", onSelect: () => {} },
+    ]);
+    const popup = dom.window.document.querySelector(".popup-menu");
+    assert.ok(popup, "popup menu mounted");
+    assert.equal(row.classList.contains("is-swiped"), true, "drawer MUST stay open while More menu is open");
+
+    // Pointerdown on a menu item inside the popup menu must not prematurely collapse the drawer.
+    const menuItem = popup.querySelector(".popup-menu__item");
+    menuItem.dispatchEvent(new dom.window.Event("pointerdown", { bubbles: true }));
+    assert.equal(row.classList.contains("is-swiped"), true, "drawer stays open during tap on menu item");
+
+    // Closing menu via toggle keeps drawer smoothly open (no flicker/bounce).
+    closeMenu({ restoreFocus: true });
+    assert.equal(row.classList.contains("is-swiped"), true);
+
+    // Opening again and tapping outside both popup and row closes BOTH and does NOT pop drawer back open.
+    menu(moreBtn, [{ label: "Duplicate transaction…", onSelect: () => { selected++; } }]);
+    assert.equal(row.classList.contains("is-swiped"), true);
+    dom.window.document.body.dispatchEvent(new dom.window.Event("pointerdown", { bubbles: true }));
+    assert.equal(dom.window.document.querySelector(".popup-menu"), null, "popup closes on outside pointerdown");
+    assert.equal(row.classList.contains("is-swiped"), false, "drawer closes cleanly on outside pointerdown and stays closed");
+
+    swipe.dispose();
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.Element = prevEl;
+    globalThis.Node = prevNode;
+    globalThis.getComputedStyle = prevGCS;
+  }
+});
+
+test("PWA manifest & theme-color stay synchronized with active app theme (no mismatched top/bottom bars)", () => {
+  const manifest = JSON.parse(readRepo("manifest.webmanifest"));
+  assert.equal(manifest.background_color, "#f6f6f7");
+  assert.equal(manifest.theme_color, "#f0f0f2", "manifest theme_color aligns with light shell surface");
+
+  const indexHtml = readRepo("index.html");
+  assert.match(indexHtml, /viewport-fit=cover/);
+  assert.match(indexHtml, /<meta name="theme-color" content="#f0f0f2"/);
+  assert.doesNotMatch(indexHtml, /<meta name="theme-color"[^>]*media=/, "static media theme-color tags must not override app Light/Dark choice");
+  assert.match(indexHtml, /apple-mobile-web-app-status-bar-style/);
+
+  const hostJs = readRepo("assets/js/shell/host.js");
+  assert.match(hostJs, /meta\[name="theme-color"\]/);
+  assert.match(hostJs, /#1e2128/);
+  assert.match(hostJs, /#f0f0f2/);
+});
+
+test("empty workspace hosts only full-bleed Conway's Game of Life with verified repeating patterns and cell toggling", async () => {
+  const indexHtml = readRepo("index.html");
+  assert.doesNotMatch(indexHtml, /mini-monopoly/);
+  const emptyBlock = indexHtml.slice(indexHtml.indexOf('id="editor-empty"'), indexHtml.indexOf("</main>"));
+  assert.doesNotMatch(emptyBlock, /Nothing is open/i, "empty state text must be removed");
+  assert.doesNotMatch(emptyBlock, /<button/i, "empty state buttons must be removed");
+  assert.doesNotMatch(emptyBlock, /data-open=/, "empty state must not contain action triggers");
+
+  const life = await import("../assets/js/shell/game-of-life.js");
+  assert.ok(life.PATTERNS.length >= 6, "includes a varied catalog of repeating patterns");
+
+  // Every repeating pattern in PATTERNS must return to its exact initial state after `period` steps
+  // and never earlier — both on a spacious desktop grid and on a portrait mobile grid (with rotation).
+  const grids = [
+    { label: "desktop", cols: 40, rows: 34 },
+    { label: "portrait-mobile", cols: 24, rows: 42 },
+  ];
+  for (const { label, cols, rows } of grids) {
+    for (const p of life.PATTERNS) {
+      const w = p.rows[0].length;
+      const h = p.rows.length;
+      if (!((w + 6 <= cols && h + 6 <= rows) || (h + 6 <= cols && w + 6 <= rows))) continue;
+      const g0 = life.createGrid(cols, rows);
+      life.stampPattern(g0, cols, rows, p);
+      let g = g0;
+      let periodFound = -1;
+      for (let i = 1; i <= p.period + 2; i++) {
+        g = life.stepGrid(g, cols, rows);
+        if (g.every((v, idx) => v === g0[idx])) {
+          periodFound = i;
+          break;
+        }
+      }
+      assert.equal(periodFound, p.period, `${p.id} must repeat with period ${p.period} on ${label} (${cols}x${rows})`);
+    }
+  }
+
+  // Random pattern selection respects rng & dimensions.
+  const pickedA = life.pickRepeatingPattern(50, 40, () => 0);
+  const pickedB = life.pickRepeatingPattern(50, 40, () => 0.99);
+  assert.notEqual(pickedA.id, pickedB.id);
+
+  // Resize preserves existing cells centered.
+  const small = life.createGrid(10, 10);
+  small[5 * 10 + 5] = 1;
+  const bigger = life.resizeGrid(small, 10, 10, 20, 20);
+  assert.equal(bigger[10 * 20 + 10], 1);
+
+  // Continuous line painting covers every cell between endpoints without gaps.
+  const lineGrid = life.createGrid(10, 10);
+  life.paintLine(lineGrid, 10, 10, 1, 1, 5, 5, 1);
+  for (let i = 1; i <= 5; i++) assert.equal(lineGrid[i * 10 + i], 1);
+  life.paintLine(lineGrid, 10, 10, 1, 1, 5, 5, 0);
+  for (let i = 1; i <= 5; i++) assert.equal(lineGrid[i * 10 + i], 0);
+
+  // DOM mount & pointer toggle smoke test inside JSDOM (when installed).
+  if (domEnv) {
+    const { JSDOM } = await import("jsdom");
+    const dom = new JSDOM("<!doctype html><html><body><div id='empty'></div></body></html>");
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    globalThis.document = dom.window.document;
+    globalThis.window = dom.window;
+    try {
+      const hostEl = dom.window.document.getElementById("empty");
+      Object.defineProperty(hostEl, "clientWidth", { value: 360, configurable: true });
+      Object.defineProperty(hostEl, "clientHeight", { value: 360, configurable: true });
+      const api = life.mountGameOfLife(hostEl, { rng: () => 0 });
+      const canvas = hostEl.querySelector("canvas.life-canvas");
+      assert.ok(canvas, "mounts full-bleed canvas");
+      assert.equal(hostEl.querySelectorAll("button").length, 0, "no buttons inside empty workspace");
+      assert.equal(hostEl.textContent.trim(), "", "no text inside empty workspace");
+
+      const st = api.getState();
+      assert.equal(st.seeded, true);
+      assert.ok(st.grid.some((v) => v === 1), "starts with a live repeating pattern");
+
+      // Find one dead cell and one alive cell and verify pointerdown toggles each.
+      canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 360, height: 360 });
+      const deadIdx = st.grid.findIndex((v) => v === 0);
+      const aliveIdx = st.grid.findIndex((v) => v === 1);
+      assert.ok(deadIdx >= 0 && aliveIdx >= 0);
+
+      const cellPoint = (idx) => ({
+        clientX: ((idx % st.cols) + 0.5) * (360 / st.cols),
+        clientY: (Math.floor(idx / st.cols) + 0.5) * (360 / st.rows),
+      });
+      const dispatchPointer = (type, pt) => {
+        const ev = new dom.window.Event(type, { bubbles: true, cancelable: true });
+        ev.pointerId = 1;
+        ev.pointerType = "mouse";
+        ev.button = 0;
+        ev.clientX = pt.clientX;
+        ev.clientY = pt.clientY;
+        canvas.dispatchEvent(ev);
+      };
+
+      const deadPt = cellPoint(deadIdx);
+      dispatchPointer("pointerdown", deadPt);
+      dispatchPointer("pointerup", deadPt);
+      assert.equal(api.getState().grid[deadIdx], 1, "clicking a dead cell makes it alive");
+
+      const alivePt = cellPoint(aliveIdx);
+      dispatchPointer("pointerdown", alivePt);
+      dispatchPointer("pointerup", alivePt);
+      assert.equal(api.getState().grid[aliveIdx], 0, "clicking an alive cell makes it dead");
+
+      api.dispose();
+      assert.equal(hostEl.querySelector("canvas"), null);
+    } finally {
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+    }
+  }
 });
 

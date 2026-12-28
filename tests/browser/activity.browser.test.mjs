@@ -12,7 +12,7 @@ after(async () => { await browser?.close(); srv?.server.close(); });
 const fresh = async (opts) => { const app = await openApp(browser, srv.url, opts); await openActivity(app.page); return app; };
 const isoRange = (a, b) => { const out = []; for (let d = new Date(a + "T00:00:00Z"); d <= new Date(b + "T00:00:00Z"); d = new Date(d.getTime() + 864e5)) out.push(d.toISOString().slice(0, 10)); return out; };
 const feedDates = (page) => page.evaluate(() => [...document.querySelectorAll('[data-slot="feed"] .ax-group')].map((g) => g.dataset.date).filter(Boolean));
-const chips = (page) => page.evaluate(() => [...document.querySelectorAll('[data-slot="chips"] .tv-fchip')].map((c) => c.textContent.trim()));
+const chips = (page) => page.evaluate(() => [...document.querySelectorAll('[data-slot="chips"] .chip')].map((c) => c.textContent.trim()));
 
 describe("naming", () => {
   test("the Activity route opens and the old feature names are gone", async () => {
@@ -125,13 +125,131 @@ describe("calendar", () => {
   test("today and selected days are distinguishable from each other and from the fill", async () => {
     const { page, context } = await fresh();
     await monthTo(page, new Date().getFullYear(), new Date().getMonth() + 1);
-    const today = await page.evaluate(() => { const t = document.querySelector(".ax-day.is-today > .ax-day__num > span"); return t ? getComputedStyle(t).backgroundColor : null; });
-    assert.ok(today && today !== "rgba(0, 0, 0, 0)", `today has a solid accent badge (${today})`);
+    const today = await page.evaluate(() => {
+      const t = document.querySelector(".ax-day.is-today > .ax-day__num > span");
+      if (!t) return null;
+      const cs = getComputedStyle(t);
+      return { borderBottom: cs.borderBottomWidth, fontWeight: Number(cs.fontWeight) };
+    });
+    assert.ok(today && parseFloat(today.borderBottom) >= 1.5 && today.fontWeight >= 600, `today has a crisp monochrome indicator (${JSON.stringify(today)})`);
     await monthTo(page, 2026, 12);
     await day(page, "2026-12-05").click();
-    const sel = await page.evaluate(() => { const s = getComputedStyle(document.querySelector('.ax-day[data-date="2026-12-05"]'), "::after"); return { shadow: s.boxShadow, bg: s.backgroundColor }; });
-    assert.match(sel.shadow, /inset/); assert.ok(sel.bg && sel.bg !== "rgba(0, 0, 0, 0)");
+    const sel = await page.evaluate(() => {
+      const el = document.querySelector('.ax-day[data-date="2026-12-05"]');
+      const path = document.querySelector(".ax-cal__sel-path");
+      const ps = path ? getComputedStyle(path) : null;
+      const d = path?.getAttribute("d") ?? "";
+      return {
+        edges: [el.hasAttribute("data-edge-top"), el.hasAttribute("data-edge-right"), el.hasAttribute("data-edge-bottom"), el.hasAttribute("data-edge-left")],
+        d,
+        subpaths: (d.match(/M/g) || []).length,
+        closed: (d.match(/Z/g) || []).length,
+        fill: ps?.fill,
+        stroke: ps?.stroke,
+        strokeWidth: ps?.strokeWidth,
+      };
+    });
+    assert.deepEqual(sel.edges, [true, true, true, true], "single selected day closes all 4 outer edges");
+    assert.equal(sel.subpaths, 1, "single selected day renders as 1 closed polygon subpath");
+    assert.equal(sel.closed, 1, "single selected day path is closed with Z");
+    assert.ok(parseFloat(sel.strokeWidth) >= 1, `selected polygon renders outer perimeter stroke (${sel.strokeWidth})`);
+    assert.ok(sel.fill && sel.fill !== "none" && sel.fill !== "rgba(0, 0, 0, 0)");
+    assert.ok(sel.stroke && sel.stroke !== "none" && sel.stroke !== "rgba(0, 0, 0, 0)");
+
+    // Multi-week step shape (Thu 10 Dec .. Thu 17 Dec) must fuse into ONE single closed polygon loop
+    await dragDays(page, "2026-12-10", "2026-12-17");
+    const stepPoly = await page.evaluate(() => {
+      const d = document.querySelector(".ax-cal__sel-path")?.getAttribute("d") ?? "";
+      return { subpaths: (d.match(/M/g) || []).length, closed: (d.match(/Z/g) || []).length, arcs: (d.match(/A/g) || []).length };
+    });
+    assert.equal(stepPoly.subpaths, 1, "2-week step range fuses into 1 single polygon loop");
+    assert.equal(stepPoly.closed, 1, "2-week step range polygon is closed");
+    assert.equal(stepPoly.arcs, 8, "2-week step polygon rounds all 6 convex and 2 concave corners smoothly");
+
+    // Full month with leading & trailing blanks (Tue 1 Dec .. Thu 31 Dec) must also fuse into ONE single closed loop
+    await dragDays(page, "2026-12-01", "2026-12-31");
+    const monthPoly = await page.evaluate(() => {
+      const d = document.querySelector(".ax-cal__sel-path")?.getAttribute("d") ?? "";
+      return { subpaths: (d.match(/M/g) || []).length, closed: (d.match(/Z/g) || []).length };
+    });
+    assert.equal(monthPoly.subpaths, 1, "full month selection fuses into 1 single closed polygon loop");
+    assert.equal(monthPoly.closed, 1);
     await context.close();
+  });
+
+  test("format indicators and numerals stay strictly inside the inset selection highlight across viewports, 6-week months, and large font sizes", async () => {
+    const busyFiles = {
+      "books.journal": [
+        ...Array.from({ length: 12 }, (_, i) => `2026-12-01 Txn ${i}\n  expenses:food  10\n  assets:cash`),
+        ...Array.from({ length: 4 }, (_, i) => `2026-12-05 Txn ${i}\n  expenses:food  10\n  assets:cash`),
+        ...Array.from({ length: 11 }, (_, i) => `2026-12-31 Txn ${i}\n  expenses:food  10\n  assets:cash`),
+        "2026-08-01 AugStart\n  expenses:food  10\n  assets:cash",
+        "2026-08-31 AugEnd\n  expenses:food  10\n  assets:cash",
+      ].join("\n\n") + "\n",
+      "work.timeclock": [
+        ...Array.from({ length: 4 }, (_, i) => `i 2026-12-01 0${i + 1}:00:00 work:dev\no 2026-12-01 0${i + 1}:30:00`),
+        ...Array.from({ length: 2 }, (_, i) => `i 2026-12-05 0${i + 1}:00:00 work:dev\no 2026-12-05 0${i + 1}:30:00`),
+        ...Array.from({ length: 7 }, (_, i) => `i 2026-12-31 0${i + 1}:00:00 work:dev\no 2026-12-31 0${i + 1}:30:00`),
+        "i 2026-08-01 09:00:00 work:dev\no 2026-08-01 10:00:00",
+        "i 2026-08-31 09:00:00 work:dev\no 2026-08-31 10:00:00",
+      ].join("\n") + "\n",
+      "habits.timedot": [
+        "2026-12-01", ...Array.from({ length: 9 }, (_, i) => `task:a${i}  1`), "",
+        "2026-12-05", "work:dev  2", "home:chores  1", "",
+        "2026-12-31", ...Array.from({ length: 14 }, (_, i) => `task:e${i}  1`), "",
+        "2026-08-01", "work:dev  2", "home:read  1", "",
+        "2026-08-31", "work:dev  2", "home:read  1", "",
+      ].join("\n"),
+    };
+    const cases = [
+      { width: 1400, height: 860, fontPx: 14 },
+      { width: 1440, height: 900, fontPx: 24 },
+      { width: 1280, height: 600, fontPx: 14 },
+      { width: 390, height: 844, fontPx: 14 },
+      { width: 320, height: 640, fontPx: 14 },
+    ];
+    for (const c of cases) {
+      const { page, context } = await openApp(browser, srv.url, {
+        viewport: { width: c.width, height: c.height },
+        touch: c.width < 500,
+        files: busyFiles,
+      });
+      if (c.fontPx !== 14) {
+        await page.evaluate((px) => document.documentElement.style.setProperty("--base-font-size", `${px}px`), c.fontPx);
+      }
+      await openActivity(page);
+      for (const [y, m, from, to] of [[2026, 12, "2026-12-01", "2026-12-31"], [2026, 8, "2026-08-01", "2026-08-01"]]) {
+        await monthTo(page, y, m);
+        if (from === to) await day(page, from).click();
+        else await dragDays(page, from, to);
+        const issues = await page.evaluate(() => {
+          const grid = document.querySelector(".ax-cal__grid").getBoundingClientRect();
+          const compact = grid.width < 440;
+          const innerStroke = (compact ? 1.5 : 2.25) + 0.8;
+          const out = [];
+          for (const d of document.querySelectorAll(".ax-day[data-sel='1']")) {
+            const dr = d.getBoundingClientRect();
+            if (dr.bottom > grid.bottom + 0.5 || dr.top < grid.top - 0.5) {
+              out.push(`${d.dataset.date}: cell overflows grid (${dr.bottom} > ${grid.bottom})`);
+            }
+            const num = d.querySelector(".ax-day__num > span")?.getBoundingClientRect();
+            const fmtWrap = d.querySelector(".ax-day__fmts")?.getBoundingClientRect();
+            if (num && fmtWrap && num.bottom > fmtWrap.top + 0.5) {
+              out.push(`${d.dataset.date}: numeral overlaps counts`);
+            }
+            for (const f of d.querySelectorAll(".ax-fmt")) {
+              const fr = f.getBoundingClientRect();
+              if (d.hasAttribute("data-edge-left") && fr.left - dr.left < innerStroke + 1) out.push(`${d.dataset.date}: left bounds (${(fr.left - dr.left).toFixed(1)})`);
+              if (d.hasAttribute("data-edge-right") && dr.right - fr.right < innerStroke + 1) out.push(`${d.dataset.date}: right bounds (${(dr.right - fr.right).toFixed(1)})`);
+              if (d.hasAttribute("data-edge-bottom") && dr.bottom - fr.bottom < innerStroke + 1) out.push(`${d.dataset.date}: bottom bounds (${(dr.bottom - fr.bottom).toFixed(1)})`);
+            }
+          }
+          return out;
+        });
+        assert.deepEqual(issues, [], `${c.width}x${c.height} @ ${c.fontPx}px (${y}-${m})`);
+      }
+      await context.close();
+    }
   });
 
   test("the calendar footer shows format filter toggles for Journal, Timeclock and Timedot", async () => {
@@ -176,6 +294,88 @@ describe("month navigation", () => {
     await monthTo(page, 2026, 1); await page.click('[data-act="prev"]'); assert.equal(await title(), "December 2025");
     await page.click('[data-act="today"]');
     assert.equal(await title(), new Date().toLocaleDateString("en-GB", { month: "long", year: "numeric" }));
+    await context.close();
+  });
+
+  test("mouse wheel and trackpad scroll navigate months smoothly, coalesce momentum, and never alter or break date selection", async () => {
+    const { page, context } = await fresh({ viewport: { width: 1400, height: 860 } });
+    const title = () => page.textContent('[data-slot="cal-title"]');
+    assert.equal(await title(), "December 2026");
+
+    // Select a multi-day range first and verify wheel month-switching preserves it untouched
+    await dragDays(page, "2026-12-05", "2026-12-12");
+    assert.deepEqual(await range(page), { from: "2026-12-05", to: "2026-12-12", marked: isoRange("2026-12-05", "2026-12-12") });
+
+    const p = await center(page, "2026-12-10");
+    await page.mouse.move(p.x, p.y);
+
+    // Vertical wheel down -> next month; vertical wheel up -> previous month
+    await page.mouse.wheel(0, 100);
+    assert.equal(await title(), "January 2027");
+    assert.deepEqual(await range(page), { from: "2026-12-05", to: "2026-12-12", marked: [] }, "range stays intact while viewing another month");
+
+    await page.waitForTimeout(110);
+    await page.mouse.wheel(0, -100);
+    assert.equal(await title(), "December 2026");
+    assert.deepEqual(await range(page), { from: "2026-12-05", to: "2026-12-12", marked: isoRange("2026-12-05", "2026-12-12") }, "returning to December restores the exact highlight");
+
+    // Horizontal trackpad/wheel scroll (right = next month, left = previous month)
+    await page.waitForTimeout(160);
+    await page.mouse.wheel(100, 0);
+    assert.equal(await title(), "January 2027");
+    await page.waitForTimeout(110);
+    await page.mouse.wheel(-100, 0);
+    assert.equal(await title(), "December 2026");
+
+    // Decaying trackpad momentum burst must coalesce into ONE single month step, not jump half a year
+    await page.waitForTimeout(180);
+    await page.evaluate(() => {
+      const g = document.querySelector('[data-slot="grid"]');
+      for (const dy of [12, 28, 42, 36, 28, 22, 16, 11, 7, 4, 2]) {
+        g.dispatchEvent(new WheelEvent("wheel", { deltaY: dy, deltaMode: 0, bubbles: true, cancelable: true }));
+      }
+    });
+    assert.equal(await title(), "January 2027", "decaying trackpad inertia steps only 1 month");
+
+    // Ctrl+Wheel (browser zoom) and open month picker must NOT trigger month changes
+    await page.evaluate(() => {
+      document.querySelector('[data-slot="grid"]').dispatchEvent(
+        new WheelEvent("wheel", { deltaY: 120, ctrlKey: true, bubbles: true, cancelable: true })
+      );
+    });
+    assert.equal(await title(), "January 2027", "Ctrl+Wheel zoom is ignored");
+
+    await page.click('[data-act="picker"]');
+    await page.mouse.wheel(0, 120);
+    assert.equal(await title(), "January 2027", "open month picker ignores grid wheel");
+    await page.keyboard.press("Escape");
+
+    // Return to December, click an anchor, wheel forward to January, and Shift-click to extend across months
+    await page.waitForTimeout(160);
+    await page.mouse.move(p.x, p.y);
+    await page.mouse.wheel(0, -100);
+    assert.equal(await title(), "December 2026");
+    await day(page, "2026-12-29").click();
+    await page.waitForTimeout(160);
+    const p29 = await center(page, "2026-12-29");
+    await page.mouse.move(p29.x, p29.y);
+    await page.mouse.wheel(0, 100);
+    assert.equal(await title(), "January 2027");
+    await day(page, "2027-01-03").click({ modifiers: ["Shift"] });
+    assert.deepEqual(await range(page), { from: "2026-12-29", to: "2027-01-03", marked: isoRange("2027-01-01", "2027-01-03") });
+
+    // Accidental wheel bump mid-drag must NEVER switch months or corrupt the drag selection
+    await page.waitForTimeout(160);
+    const pJan1 = await center(page, "2027-01-01");
+    await page.mouse.move(pJan1.x, pJan1.y);
+    await page.mouse.wheel(0, -100);
+    assert.equal(await title(), "December 2026");
+    await dragDays(page, "2026-12-10", "2026-12-15", { release: false });
+    await page.mouse.wheel(0, 120);
+    assert.equal(await title(), "December 2026", "wheel during active drag does not switch months");
+    await page.mouse.up();
+    assert.deepEqual(await range(page), { from: "2026-12-10", to: "2026-12-15", marked: isoRange("2026-12-10", "2026-12-15") });
+
     await context.close();
   });
 
@@ -419,7 +619,7 @@ describe("selection and the Filters From/To", () => {
     assert.equal(await page.locator('[data-slot="chips"]').isHidden(), true);
     await page.click(".ax-meta");                                              // a click elsewhere closes the menu, which overlays the page
     await page.locator('[data-form="filters"]').waitFor({ state: "hidden" });
-    await day(page, "2026-12-05").click(); await page.click('[data-slot="chips"] .tv-fchip button');
+    await day(page, "2026-12-05").click(); await page.click('[data-slot="chips"] .chip button');
     assert.deepEqual(await range(page), { from: "", to: "", marked: [] });
     await context.close();
   });

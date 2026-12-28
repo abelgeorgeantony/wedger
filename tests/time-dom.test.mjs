@@ -288,7 +288,8 @@ if (!jsdom) {
     const menubar = document.createElement("div"); menubar.innerHTML = html(`assets/special/${kind}-menu.html`);
     document.body.append(menubar, root);
     const { mount } = await import(REPO + `assets/special/${kind}.js`);
-    const view = { uri: `file:${name}`, setDirty() {} };
+    rec.dirty = [];
+    const view = { uri: `file:${name}`, setDirty(d) { rec.dirty.push(!!d); } };
     const ctl = mount({ root, view, host, menubar: menubar.firstElementChild });
     ctl.onShow();
     await flush();
@@ -486,13 +487,14 @@ if (!jsdom) {
     await V.setField("filters", "project", "work");
     assert.match(q("[data-slot=sel-note]").textContent, /hidden by filters, not deleted/);
     const hidden = Number(/(\d+) hidden/.exec(q("[data-slot=sel-note]").textContent)[1]);
+    const writesBeforeDelete = V.rec.writes.length;
     await V.act("delete-selected");
     assert.match(V.rec.confirms.at(-1).message, new RegExp(`${hidden} other selected (entry is|entries are) hidden by filters and will NOT be deleted`));
     const text = V.store.get("a.timedot").content;
     assert.ok(text.includes("home:read") && text.includes("talk"), "the hidden selected entries survived (home:read and talk are not in the work project)");
     assert.equal(text.includes("work:code"), false); assert.equal(text.includes("work:mail"), false);
     assert.ok(/2026-11-23 Mon/.test(text) && /2026-11-25 Wed/.test(text), "day headings survive");
-    assert.equal(V.rec.writes.length, 1, "one save for the bulk deletion");
+    assert.equal(V.rec.writes.length - writesBeforeDelete, 1, "one save for the bulk deletion");
     t.diagnostic('timedot: bulk delete is source-preserving; hidden selected entries and headings survive; one save');
 
     // reports (hledger pipeline)
@@ -562,5 +564,131 @@ if (!jsdom) {
     const el = fileIconEl(parseUri(fileUri("week.timeclock")).path, { className: "tab__icon" });
     assert.ok(el.classList.contains("tab__icon") && el.classList.contains("file-icon--timeclock") && el.tagName === "SPAN");
     t.diagnostic("tab icon wiring");
+  });
+
+  test("timeclock & timedot: revealLine supports both raw line spans and rendered rows", async (t) => {
+    const TC = await mountViewer("timeclock", TIMECLOCK);
+    t.after(() => TC.ctl.dispose());
+    assert.equal(typeof TC.ctl.revealLine, "function", "timeclock exposes revealLine");
+    const rawRes = await TC.ctl.revealLine({ line: 3, endLine: 4, raw: true });
+    assert.equal(rawRes.ok, true);
+    assert.equal(rawRes.raw, true);
+    assert.equal(TC.q("[data-pane=raw]").hidden, false, "raw: true switches timeclock to Raw pane");
+
+    const renRes = await TC.ctl.revealLine({ line: 3, endLine: 4, raw: false });
+    assert.equal(renRes.ok, true);
+    assert.equal(TC.q("[data-pane=rendered]").hidden, false, "raw: false switches timeclock to Rendered pane");
+
+    const TD = await mountViewer("timedot", TIMEDOT);
+    t.after(() => TD.ctl.dispose());
+    assert.equal(typeof TD.ctl.revealLine, "function", "timedot exposes revealLine");
+    const tdRaw = await TD.ctl.revealLine({ line: 2, endLine: 3, raw: true });
+    assert.equal(tdRaw.ok, true);
+    assert.equal(tdRaw.raw, true);
+    assert.equal(TD.q("[data-pane=raw]").hidden, false, "raw: true switches timedot to Raw pane");
+
+    // Line 1 is a timedot day heading line (which hledger uses as sourceSpan.startLine for day transactions)
+    const tdDay = await TD.ctl.revealLine({ line: 1, endLine: 4, raw: false });
+    assert.equal(tdDay.ok, true);
+    assert.equal(TD.q("[data-pane=rendered]").hidden, false, "raw: false reveals timedot day heading in Rendered pane");
+  });
+
+  test("timeclock & timedot: structured actions persist immediately with autoSave off while raw typing stays dirty", async (t) => {
+    const TC = await mountViewer("timeclock", TIMECLOCK);
+    t.after(() => TC.ctl.dispose());
+    const writes0 = TC.rec.writes.length;
+    await TC.act("add-session");
+    let [, o] = TC.rec.dialogs.at(-1);
+    assert.equal(await o.params.submit({ account: "proj:new", description: "task", start: { date: "2026-11-26", time: "09:00:00" }, end: { date: "2026-11-26", time: "10:00:00" } }), null);
+    assert.equal(TC.rec.writes.length, writes0 + 1, "timeclock addSession writes immediately with autoSave off");
+    assert.ok(TC.store.get("a.timeclock").content.includes("proj:new"), "storage reflects new session immediately");
+    assert.equal(TC.rec.dirty.at(-1), false, "tab is clean after structured save");
+
+    // Raw typing with autoSave off remains dirty without writing
+    const writesBeforeRaw = TC.rec.writes.length;
+    TC.q("[data-slot=text]").value = `${TC.ctl.getText()}\n; unsaved comment`;
+    fire(TC.q("[data-slot=text]"), "input");
+    assert.equal(TC.rec.writes.length, writesBeforeRaw, "raw typing does not write with autoSave off");
+    assert.equal(TC.rec.dirty.at(-1), true, "raw typing marks tab dirty");
+
+    const TD = await mountViewer("timedot", TIMEDOT);
+    t.after(() => TD.ctl.dispose());
+    const tdWrites0 = TD.rec.writes.length;
+    await TD.act("add-day");
+    [, o] = TD.rec.dialogs.at(-1);
+    assert.equal(await o.params.submit({ date: "2026-11-26", description: "Thu" }), null);
+    assert.equal(TD.rec.writes.length, tdWrites0 + 1, "timedot addDay writes immediately with autoSave off");
+    assert.ok(TD.store.get("a.timedot").content.includes("2026-11-26 Thu"));
+    assert.equal(TD.rec.dirty.at(-1), false);
+  });
+
+  test("sidebar: background sync/file repaints defer during inline rename without detaching or committing partial input", async () => {
+    const { initSidebar } = await import(REPO + "assets/js/shell/sidebar.js");
+    const body = /<body[^>]*>([\s\S]*)<\/body>/.exec(html("index.html"))[1].replace(/<script[\s\S]*?<\/script>/g, "");
+    document.body.innerHTML = body;
+    w.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+
+    let syncStatus = "pending";
+    const fileListeners = [];
+    const syncListeners = [];
+    const renamedCalls = [];
+    const menuItems = [];
+    const host = {
+      files: {
+        list: () => [{ name: "budget.journal" }, { name: "other.journal" }],
+        folders: () => [],
+        exists: (n) => n === "budget.journal" || n === "other.journal",
+        folderExists: () => false,
+        normalize: (raw, ext) => (raw.endsWith(ext) ? raw : `${raw}${ext}`),
+        validateName: () => null,
+        on: (_e, cb) => fileListeners.push(cb),
+      },
+      sync: {
+        loading: false,
+        loadError: null,
+        statusOf: (n) => (n === "other.journal" ? syncStatus : "synced"),
+        errorOf: () => null,
+        on: (_e, cb) => syncListeners.push(cb),
+      },
+      auth: { user: null, on: () => {}, signIn() {} },
+      open() {},
+      notify() {},
+      dialogs: { menu(_anchor, items) { menuItems.push(items); } },
+      actions: {
+        renameTo: async (oldName, dest) => { renamedCalls.push([oldName, dest]); return dest; },
+      },
+      settings: { get: () => null, on: () => {} },
+    };
+
+    initSidebar({ host, editors: { active: null, on: () => {} } });
+    // Trigger inline rename on budget.journal via its row menu
+    const fileItem = document.querySelector('#files-list .sidebar__file[data-name="budget.journal"]');
+    assert.ok(fileItem);
+    const moreBtn = fileItem.querySelector(".sidebar__file-menu");
+    assert.ok(moreBtn);
+    click(moreBtn);
+    const renameItem = menuItems.at(-1).find((i) => i.label === "Rename");
+    renameItem.onSelect();
+    await flush();
+
+    const input = document.querySelector(".sidebar__inline-input");
+    assert.ok(input, "inline rename input is mounted");
+    input.value = "2026-bu";
+    fire(input, "input");
+
+    // Simulate background sync changing other.journal's status (which alters keyOf())
+    syncStatus = "synced";
+    for (const cb of syncListeners) cb();
+    await flush();
+
+    assert.equal(document.querySelector(".sidebar__inline-input"), input, "same input node remains mounted");
+    assert.equal(input.value, "2026-bu", "typed partial name is preserved");
+    assert.equal(renamedCalls.length, 0, "no premature rename was committed");
+
+    // Pressing Escape cancels cleanly and applies deferred repaint
+    input.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await flush();
+    assert.equal(document.querySelector(".sidebar__inline-input"), null, "inline edit closed on Escape");
+    assert.equal(renamedCalls.length, 0, "still no rename after Escape");
   });
 }

@@ -5,12 +5,15 @@
  * consistent with the rest of Wedger and automatically adapts to light/dark themes.
  */
 import { ASSETS, extOf, fileUri, h } from "./core.js";
+import { resolveIncludePath } from "./paths.js";
 
 /* CUSTOMISE FILE ICON PATHS HERE.
  * Every path is relative to the /assets/ directory and is the single source of truth
  * for file-type icons across the sidebar, tabs, Activity and any other view. */
 export const FILE_ICON_PATHS = {
   ".journal": "icons/journal.svg",
+  ".hledger": "icons/journal.svg",
+  ".prices": "icons/journal.svg",
   ".timeclock": "icons/timeclock.svg",
   ".timedot": "icons/timedot.svg",
   ".csv": "icons/csv.svg",
@@ -44,11 +47,18 @@ export function fileIconEl(filename, { className = "" } = {}) {
 /** For tests and tooling: every distinct path the configuration refers to. */
 export const configuredIconPaths = () => [...new Set(Object.values(FILE_ICON_PATHS))];
 
-/** Resolves a filename (possibly prefixed with "./" or "/" from WASM output) against the workspace file store. */
-export function resolveWorkspaceFile(rawName, host) {
-  const s = String(rawName ?? "").trim();
+/**
+ * Resolves a filename or relative include path (possibly prefixed with "./", "../", or "/" from WASM output)
+ * against the workspace file store, optionally relative to `fromFile`.
+ */
+export function resolveWorkspaceFile(rawName, host, { fromFile = "" } = {}) {
+  const s = String(rawName ?? "").trim().replaceAll("\\", "/");
   if (!s || !host?.files?.exists) return null;
   if (host.files.exists(s)) return s;
+  if (fromFile) {
+    const rel = resolveIncludePath(fromFile, s);
+    if (rel.ok && host.files.exists(rel.path)) return rel.path;
+  }
   const clean = s.replace(/^(?:\.\/|\/)+/, "");
   if (clean && clean !== s && host.files.exists(clean)) return clean;
   return null;
@@ -58,9 +68,9 @@ export function resolveWorkspaceFile(rawName, host) {
  * Renders a filename as a clickable button that opens the file when it exists in the workspace,
  * or as plain text (never a dead link) if the file isn't present.
  */
-export function fileLinkEl(rawName, host, { showIcon = false, label = null, className = "", stopPropagation = false } = {}) {
+export function fileLinkEl(rawName, host, { showIcon = false, label = null, className = "", stopPropagation = false, fromFile = "", onOpen = null } = {}) {
   const display = String(label ?? rawName ?? "");
-  const target = resolveWorkspaceFile(rawName, host);
+  const target = resolveWorkspaceFile(rawName, host, { fromFile });
   const iconNode = showIcon ? fileIconEl(target ?? rawName) : null;
   const nameNode = h("span", { class: "file-link__name" }, display);
   if (!target) {
@@ -79,7 +89,8 @@ export function fileLinkEl(rawName, host, { showIcon = false, label = null, clas
         host.notify?.(`“${target}” no longer exists.`, "info");
         return;
       }
-      host.open(fileUri(target));
+      if (typeof onOpen === "function") onOpen(target, e);
+      else host.open(fileUri(target));
     },
   }, iconNode, nameNode);
 }

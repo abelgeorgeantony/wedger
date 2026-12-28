@@ -11,6 +11,7 @@ import { Emitter, h, icon, parseUri, moveItem } from "./core.js";
 import { shortcuts, shortcutAttrs } from "./keyboard-shortcuts.js";
 import { registry, assets } from "./registry.js";
 import { fileIconEl } from "./file-icons.js";
+import { disambiguateTabLabels } from "./paths.js";
 import * as overlays from "./overlays.js";
 import special from "./renderers/special.js";
 import journal from "./renderers/journal.js";
@@ -74,7 +75,7 @@ class EditorService extends Emitter {
 
   get active() { return this.tabs.find((t) => t.id === this.activeId) ?? null; }
 
-  async open(uri, { viewType, params = {}, focus = true } = {}) {
+  async open(uri, { viewType, params = {}, focus = true, autoFocus = true } = {}) {
     const existing = this.tabs.find((t) => t.uri === uri && (!viewType || t.contrib?.viewType === viewType));
     if (existing) {
       if (focus) this.activate(existing.id);
@@ -94,7 +95,7 @@ class EditorService extends Emitter {
     this.tabs.push(tab);
     this.#dom.area.append(tab.panel);
     this.#dom.menuBar.append(tab.menu);
-    if (focus || !this.active) this.activate(id); else this.#sync();
+    if (focus || (autoFocus && !this.active)) this.activate(id); else this.#sync();
     this.#revealActive();
     this.emit("opened", tab);
     tab.ready = this.#mount(tab);                      // reveal() waits on this: a tab found while it is still mounting is not usable yet
@@ -114,6 +115,19 @@ class EditorService extends Emitter {
     this.activate(tab.id);
     try { return (await tab.instance.reveal(locator)) ?? { ok: true }; }
     catch (err) { console.error(`Couldn't reveal a record in ${uri}`, err); return { ok: false, reason: "error", message: err?.message ?? String(err) }; }
+  }
+
+  /** Opens `uri`, waits until its view is mounted, and asks it to reveal a 1-based line range. */
+  async revealLine(uri, { line, endLine = line, raw = true } = {}) {
+    const tab = await this.open(uri, { focus: true });
+    await tab.ready;
+    if (tab.closed || !tab.instance) return { ok: false, reason: "unavailable", message: `Couldn't open ${parseUri(uri).path}.` };
+    this.activate(tab.id);
+    if (typeof tab.instance.revealLine === "function") {
+      try { return (await tab.instance.revealLine({ line, endLine, raw })) ?? { ok: true }; }
+      catch (err) { console.error(`Couldn't reveal line ${line} in ${uri}`, err); return { ok: false, reason: "error", message: err?.message ?? String(err) }; }
+    }
+    return { ok: true };
   }
 
   async #mount(tab) {
@@ -157,6 +171,7 @@ class EditorService extends Emitter {
       params: tab.params,
       container: tab.panel,
       menubar: tab.menu,
+      isActive() { return self.activeId === tab.id; },
       setTitle(title) { tab.title = title; self.#sync(); },
       setDirty(dirty) { if (tab.dirty === !!dirty) return; tab.dirty = !!dirty; self.#sync(); self.emit("dirtychange", { tab, dirty: tab.dirty }); },
       close() { return self.close(tab.id, { force: true }); },
@@ -180,7 +195,7 @@ class EditorService extends Emitter {
     this.emit("activechange", tab);
   }
 
-  async close(id, { force = false } = {}) {
+  async close(id, { force = false, discard = false } = {}) {
     const tab = this.tabs.find((t) => t.id === id);
     if (!tab || tab.closed || tab.closing) return false;
     tab.closing = true;
@@ -195,7 +210,7 @@ class EditorService extends Emitter {
       const curIdx = this.tabs.indexOf(tab);
       if (curIdx < 0 || tab.closed) return false;
       tab.closed = true;
-      try { tab.instance?.dispose?.(); } catch (err) { console.error(err); }
+      try { tab.instance?.dispose?.({ discard }); } catch (err) { console.error(err); }
       tab.panel.remove(); tab.menu.remove();
       this.tabs.splice(curIdx, 1);
       if (this.activeId === id) {
@@ -256,6 +271,20 @@ class EditorService extends Emitter {
     if (tab?.instance?.save) await tab.instance.save();
   }
 
+  /** Saves an open file tab by its workspace path (returns true if saved or not open/dirty, false on failure). */
+  async saveFile(name) {
+    for (const tab of [...this.tabs]) {
+      const p = parseUri(tab.uri);
+      if (p.scheme === "file" && p.path === name && tab.instance?.save) {
+        try {
+          const res = await tab.instance.save();
+          if (res === false) return false;
+        } catch { return false; }
+      }
+    }
+    return true;
+  }
+
   /** Saves every open file tab with unsaved changes (including debounced auto-saves). Returns false if any failed. */
   async saveAllFiles() {
     let ok = true;
@@ -277,14 +306,24 @@ class EditorService extends Emitter {
     }
   }
 
+  /** Returns true if `tab` currently holds an unsaved in-memory buffer (even when auto-save hides the tab dot). */
+  hasUnsavedBuffer(tab) {
+    return Boolean(tab && !tab.closed && (tab.dirty || tab.instance?.isDirty?.() === true));
+  }
+
+  /** Returns true if any open tab currently holds unsaved changes. */
+  hasUnsavedTabs() {
+    return this.tabs.some((t) => this.hasUnsavedBuffer(t));
+  }
+
   /** Returns true if an open tab for `name` currently has unsaved edits. */
   isFileDirty(name) {
-    return this.tabs.some((t) => parseUri(t.uri).scheme === "file" && parseUri(t.uri).path === name && t.dirty);
+    return this.tabs.some((t) => parseUri(t.uri).scheme === "file" && parseUri(t.uri).path === name && this.hasUnsavedBuffer(t));
   }
 
   /** Returns the live unsaved text of an open dirty tab for `name`, or null if none is dirty/available. */
   getUnsavedContent(name) {
-    const tab = this.tabs.find((t) => parseUri(t.uri).scheme === "file" && parseUri(t.uri).path === name && t.dirty);
+    const tab = this.tabs.find((t) => parseUri(t.uri).scheme === "file" && parseUri(t.uri).path === name && this.hasUnsavedBuffer(t));
     const val = tab?.instance?.getText?.();
     return typeof val === "string" ? val : null;
   }
@@ -348,7 +387,12 @@ class EditorService extends Emitter {
     const focused = document.activeElement;
     const focusedTabId = focused && strip.contains(focused) ? focused.closest(".tab")?.id ?? null : null;
     const focusedClose = focusedTabId ? !!focused.closest(".tab__close") : false;
-    strip.replaceChildren(...this.tabs.map((t) => this.#tabEl(t)));
+    const filePaths = this.tabs
+      .map((t) => parseUri(t.uri))
+      .filter((p) => p.scheme === "file")
+      .map((p) => p.path);
+    const labels = disambiguateTabLabels(filePaths);
+    strip.replaceChildren(...this.tabs.map((t) => this.#tabEl(t, labels)));
     this.#paintReorder();
     if (focusedTabId) {
       const el = strip.querySelector(`#${CSS.escape(focusedTabId)}`);
@@ -494,11 +538,13 @@ class EditorService extends Emitter {
     if (r.slot < els.length) els[r.slot].classList.add("tab--drop-before"); else els[els.length - 1]?.classList.add("tab--drop-after");
   }
 
-  #tabEl(tab) {
+  #tabEl(tab, labels = null) {
     const selected = tab.id === this.activeId;
+    const parsed = parseUri(tab.uri);
+    const displayTitle = parsed.scheme === "file" && labels?.has(parsed.path) ? labels.get(parsed.path) : tab.title;
     return h("div", {
       class: "tab", role: "tab", id: `tab-${tab.id}`, tabindex: selected ? "0" : "-1",
-      "aria-selected": String(selected), "aria-controls": `panel-${tab.id}`, title: tab.uri,
+      "aria-selected": String(selected), "aria-controls": `panel-${tab.id}`, title: parsed.scheme === "file" ? parsed.path : tab.uri,
       onclick: (e) => { if (!e.target.closest(".tab__close") && performance.now() > this.#suppressTabClickUntil) this.activate(tab.id); },
       onauxclick: (e) => { if (e.button === 1) { e.preventDefault(); this.close(tab.id); } },
       oncontextmenu: (e) => {
@@ -508,9 +554,9 @@ class EditorService extends Emitter {
       },
     },
       parseUri(tab.uri).scheme === "file" && fileIconEl(parseUri(tab.uri).path, { className: "tab__icon" }),
-      h("span", { class: "tab__title" }, tab.title),
+      h("span", { class: "tab__title" }, displayTitle),
       tab.dirty && h("span", { class: "tab__dirty", role: "img", "aria-label": "Unsaved changes" }, "●"),
-      h("button", { class: "tab__close", type: "button", tabindex: "-1", "aria-label": `Close ${tab.title}`, ...(selected ? shortcutAttrs("closeTab", `Close ${tab.title}`) : {}), onclick: () => this.close(tab.id) }, icon("close")));
+      h("button", { class: "tab__close", type: "button", tabindex: "-1", "aria-label": `Close ${displayTitle}`, ...(selected ? shortcutAttrs("closeTab", `Close ${displayTitle}`) : {}), onclick: () => this.close(tab.id) }, icon("close")));
   }
 }
 

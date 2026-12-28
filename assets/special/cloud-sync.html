@@ -1,13 +1,13 @@
 <style>
   .gs-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.1rem; margin-top: 1rem; }
   .gs-card--warn { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
-  .gs-card--info { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); background: color-mix(in srgb, var(--selected) 35%, var(--surface)); }
-  .gs-card__title { font-family: var(--font-read); font-size: .8rem; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--text-muted); margin-bottom: .8rem; display: flex; align-items: center; gap: .5rem; }
+  .gs-card--info { border-color: var(--border-strong); background: color-mix(in srgb, var(--selected) 35%, var(--surface)); }
+  .gs-card__title { font-family: var(--font-read); font-size: .8rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--text-muted); margin-bottom: .8rem; display: flex; align-items: center; gap: .5rem; }
   .gs-account { display: flex; align-items: center; gap: .9rem; flex-wrap: wrap; }
   .gs-avatar { width: 3rem; height: 3rem; border-radius: 50%; background: var(--selected); display: inline-flex; align-items: center; justify-content: center; font-weight: 600; font-size: 1.2rem; overflow: hidden; flex: none; }
   .gs-avatar img { width: 100%; height: 100%; object-fit: cover; }
   .gs-account__text { flex: 1; min-width: 10rem; }
-  .gs-account__name { font-family: var(--font-read); font-weight: 650; font-size: 1.05rem; display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
+  .gs-account__name { font-family: var(--font-read); font-weight: 600; font-size: 1.05rem; display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
   .gs-account__email { font-family: var(--font-read); color: var(--text-muted); overflow-wrap: anywhere; font-size: .9rem; margin-top: .1rem; }
   .gs-account__actions { display: flex; gap: .45rem; flex-wrap: wrap; }
 
@@ -17,16 +17,8 @@
     font-family: var(--font-read); font-size: .88rem;
   }
   .gs-repo-bar .icon--github { width: .95rem; height: .95rem; color: var(--text-muted); }
-  .gs-repo-link { color: var(--text); font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }
-  .gs-repo-link:hover { color: var(--accent); text-decoration: underline; }
-  .gs-meta-pill {
-    display: inline-flex; align-items: center; gap: .25rem;
-    padding: .1rem .48rem; border-radius: 4px;
-    background: var(--surface-2); border: 1px solid var(--border);
-    font-family: var(--font-raw); font-size: .76rem; color: var(--text-muted);
-  }
-  .gs-commit-link { color: var(--text-muted); text-decoration: none; font-family: var(--font-read); font-size: .8rem; margin-left: auto; }
-  .gs-commit-link:hover { color: var(--accent); text-decoration: underline; }
+  .gs-repo-link { font-weight: 600; overflow-wrap: anywhere; }
+  .gs-commit-link { font-family: var(--font-read); font-size: .8rem; margin-left: auto; }
 
   .gs-status { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
   .gs-status__main { font-family: var(--font-read); font-weight: 600; }
@@ -38,16 +30,10 @@
   .gs-staged__list {
     display: flex; flex-wrap: wrap; gap: .38rem; margin: 0 0 .7rem; padding: 0; list-style: none;
   }
-  .gs-staged__chip {
-    display: inline-flex; align-items: center; gap: .3rem;
-    padding: .16rem .5rem; border-radius: var(--radius-sm);
-    background: var(--surface-2); border: 1px solid var(--border);
-    font-family: var(--font-raw); font-size: .78rem; color: var(--text);
-  }
   .gs-staged__tag { font-weight: 700; font-size: .72rem; }
-  .gs-staged__tag--add { color: var(--ok, #1a7f37); }
-  .gs-staged__tag--edit { color: var(--accent); }
-  .gs-staged__tag--rename { color: var(--accent); }
+  .gs-staged__tag--add { color: var(--ok); }
+  .gs-staged__tag--edit { color: var(--text); }
+  .gs-staged__tag--rename { color: var(--text); }
   .gs-staged__tag--delete { color: var(--danger); }
 
   .gs-commit-row {
@@ -90,8 +76,8 @@
   .gs-diff-table td { padding: .08rem .45rem; white-space: pre-wrap; word-break: break-word; vertical-align: top; }
   .gs-diff-ln { width: 2.5rem; text-align: right; color: var(--text-faint); user-select: none; border-right: 1px solid var(--border); }
   .gs-diff-sig { width: 1.2rem; text-align: center; user-select: none; font-weight: 700; }
-  .gs-diff-row--add { background: color-mix(in srgb, var(--ok, #1a7f37) 13%, transparent); }
-  .gs-diff-row--add .gs-diff-sig { color: var(--ok, #1a7f37); }
+  .gs-diff-row--add { background: color-mix(in srgb, var(--ok) 13%, transparent); }
+  .gs-diff-row--add .gs-diff-sig { color: var(--ok); }
   .gs-diff-row--del { background: color-mix(in srgb, var(--danger) 13%, transparent); }
   .gs-diff-row--del .gs-diff-sig { color: var(--danger); }
   .gs-diff-sep td { background: var(--surface-2); color: var(--text-faint); text-align: center; font-size: .72rem; padding: .2rem; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
@@ -104,8 +90,8 @@
   .gs-files__muted { color: var(--text-muted); font-size: .86rem; }
   .gs-files__err { color: var(--danger); font-size: .85rem; margin-top: .15rem; }
   .gs-note { font-family: var(--font-read); color: var(--text-muted); font-size: .88rem; margin-top: .8rem; line-height: 1.45; }
-  .gs-note a { color: var(--accent); text-decoration: none; }
-  .gs-note a:hover { text-decoration: underline; }
+  .gs-note a { color: var(--text); text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--border-strong); }
+  .gs-note a:hover { text-decoration-color: var(--text); }
   .gs-signedout { text-align: center; padding: 2rem 1rem; }
   .gs-signedout p { font-family: var(--font-read); color: var(--text-muted); max-width: 32rem; margin: .5rem auto 1.15rem; line-height: 1.5; }
 </style>
@@ -137,10 +123,10 @@
 
     <div class="gs-repo-bar" data-slot="gh-repo-bar" hidden>
       <span class="icon icon--github" aria-hidden="true"></span>
-      <a class="gs-repo-link" data-slot="gh-repo-link" target="_blank" rel="noopener noreferrer"></a>
-      <span class="gs-meta-pill" data-slot="gh-branch-pill"></span>
-      <span class="gs-meta-pill" data-slot="gh-folder-pill" hidden></span>
-      <a class="gs-commit-link" data-slot="gh-commit-link" target="_blank" rel="noopener noreferrer" hidden></a>
+      <a class="link gs-repo-link" data-slot="gh-repo-link" target="_blank" rel="noopener noreferrer"></a>
+      <span class="chip chip--mono" data-slot="gh-branch-pill"></span>
+      <span class="chip chip--mono" data-slot="gh-folder-pill" hidden></span>
+      <a class="link gs-commit-link" data-slot="gh-commit-link" target="_blank" rel="noopener noreferrer" hidden></a>
     </div>
   </section>
 
@@ -179,17 +165,6 @@
         <button class="btn btn--primary btn--small" type="button" data-act="restored-commit" data-slot="restored-commit-btn">Commit &amp; push now</button>
         <button class="btn btn--small" type="button" data-act="restored-dismiss">Dismiss</button>
       </div>
-    </div>
-  </section>
-
-  <section class="gs-card gs-card--info" data-slot="subfolders-card" aria-labelledby="gs-subfolders-title" hidden>
-    <h2 class="gs-card__title" id="gs-subfolders-title">Subfolders aren't synced</h2>
-    <div class="gs-status">
-      <div>
-        <div class="gs-status__main">Nested subfolders were skipped in this repository folder</div>
-        <div class="gs-status__sub">Wedger syncs files directly inside the selected folder. If your journals live in a subfolder, point Wedger directly to that folder with Change repository.</div>
-      </div>
-      <button class="btn btn--small" type="button" data-act="reconfigure-gh">Change repository</button>
     </div>
   </section>
 

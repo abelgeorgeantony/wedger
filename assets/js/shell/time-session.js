@@ -19,7 +19,7 @@ const PARSERS = { timeclock: parseTimeclock, timedot: parseTimedot };
 
 export class TimeSession extends Emitter {
   #files; #settings; #getName; #setDirty; #notify;
-  #text; #saved; #parsed = null; #disposed = false;
+  #text; #saved; #parsed = null; #disposed = false; #lastSaveFailed = false;
   #offs = [];
 
   /**
@@ -67,25 +67,56 @@ export class TimeSession extends Emitter {
     return res;
   }
 
+  /**
+   * Applies a structured mutation and persists it immediately (consistent with Journal viewer actions and
+   * time deletes even when `autoSave` is off for raw typing). If saving fails (e.g. storage quota), rolls
+   * back the in-memory mutation so the view stays consistent with storage.
+   */
+  applyAndSave(fn) {
+    const prevText = this.#text;
+    const res = this.apply(fn);
+    if (!res?.ok || res.unchanged) return res;
+    if (!this.save()) {
+      if (this.#text !== prevText) {
+        this.#text = prevText;
+        this.#parsed = null;
+        this.#syncDirty();
+        this.emit("text", { text: this.#text, source: "mutation" });
+      }
+      return { ok: false, saveFailed: true, error: "Couldn't save changes to storage." };
+    }
+    return res;
+  }
+
   #afterChange(source) {
     this.#syncDirty();
     this.emit("text", { text: this.#text, source });
     if (this.#settings.get("autoSave")) this.autosave();
   }
   #syncDirty() {
-    // With auto-save on, "unsaved" lasts under a second, so the tab doesn't flash a dot (or nag on close).
-    this.#setDirty(this.isDirty && !this.#settings.get("autoSave"));
+    // With auto-save on, "unsaved" lasts under a second, so the tab doesn't flash a dot (unless a save failed).
+    this.#setDirty(this.isDirty && (!this.#settings.get("autoSave") || this.#lastSaveFailed));
   }
 
   /** Writes the text to the file store. Returns false (and reports) when it could not be saved. */
   save() {
     this.autosave.cancel();
-    if (!this.isDirty) return true;
+    if (!this.isDirty) {
+      if (this.#lastSaveFailed) { this.#lastSaveFailed = false; this.#syncDirty(); }
+      return true;
+    }
     const name = this.#getName();
     if (!this.#files.exists(name)) return false;
     try { this.#files.write(name, this.#text); }
-    catch (err) { this.#notify(err.message, "error"); this.emit("error", err.message); return false; }
+    catch (err) {
+      this.#lastSaveFailed = true;
+      this.#syncDirty();
+      this.#notify(err.message, "error");
+      this.emit("error", err.message);
+      return false;
+    }
     this.#saved = this.#text;
+    this.#lastSaveFailed = false;
     this.#syncDirty();
     this.emit("saved");
     return true;
@@ -102,6 +133,7 @@ export class TimeSession extends Emitter {
     const f = this.#files.get(this.#getName());
     if (!f) return;
     this.#text = this.#saved = f.content;
+    this.#lastSaveFailed = false;
     this.#parsed = null;
     this.#syncDirty();
     this.emit("text", { text: this.#text, source: "external" });
@@ -114,14 +146,16 @@ export class TimeSession extends Emitter {
     const f = this.#files.get(this.#getName());
     if (f && f.content !== this.#saved && !this.isDirty) {
       this.#text = this.#saved = f.content;
+      this.#lastSaveFailed = false;
       this.#syncDirty();
       this.emit("text", { text: this.#text, source: "external" });
     }
   }
 
-  dispose() {
+  dispose({ discard = false } = {}) {
     if (this.#disposed) return;
-    this.flush();
+    if (discard) this.autosave.cancel();
+    else this.flush();
     this.#disposed = true;
     this.autosave.cancel();
     this.#offs.forEach((off) => off());

@@ -12,9 +12,19 @@ import { createBoundEditor } from "../js/codemirror/bundle.js";
 import { timeKindOf, formatDuration, formatHours, formatDateLabel, plural } from "../js/shell/time-format.js";
 import { planTimeImport } from "../js/shell/time-import.js";
 import { readZip } from "../js/shell/zip.js";
-import { normalizeImportFilename, uniqueImportName } from "../js/shell/import-utils.js";
+import {
+  normalizeImportFilename,
+  normalizeImportPath,
+  detectCommonRootFolder,
+  stripRootFolder,
+  uniqueImportName,
+  preflightBatchPaths,
+} from "../js/shell/import-utils.js";
+import { isJournalExt, SANITIZE_SEGMENT_RE } from "../js/shell/paths.js";
 
 const PREVIEW_LINES = 14;
+const INCLUDE_RE = /^!?include[ \t]/m;
+const sameImportFamily = (a, b) => a === b || (isJournalExt(a) && isJournalExt(b));
 
 /* ----------------------------------------------------------------- CSV peek */
 /** Small CSV reader for the preview table only (hledger does the real parsing). */
@@ -104,6 +114,7 @@ export function mount({ root, view, host }) {
   const ext = () => extOf(source()?.name ?? "");
   const isCsv = () => ext() === ".csv";
   const isRules = () => ext() === ".rules";
+  const isPrices = () => ext() === ".prices";
   const targetExt = () => (isCsv() ? ".journal" : ext());
   const timeKind = () => timeKindOf(source()?.name ?? "");
   const TIME_STATES = ["time-ok", "time-warn", "time-error"];
@@ -118,16 +129,46 @@ export function mount({ root, view, host }) {
   }
   root.querySelectorAll("[data-src]").forEach((b) => b.addEventListener("click", () => setSrc(b.dataset.src)));
 
-  async function pickMany(fileList) {
-    const list = [...(fileList ?? [])].filter(Boolean);
-    if (!list.length) return;
+  /** Reads all files inside dropped DataTransferItems, recursing into folders when supported. */
+  async function collectDroppedFiles(dataTransfer) {
+    const items = [...(dataTransfer?.items ?? [])];
+    const entries = items.map((it) => it.webkitGetAsEntry?.()).filter(Boolean);
+    if (!entries.length) {
+      return { files: [...(dataTransfer?.files ?? [])].map((f) => ({ file: f, relPath: f.webkitRelativePath || f.name })), fromFolder: false };
+    }
+    const out = [];
+    let fromFolder = false;
+    const readEntry = async (entry, prefix = "") => {
+      if (entry.isFile) {
+        const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+        out.push({ file, relPath: prefix ? `${prefix}/${entry.name}` : entry.name });
+      } else if (entry.isDirectory) {
+        fromFolder = true;
+        const reader = entry.createReader();
+        const nextPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
+        for (;;) {
+          const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+          if (!batch.length) break;
+          for (const child of batch) await readEntry(child, nextPrefix);
+        }
+      }
+    };
+    for (const entry of entries) await readEntry(entry, "");
+    return { files: out, fromFolder };
+  }
 
-    // Single non-zip file -> standard rich single-file preview flow.
-    if (list.length === 1 && extOf(list[0].name) !== ".zip") {
-      const file = list[0];
+  async function pickMany(fileList, { fromFolder = false, relPathOf = null } = {}) {
+    const rawList = [...(fileList ?? [])].filter(Boolean);
+    if (!rawList.length) return;
+    const list = rawList.map((entry) => (entry?.file ? entry : { file: entry, relPath: relPathOf ? relPathOf(entry) : (entry.webkitRelativePath || entry.name) }));
+    const hasNested = fromFolder || list.some((x) => x.relPath.includes("/"));
+
+    // Single non-zip flat file -> standard rich single-file preview flow.
+    if (!hasNested && list.length === 1 && extOf(list[0].file.name) !== ".zip") {
+      const file = list[0].file;
       const norm = normalizeImportFilename(file.name);
       if (!norm) {
-        return host.notify("That file type isn't supported. Choose .journal, .hledger, .ledger, .j, .csv, .rules, .timeclock, .timedot, .txt, or .zip.", "error");
+        return host.notify("That file type isn't supported. Choose .journal, .hledger, .ledger, .j, .prices, .csv, .rules, .timeclock, .timedot, .txt, or .zip.", "error");
       }
       let text;
       try { text = await file.text(); } catch { return host.notify("That file couldn't be read.", "error"); }
@@ -139,47 +180,54 @@ export function mount({ root, view, host }) {
       return;
     }
 
-    // Multiple files or a .zip archive -> batch import flow.
+    // Multiple files, a folder, or a .zip archive -> batch import flow preserving folder structure.
     const dec = new TextDecoder("utf-8", { fatal: false });
-    const seen = new Set();
-    const items = [];
+    const rawItems = [];
     const skipped = [];
-    for (const file of list) {
+    for (const { file, relPath } of list) {
       if (extOf(file.name) === ".zip") {
         let entries;
         try { entries = await readZip(await file.arrayBuffer()); }
         catch (err) { return host.notify(err?.message ?? `Couldn't read ${file.name}.`, "error"); }
         for (const entry of entries) {
-          const norm = normalizeImportFilename(entry.name);
-          if (!norm) { skipped.push(entry.name); continue; }
-          const name = uniqueImportName(norm.name, (c) => seen.has(c));
-          seen.add(name);
-          items.push({ name, originalName: entry.name, text: dec.decode(entry.data), size: entry.data.byteLength });
+          const norm = normalizeImportPath(entry.path || entry.name);
+          if (!norm) { skipped.push(entry.path || entry.name); continue; }
+          rawItems.push({ rawName: norm.name, originalName: entry.path || entry.name, text: dec.decode(entry.data), size: entry.data.byteLength });
         }
       } else {
-        const norm = normalizeImportFilename(file.name);
-        if (!norm) { skipped.push(file.name); continue; }
+        const usePath = hasNested ? relPath : file.name;
+        const norm = hasNested ? normalizeImportPath(usePath) : normalizeImportFilename(usePath);
+        if (!norm) { skipped.push(usePath); continue; }
         let text;
-        try { text = await file.text(); } catch { skipped.push(file.name); continue; }
-        const name = uniqueImportName(norm.name, (c) => seen.has(c));
-        seen.add(name);
-        items.push({ name, originalName: file.name, text, size: file.size });
+        try { text = await file.text(); } catch { skipped.push(usePath); continue; }
+        rawItems.push({ rawName: norm.name, originalName: usePath, text, size: file.size });
       }
     }
-    if (!items.length) {
-      return host.notify("No supported files were found. Choose .journal, .hledger, .ledger, .csv, .rules, .timeclock, .timedot, .txt, or .zip.", "error");
+    if (!rawItems.length) {
+      return host.notify("No supported files were found. Choose .journal, .hledger, .ledger, .prices, .csv, .rules, .timeclock, .timedot, .txt, or .zip.", "error");
     }
+    const commonRoot = detectCommonRootFolder(rawItems.map((x) => x.rawName));
+    const stripDefault = !!commonRoot && fromFolder;
     st.picked = null;
-    const label = list.length === 1 ? list[0].name : `${list.length} files selected`;
-    const totalSize = items.reduce((n, f) => n + f.size, 0);
-    st.batch = { label, items, skipped, totalSize };
+    const label = fromFolder && commonRoot
+      ? `${commonRoot}/`
+      : list.length === 1 ? list[0].file.name : `${list.length} files selected`;
+    const totalSize = rawItems.reduce((n, f) => n + f.size, 0);
+    st.batch = { label, rawItems, commonRoot, stripRoot: stripDefault, skipped, totalSize };
+    if (el.stripRoot) el.stripRoot.checked = stripDefault;
     onSourceChanged();
   }
   el.file.addEventListener("change", () => { pickMany(el.file.files); el.file.value = ""; });
+  el.folder?.addEventListener("change", () => { pickMany(el.folder.files, { fromFolder: true }); el.folder.value = ""; });
   const dz = slot("dropzone");
   dz.addEventListener("dragover", (e) => { e.preventDefault(); dz.classList.add("is-over"); });
   dz.addEventListener("dragleave", () => dz.classList.remove("is-over"));
-  dz.addEventListener("drop", (e) => { e.preventDefault(); dz.classList.remove("is-over"); pickMany(e.dataTransfer.files); });
+  dz.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    dz.classList.remove("is-over");
+    const dropped = await collectDroppedFiles(e.dataTransfer);
+    pickMany(dropped.files, { fromFolder: dropped.fromFolder });
+  });
   el.pasteText.addEventListener("input", onSourceChanged);
   el.pasteType.addEventListener("change", onSourceChanged);
   root.addEventListener("click", async (e) => {
@@ -197,7 +245,7 @@ export function mount({ root, view, host }) {
   /* ---------- rules ---------- */
   function rulesNameFor(src) {
     const raw = src && st.src === "file" ? src.name : "imported.csv";
-    const clean = raw.replace(/[<>:"/\\|?*'&\x00-\x1f]/g, "_").replace(/^\.+/, "") || "imported.csv";
+    const clean = raw.replace(SANITIZE_SEGMENT_RE, "_").replace(/^\.+/, "") || "imported.csv";
     const suffix = ".rules";
     return `${clean.slice(0, 100 - suffix.length)}${suffix}`;
   }
@@ -236,9 +284,9 @@ export function mount({ root, view, host }) {
 
   /* ---------- destination ---------- */
   function renderTargets() {
-    // Exactly the same type: time logs are never added to (or replacing) a journal, and timeclock never meets timedot.
+    // Compatible types only: .journal and .hledger share the journal family; timeclock never meets timedot or journal.
     const wantExt = targetExt() || ".journal";
-    const options = host.files.list().filter((f) => extOf(f.name) === wantExt).map((f) => f.name);
+    const options = host.files.list().filter((f) => sameImportFamily(extOf(f.name), wantExt)).map((f) => f.name);
     for (const sel of [el.target, el.replaceTarget]) {
       const keep = sel.value;
       if (options.length) {
@@ -251,17 +299,32 @@ export function mount({ root, view, host }) {
       }
     }
   }
+  const needsPathReplan = () => isJournalExt(ext()) && INCLUDE_RE.test(source()?.text ?? "");
+  function previewFilePath() {
+    const dest = form.elements.dest.value;
+    if (dest === "append") return el.target.value || "";
+    if (dest === "replace") return el.replaceTarget.value || "";
+    const raw = el.newName.value.trim() || el.newName.placeholder || "";
+    return raw ? host.files.normalize(raw, targetExt() || ".journal") : "";
+  }
   function showDest() {
     const dest = form.elements.dest.value;
     root.querySelectorAll("[data-for]").forEach((f) => { f.hidden = f.dataset.for !== dest; });
     updateSubmit();
   }
-  form.querySelectorAll('[name="dest"]').forEach((r) => r.addEventListener("change", () => { showDest(); if (timeKind()) replan(); }));
+  form.querySelectorAll('[name="dest"]').forEach((r) => r.addEventListener("change", () => { showDest(); if (timeKind() || needsPathReplan()) replan(); }));
   form.querySelectorAll('[name="batchPolicy"]').forEach((r) => r.addEventListener("change", () => { if (isBatch()) setPreview({ state: "batch" }); }));
-  el.target.addEventListener("change", () => { if (timeKind()) replan(); });
+  el.stripRoot?.addEventListener("change", () => {
+    if (st.batch) {
+      st.batch.stripRoot = !!el.stripRoot.checked;
+      setPreview({ state: "batch" });
+    }
+  });
+  el.target.addEventListener("change", () => { if (timeKind() || needsPathReplan()) replan(); });
+  el.replaceTarget.addEventListener("change", () => { if (needsPathReplan()) replan(); });
   const destError = (msg) => { const p = slot("dest-error"); p.textContent = msg ?? ""; p.hidden = !msg; };
   const batchError = (msg) => { const p = slot("batch-error"); if (p) { p.textContent = msg ?? ""; p.hidden = !msg; } };
-  el.newName.addEventListener("input", () => destError(null));
+  el.newName.addEventListener("input", () => { destError(null); if (needsPathReplan()) replan(); });
 
   /* ---------- preview ---------- */
   const PILLS = {
@@ -317,13 +380,26 @@ export function mount({ root, view, host }) {
     h("thead", {}, h("tr", {}, ...peek.header.map((c) => h("th", { scope: "col" }, c)))),
     h("tbody", {}, ...peek.rows.map((r) => h("tr", {}, ...peek.header.map((_, i) => h("td", {}, r[i] ?? "")))))));
 
+  function resolvedBatchItems() {
+    if (!st.batch) return [];
+    const strip = st.batch.stripRoot && st.batch.commonRoot ? st.batch.commonRoot : null;
+    const seen = new Set();
+    return st.batch.rawItems.map((item) => {
+      const baseName = strip ? stripRootFolder(item.rawName, strip) : item.rawName;
+      const name = uniqueImportName(baseName, (c) => seen.has(c));
+      seen.add(name);
+      return { ...item, name };
+    });
+  }
+
   function batchPlan() {
-    if (!st.batch) return { toWrite: [], skippedExisting: 0, skippedUnsupported: [] };
+    if (!st.batch) return { items: [], toWrite: [], skippedExisting: 0, skippedUnsupported: [] };
+    const items = resolvedBatchItems();
     const policy = form.elements.batchPolicy?.value ?? "skip";
     const taken = new Set(host.files.list().map((f) => f.name));
     const toWrite = [];
     let skippedExisting = 0;
-    for (const item of st.batch.items) {
+    for (const item of items) {
       const exists = host.files.exists(item.name);
       if (exists && policy === "skip") { skippedExisting++; continue; }
       if (exists && policy === "rename") {
@@ -337,7 +413,7 @@ export function mount({ root, view, host }) {
         toWrite.push({ ...item, finalName: item.name, action: "create" });
       }
     }
-    return { toWrite, skippedExisting, skippedUnsupported: st.batch.skipped };
+    return { items, toWrite, skippedExisting, skippedUnsupported: st.batch.skipped };
   }
 
   function setPreview(p) {
@@ -345,13 +421,15 @@ export function mount({ root, view, host }) {
     const [label, tone] = PILLS[p.state];
     const pill = slot("pill");
     if (p.state === "batch" && st.batch) {
-      const n = st.batch.items.length;
+      const n = st.batch.rawItems.length;
       pill.textContent = `${n} ${n === 1 ? "file" : "files"}`;
     } else {
       pill.textContent = p.state === "ok" && p.count != null ? `${p.count} ${p.count === 1 ? "transaction" : "transactions"}` : label;
       if (TIME_STATES.includes(p.state)) pill.textContent = label;
     }
-    pill.className = `pill${tone ? ` pill--${tone}` : ""}`;
+    pill.className = "chip";
+    if (tone) pill.dataset.tone = tone;
+    else delete pill.dataset.tone;
     const box = slot("preview");
     box.replaceChildren();
     if (p.state === "empty") box.append(h("p", { class: "imp-preview__empty" }, "Choose a file or paste some text and a preview will appear here."));
@@ -359,11 +437,11 @@ export function mount({ root, view, host }) {
       const bp = batchPlan();
       const policy = form.elements.batchPolicy?.value ?? "skip";
       box.append(
-        h("div", { class: "imp-preview__label" }, `Files to import · ${st.batch.items.length}`),
+        h("div", { class: "imp-preview__label" }, `Files to import · ${bp.items.length}`),
         h("div", { class: "imp-table-wrap", tabindex: "0" },
           h("table", { class: "imp-table" },
             h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "File"), h("th", { scope: "col" }, "Size"), h("th", { scope: "col" }, "Status"))),
-            h("tbody", {}, ...st.batch.items.map((item) => {
+            h("tbody", {}, ...bp.items.map((item) => {
               const exists = host.files.exists(item.name);
               const status = !exists ? "New" : policy === "skip" ? "Skip (exists)" : policy === "rename" ? "Keep both" : "Overwrite";
               return h("tr", {},
@@ -397,19 +475,22 @@ export function mount({ root, view, host }) {
     const src = source();
     if (!src) return setPreview({ state: "empty" });
     const e = extOf(src.name);
-    if (e === ".rules") return setPreview({ state: "ok", text: src.text });
+    if (e === ".rules" || e === ".prices") return setPreview({ state: "ok", text: src.text });
     const kind = timeKindOf(src.name);
     if (kind) return setPreview(timePreview(src, kind));
     const table = e === ".csv" ? peekCsv(src.text) : null;
     if (e === ".csv") {
-      slot("columns").replaceChildren(...table.header.map((c) => h("span", { class: "chip" }, c || "(blank)")));
+      slot("columns").replaceChildren(...table.header.map((c) => h("span", { class: "chip chip--mono" }, c || "(blank)")));
       if (!el.rules.value.trim()) return setPreview({ state: "needs-rules", table });
     }
 
     setPreview({ state: "loading", table });
     try { await host.engine.whenReady(); }
-    catch (err) { if (mine === seq) setPreview({ state: "engine-error", table, text: e === ".journal" ? src.text : null, message: err.message }); return; }
-    const res = e === ".csv" ? await host.engine.convertCsv(src.text, el.rules.value) : await host.engine.inspectJournal(src.text);
+    catch (err) { if (mine === seq) setPreview({ state: "engine-error", table, text: isJournalExt(src.name) ? src.text : null, message: err.message }); return; }
+    const filePath = e === ".csv" ? "" : previewFilePath();
+    const res = e === ".csv"
+      ? await host.engine.convertCsv(src.text, el.rules.value)
+      : await host.engine.inspectJournal(src.text, { filePath });
     if (mine !== seq) return;
     if (!res.ok) return setPreview({ state: "error", table, message: res.error });
     setPreview({ state: "ok", table, count: res.count, text: e === ".csv" ? res.text : src.text });
@@ -437,14 +518,23 @@ export function mount({ root, view, host }) {
     destError(null);
     batchError(null);
     const hasFileSelection = st.src === "file" && (st.picked || st.batch);
-    slot("dropzone").hidden = !!hasFileSelection;
+    const dzWrap = slot("dropzone-wrap") ?? slot("dropzone");
+    dzWrap.hidden = !!hasFileSelection;
     slot("file-card").hidden = !hasFileSelection;
     if (st.src === "file" && st.batch) {
       slot("file-name").textContent = st.batch.label;
-      slot("file-meta").textContent = `${st.batch.items.length} ${st.batch.items.length === 1 ? "file" : "files"} · ${formatBytes(st.batch.totalSize)}`;
+      slot("file-meta").textContent = `${st.batch.rawItems.length} ${st.batch.rawItems.length === 1 ? "file" : "files"} · ${formatBytes(st.batch.totalSize)}`;
+      const stripWrap = slot("strip-root-wrap");
+      if (stripWrap) {
+        stripWrap.hidden = !st.batch.commonRoot;
+        if (st.batch.commonRoot) {
+          slot("strip-root-label").textContent = `Strip outer folder “${st.batch.commonRoot}/”`;
+        }
+      }
     } else if (st.src === "file" && st.picked) {
       slot("file-name").textContent = st.picked.renamed ? `${st.picked.originalName} → ${st.picked.name}` : st.picked.name;
       slot("file-meta").textContent = `${formatBytes(st.picked.size)} · ${st.picked.text.split(/\r\n|\n|\r/).length} lines`;
+      if (slot("strip-root-wrap")) slot("strip-root-wrap").hidden = true;
     }
     slot("rules-step").hidden = batch || !isCsv();
     if (slot("dest-step")) slot("dest-step").hidden = batch;
@@ -481,6 +571,7 @@ export function mount({ root, view, host }) {
     slot("summary").textContent = !src ? "" : time
       ? (p.state === "time-error" ? "Has errors — tick the box above to import it as it is." : p.plan.kind === "timeclock" ? `${stats.completed} completed ${plural(stats.completed, "session")}${stats.running ? ` and ${stats.running} running` : ""} will be imported.` : `${stats.postings} ${entries(stats.postings)} on ${stats.days} ${plural(stats.days, "day")} will be imported.`)
       : p.state === "ok" && isRules() ? "CSV rules file ready to import."
+      : p.state === "ok" && isPrices() ? "Prices file ready to import."
       : p.state === "ok" && p.count != null ? `${p.count} ${p.count === 1 ? "transaction" : "transactions"} will be imported.` : p.state === "error" ? "Fix the problem above to import." : "";
   }
 
@@ -494,11 +585,23 @@ export function mount({ root, view, host }) {
     if (isBatch()) {
       const bp = batchPlan();
       if (!bp.toWrite.length) return;
+      const preflight = preflightBatchPaths(
+        bp.toWrite.map((x) => ({ name: x.finalName, overwrite: x.action === "overwrite" })),
+        host.files.list().map((f) => f.name),
+      );
+      if (!preflight.ok) {
+        batchError(preflight.errors[0].error);
+        return;
+      }
       const overwrites = bp.toWrite.filter((x) => x.action === "overwrite");
       if (overwrites.length) {
+        const dirtyOverwrites = overwrites.filter((x) => host.isFileDirty?.(x.finalName));
+        const dirtyNote = dirtyOverwrites.length
+          ? ` Unsaved edits in open ${dirtyOverwrites.length === 1 ? "tab" : "tabs"} (${dirtyOverwrites.slice(0, 4).map((x) => x.finalName).join(", ")}${dirtyOverwrites.length > 4 ? ` and ${dirtyOverwrites.length - 4} more` : ""}) will also be discarded.`
+          : "";
         const ok = await host.dialogs.confirm({
           title: `Overwrite ${overwrites.length} existing ${overwrites.length === 1 ? "file" : "files"}?`,
-          message: `Existing contents of ${overwrites.slice(0, 4).map((x) => x.finalName).join(", ")}${overwrites.length > 4 ? ` and ${overwrites.length - 4} more` : ""} will be replaced.`,
+          message: `Existing contents of ${overwrites.slice(0, 4).map((x) => x.finalName).join(", ")}${overwrites.length > 4 ? ` and ${overwrites.length - 4} more` : ""} will be replaced.${dirtyNote}`,
           confirmLabel: "Overwrite & import",
           danger: true,
         });
@@ -519,7 +622,7 @@ export function mount({ root, view, host }) {
           }
           importedNames.push(item.finalName);
         }
-        const firstToOpen = importedNames.find((n) => extOf(n) === ".journal") ?? importedNames[0];
+        const firstToOpen = importedNames.find((n) => isJournalExt(n)) ?? importedNames[0];
         host.notify(`Imported ${importedNames.length} ${importedNames.length === 1 ? "file" : "files"}`, "ok");
         if (firstToOpen) await host.open(fileUri(firstToOpen));
         view.close();
@@ -550,10 +653,11 @@ export function mount({ root, view, host }) {
       name = dest === "append" ? el.target.value : el.replaceTarget.value;
       if (!name) return destError(`There's no ${targetExt() || ".journal"} file to ${dest === "append" ? "add to" : "replace"}. Create a new file instead.`);
     }
-    if (extOf(name) !== targetExt()) {
+    if (!sameImportFamily(extOf(name), targetExt())) {
+      const expectedLabel = isJournalExt(targetExt()) ? ".journal or .hledger" : targetExt();
       return destError(dest === "new"
-        ? `“${name}” ends with ${extOf(name)}, but this import produces a ${targetExt()} file. End the name with ${targetExt()} or leave the extension off.`
-        : `${name} is not a ${targetExt()} file, so it can't take this ${targetExt().slice(1)} data. Choose a ${targetExt()} file or create a new one.`);
+        ? `“${name}” ends with ${extOf(name)}, but this import produces a ${expectedLabel} file. End the name with ${expectedLabel} or leave the extension off.`
+        : `${name} is not a ${expectedLabel} file, so it can't take this ${targetExt().slice(1)} data. Choose a ${expectedLabel} file or create a new one.`);
     }
     let timePlan = null;
     if (kind) {                                                         // re-check against the file as it is NOW, never a stale preview
@@ -590,8 +694,11 @@ export function mount({ root, view, host }) {
         if (!existingFile) throw new Error(`“${name}” no longer exists.`);
         const current = existingFile.content.replace(/\s*$/, "");
         const merged = current ? `${current}\n\n${text.replace(/^\s+/, "")}` : text;
-        if (extOf(name) === ".journal" && host.engine.ready) {              // don't let an import break a working journal
-          const [before, after] = [await host.engine.inspectJournal(current), await host.engine.inspectJournal(merged)];
+        if (isJournalExt(name) && host.engine.ready) {              // don't let an import break a working journal
+          const [before, after] = [
+            await host.engine.inspectJournal(current, { filePath: name }),
+            await host.engine.inspectJournal(merged, { filePath: name }),
+          ];
           if (before.ok && !after.ok) throw new Error(`Adding this would make ${name} invalid:\n${after.error}`);
         }
         host.files.write(name, merged);

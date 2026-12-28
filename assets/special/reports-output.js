@@ -8,7 +8,8 @@ import { fileIconEl, fileLinkEl } from "../js/shell/file-icons.js";
 import { initMenubar } from "../js/shell/menubar.js";
 import { bindShortcutHints } from "../js/shell/keyboard-shortcuts.js";
 import { buildModel, rawText, modelToCsv, modelToSearchText } from "../js/shell/report-model.js";
-import { renderModel, setAllOpen } from "../js/shell/report-view.js";
+import { renderModel, setAllOpen, sanitizeSvgMarkup } from "../js/shell/report-view.js";
+import { basename } from "../js/shell/paths.js";
 import { createBoundEditor } from "../js/codemirror/bundle.js";
 
 export function mount({ root, host, menubar }) {
@@ -37,7 +38,7 @@ export function mount({ root, host, menubar }) {
     if (!entry.result) return null;
     const g = grouping();
     if (g !== cachedGrouping) { cachedGrouping = g; modelCache = new WeakMap(); searchCache = new WeakMap(); }
-    if (!modelCache.has(entry.result)) modelCache.set(entry.result, buildModel(entry.type, entry.result, { format: entry.format, grouping: g }));
+    if (!modelCache.has(entry.result)) modelCache.set(entry.result, buildModel(entry.type, entry.result, { format: entry.format, grouping: g, file: entry.file }));
     return modelCache.get(entry.result);
   };
 
@@ -145,7 +146,7 @@ export function mount({ root, host, menubar }) {
       node = renderModel(modelOf(entry), {
         grouping: grouping(),
         closedBranches: closedBranches.get(entry.id),
-        renderFile: (rawName) => fileLinkEl(rawName, host, { showIcon: true }),
+        renderFile: (rawName) => fileLinkEl(rawName, host, { showIcon: true, fromFile: entry.file }),
       });
     }
     rec.bodyEl.replaceChildren(node);
@@ -226,7 +227,7 @@ export function mount({ root, host, menubar }) {
       h("span", { class: "ro-entry__chev" }, icon("chevron")),
       h("span", { class: "ro-entry__title-row" },
         h("span", { class: "ro-entry__title" }, entry.label),
-        entry.query && h("span", { class: "ro-entry__query", title: "Query" }, entry.query)));
+        entry.query && h("span", { class: "chip chip--mono", title: "Query" }, entry.query)));
     const foldBtn = h("button", { class: "ro-entry__fold", type: "button", hidden: true, onclick: () => toggleEntryBranches(entry.id) }, "Fold tree");
     const rerunBtn = btn("Run again", "refresh", () => host.reports.rerun(entry.id));
     const copyBtn = btn("Copy", "copy", () => copy(textFor(entry)));
@@ -309,10 +310,13 @@ export function mount({ root, host, menubar }) {
   function downloadEntry(e) {
     const model = e.status === "ok" ? modelOf(e) : null;
     const csv = view.mode === "rendered" && model ? modelToCsv(model, grouping()) : null;
-    const base = `${e.type}-${e.file.replace(/\.[^.]+$/, "")}`;
+    const base = `${e.type}-${basename(e.file).replace(/\.[^.]+$/, "")}`;
     if (csv != null) host.download(`${base}.csv`, csv, "text/csv");
-    else if (view.mode === "rendered" && model?.kind === "svg") host.download(`${base}.svg`, model.svg, "image/svg+xml");
-    else host.download(`${base}.txt`, textFor(e));
+    else if (view.mode === "rendered" && model?.kind === "svg") {
+      const safeSvg = sanitizeSvgMarkup(model.svg);
+      if (safeSvg != null) host.download(`${base}.svg`, safeSvg, "image/svg+xml");
+      else host.download(`${base}.txt`, textFor(e));
+    } else host.download(`${base}.txt`, textFor(e));
   }
   const combined = (list) => list.map((e) => `# ${stamp(e)}\n${textFor(e)}`).join("\n\n");
 
@@ -433,7 +437,7 @@ export function mount({ root, host, menubar }) {
     if (view.file) items.push([view.file, () => { view.file = ""; paint(); }]);
     if (view.search.trim()) items.push([`“${view.search.trim()}”`, () => { view.search = ""; menubar.querySelector("[name=search]").value = ""; paint(); }]);
     chips.hidden = !items.length;
-    chips.replaceChildren(...items.map(([label, remove]) => h("span", { class: "jv-chip" }, label, h("button", { type: "button", "aria-label": `Remove filter ${label}`, onclick: remove }, icon("close")))));
+    chips.replaceChildren(...items.map(([label, remove]) => h("span", { class: "chip chip--interactive" }, label, h("button", { type: "button", "aria-label": `Remove filter ${label}`, onclick: remove }, icon("close")))));
 
     const badge = slot("filter-count", menubar);
     const n = view.types.size + (view.file ? 1 : 0);

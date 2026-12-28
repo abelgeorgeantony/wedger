@@ -6,6 +6,8 @@
  * always wins unless the gesture is clearly horizontal; tapping outside or tapping the row body closes it.
  */
 
+import { isWithinAnchoredMenu, hasAnchoredMenu } from "./overlays.js";
+
 export function bindRowSwipe(container, { rowSelector, drawerSelector, isDisabled = () => false } = {}) {
   if (!container) return { closeAll() {}, dispose() {} };
   let openRow = null;
@@ -126,6 +128,7 @@ export function bindRowSwipe(container, { rowSelector, drawerSelector, isDisable
 
   function onDocPointerDown(e) {
     if (!openRow) return;
+    if (isWithinAnchoredMenu(e.target, openRow)) return;
     if (!openRow.contains(e.target)) { closeRow(openRow); return; }
     const drawer = openRow.querySelector(drawerSelector);
     if (drawer && !drawer.contains(e.target) && e.pointerType !== "touch") {
@@ -148,6 +151,7 @@ export function bindRowSwipe(container, { rowSelector, drawerSelector, isDisable
   function onFocusOut(e) {
     if (!openRow || !isTouchLayout()) return;
     const next = e.relatedTarget;
+    if (isWithinAnchoredMenu(next, openRow) || (!next && hasAnchoredMenu(openRow))) return;
     if (!next || !openRow.contains(next)) closeRow(openRow);
   }
 

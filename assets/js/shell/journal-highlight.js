@@ -4,9 +4,33 @@
  */
 
 const COMMENT_LINE_RE = /^(?:\s*[;#]|\*)/;
-const DIRECTIVE_RE = /^(account|alias|apply\s+account|apply\s+tag|apply\s+fixed|bucket|comment|commodity|decimal-mark|default\s+commodity|end\s+aliases|end\s+apply\s+account|end\s+apply\s+tag|end\s+apply\s+fixed|end\s+comment|end\s+tag|!include|include|payee|tag|year|Y|D|P|N|C)\b/;
+const COMMENT_BLOCK_START_RE = /^comment(?:\s|$)/;
+const COMMENT_BLOCK_END_RE = /^end[ \t]+comment(?:\s|$)/;
+const DIRECTIVE_BLOCK_RE = /^(comment|end[ \t]+aliases|end[ \t]+apply[ \t]+account|end[ \t]+apply[ \t]+tag|end[ \t]+apply[ \t]+fixed|end[ \t]+comment|end[ \t]+tag)(?=[ \t]|$)/;
+const DIRECTIVE_ARG_RE = /^(account|alias|apply[ \t]+account|apply[ \t]+tag|apply[ \t]+fixed|bucket|commodity|decimal-mark|default[ \t]+commodity|!include|include|payee|tag|year|Y|D|P|N|C)(?=[ \t])/;
 const AUTO_OR_PERIODIC_RE = /^[~=]/;
-const TXN_LINE_RE = /^(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:=\d{4}[-/.]\d{1,2}[-/.]\d{1,2})?)(?:(\s+)([*!])(?=\s|$))?(?:(\s+)(\([^)]*\)))?/;
+const TXN_LINE_RE = /^(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:=\d{4}[-/.]\d{1,2}[-/.]\d{1,2})?)(?:([ \t]+)(?:([*!])(?=[ \t]|\([^)]*\)|;|$)([ \t]*))?(\([^)]*\))?)?/;
+
+/**
+ * Returns the set of 1-based line numbers up to `maxLine` that lie strictly inside a
+ * `comment ... end comment` block (matching hledger and `paths.js:parseIncludeDirectives`).
+ * The `comment` and `end comment` delimiter lines themselves remain outside the set so they
+ * continue highlighting as directives.
+ */
+export function journalCommentBlockLines(maxLine, lineAt) {
+  const inside = new Set();
+  let inComment = false;
+  for (let n = 1; n <= maxLine; n++) {
+    const line = lineAt(n);
+    if (inComment) {
+      if (COMMENT_BLOCK_END_RE.test(line)) inComment = false;
+      else inside.add(n);
+    } else if (COMMENT_BLOCK_START_RE.test(line)) {
+      inComment = true;
+    }
+  }
+  return inside;
+}
 
 function commentOffset(text) {
   if (text.startsWith(";")) return 0;
@@ -15,8 +39,9 @@ function commentOffset(text) {
 }
 
 /** Returns sorted, non-overlapping [{ from, to, cls }] for a single .journal line. */
-export function journalHighlightSpans(text) {
+export function journalHighlightSpans(text, { inCommentBlock = false } = {}) {
   if (!text || !text.trim()) return [];
+  if (inCommentBlock) return [{ from: 0, to: text.length, cls: "comment" }];
   if (COMMENT_LINE_RE.test(text)) return [{ from: 0, to: text.length, cls: "comment" }];
 
   const spans = [];
@@ -50,16 +75,19 @@ export function journalHighlightSpans(text) {
   // Transaction header line
   const tm = TXN_LINE_RE.exec(body);
   if (tm) {
-    let cursor = 0;
-    spans.push({ from: 0, to: tm[1].length, cls: "daydate" });
-    cursor = tm[1].length;
+    let cursor = tm[1].length;
+    spans.push({ from: 0, to: cursor, cls: "daydate" });
     if (tm[3]) {
       const stStart = cursor + (tm[2]?.length ?? 0);
       spans.push({ from: stStart, to: stStart + 1, cls: tm[3] === "*" ? "in" : "out" });
       cursor = stStart + 1;
-    }
-    if (tm[5]) {
-      const codeStart = cursor + (tm[4]?.length ?? 0);
+      if (tm[5]) {
+        const codeStart = cursor + (tm[4]?.length ?? 0);
+        spans.push({ from: codeStart, to: codeStart + tm[5].length, cls: "org" });
+        cursor = codeStart + tm[5].length;
+      }
+    } else if (tm[5]) {
+      const codeStart = cursor + (tm[2]?.length ?? 0);
       spans.push({ from: codeStart, to: codeStart + tm[5].length, cls: "org" });
       cursor = codeStart + tm[5].length;
     }
@@ -73,9 +101,18 @@ export function journalHighlightSpans(text) {
   }
 
   // Directives & periodic/auto rules
-  const dm = DIRECTIVE_RE.exec(body);
+  const dm = DIRECTIVE_BLOCK_RE.exec(body) ?? DIRECTIVE_ARG_RE.exec(body);
   if (dm) {
     spans.push({ from: 0, to: dm[1].length, cls: "org" });
+    if (dm[1] === "include" || dm[1] === "!include") {
+      const rest = body.slice(dm[1].length);
+      const lead = rest.match(/^[ \t]*/)[0].length;
+      const target = rest.slice(lead).replace(/[ \t]+$/, "");
+      if (target) {
+        const from = dm[1].length + lead;
+        spans.push({ from, to: from + target.length, cls: "include-path" });
+      }
+    }
     return spans.sort((a, b) => a.from - b.from);
   }
   if (AUTO_OR_PERIODIC_RE.test(body)) {

@@ -59,6 +59,6 @@ export default {
       view.menubar.replaceChildren();
       throw err;
     }
-    return { ...(api ?? {}), dispose() { offAuth(); api?.dispose?.(); } };
+    return { ...(api ?? {}), dispose(opts) { offAuth(); api?.dispose?.(opts); } };
   },
 };

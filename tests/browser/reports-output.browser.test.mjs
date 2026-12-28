@@ -175,7 +175,7 @@ describe("Reports output", () => {
       await page.click('[data-act="expand-all"]');
 
       // Remove the filter -> Balance is expanded, Balance Sheet must STILL be collapsed!
-      await page.click('[data-slot="chips"] .jv-chip button');
+      await page.click('[data-slot="chips"] .chip button');
       assert.equal(await page.locator(`.ro-entry[data-id="${balId}"]`).evaluate((e) => e.classList.contains("is-collapsed")), false, "shown Balance report expanded");
       assert.equal(await page.locator(`.ro-entry[data-id="${bsId}"]`).evaluate((e) => e.classList.contains("is-collapsed")), true, "filtered-out Balance Sheet stayed collapsed");
     } finally { await context.close(); }
@@ -193,7 +193,7 @@ describe("Reports output", () => {
       await page.keyboard.press("Escape");
 
       // Clear search via chip -> search-count resets cleanly
-      await page.click('[data-slot="chips"] .jv-chip button');
+      await page.click('[data-slot="chips"] .chip button');
       assert.match(await page.textContent('[data-slot="search-count"]'), /Shows only reports/);
 
       // Filter to Balance, close filter menu, then remove that single Balance report -> stale type filter & badge must prune

@@ -6,7 +6,7 @@ Wedger uses a self-hosted **CodeMirror 6** bundle (`assets/js/codemirror/bundle.
 
 | Surface | File | Mode & Language |
 |---|---|---|
-| Journal / `.csv` / `.rules` Raw pane | `assets/js/shell/renderers/journal.js` | Editable; `language: "journal"` for `.journal`, `null` for `.csv`/`.rules` |
+| Journal / `.hledger` / `.prices` / `.csv` / `.rules` Raw pane | `assets/js/shell/renderers/journal.js` | Editable; `language: "journal"` (with clickable `include` widgets) for `.journal`, `.hledger`, and `.prices`, `null` for `.csv`/`.rules` |
 | `.timeclock` & `.timedot` Raw pane | `assets/js/shell/time-ui.js` | Editable; `language: "timeclock"` or `"timedot"` |
 | Import file wizard (paste & rules) | `assets/special/import-file.js` | Editable; `language: null` |
 | Add / Edit transaction dialog (Raw tab) | `assets/dialogs/add-transaction.js` | Editable; `language: "journal"` |
@@ -44,6 +44,8 @@ Never edit `assets/js/codemirror/bundle.js` by hand, and never load CodeMirror f
 | `editable` | inferred | Overrides `textarea.readOnly` / `textarea.disabled` |
 | `lineNumbers` | `true` | Enables line number gutter and active-line gutter highlight |
 | `language` | `null` | `"journal"`, `"timeclock"`, `"timedot"`, or `null` |
+| `resolveInclude` | `null` | Callback `(rawTarget) => { status: "exists"\|"creatable"\|"invalid", path?, reason? }` for journal `include` decorations |
+| `onIncludeClick` | `null` | Callback `(rawTarget, lineNo) => void` for inline Open/Create/Missing buttons and Ctrl/Cmd+Click on journal `include` targets |
 | `onSelection` | `undefined` | Callback `(update) => void` on cursor movement, document edits, and `resetHistory` state resets |
 
 ### Controller methods
@@ -53,6 +55,7 @@ Never edit `assets/js/codemirror/bundle.js` by hand, and never load CodeMirror f
 - `setEditable(bool)` — toggles editability via compartments
 - `setLineNumbers(bool)` — reconfigures the line-number gutter live (bound to `host.settings` `"lineNumbers"`)
 - `setLanguage(kind)` — switches syntax highlighting live (e.g., on file rename across extensions)
+- `refreshDecorations()` — dispatches a decoration refresh effect so journal `include` widgets reflect workspace file additions/deletions
 - `getSelection()` / `getCursor()` / `setSelection(from, to, { scroll })` — selection & cursor helpers
 - `refresh()` — calls `view.requestMeasure()` (call via `requestAnimationFrame` when unhiding a pane or switching tabs)
 - `focus()` — focuses the CodeMirror view
@@ -60,7 +63,7 @@ Never edit `assets/js/codemirror/bundle.js` by hand, and never load CodeMirror f
 
 ## 4. Theming & styling
 
-`wedgerTheme` in `assets/js/codemirror/entry.js` reads Wedger's CSS custom properties from `assets/css/base.css` (`--bg`, `--surface`, `--surface-2`, `--border`, `--border-strong`, `--text`, `--text-muted`, `--text-faint`, `--accent`, `--accent-soft`, `--hover`, `--selected`, `--ok`, `--warn`, `--warn-soft`, `--info`, `--danger`, `--font-ui`, `--font-raw`, `--radius-sm`). Light mode, dark mode, and the `fontSize` setting apply automatically without maintaining a second palette.
+`wedgerTheme` in `assets/js/codemirror/entry.js` reads Wedger's CSS custom properties from `assets/css/base.css` (`--surface`, `--surface-2`, `--border`, `--border-strong`, `--text`, `--text-muted`, `--text-faint`, `--hover`, `--selected`, `--ok`, `--warn`, `--warn-soft`, `--info`, `--danger`, `--font-ui`, `--font-raw`, `--radius-xs`, `--radius-sm`). Light mode, dark mode, and the `fontSize` setting apply automatically without maintaining a second palette.
 
 ## 5. Lifecycle rules & pitfalls
 

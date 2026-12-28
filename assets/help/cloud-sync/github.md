@@ -24,7 +24,7 @@ Connect a **GitHub repository** from the **GitHub sync** button in the sidebar o
 Wedger talks directly from your browser to GitHub's API—no Wedger server sees your token or files:
 
 1. Create a **fine-grained Personal Access Token** on GitHub scoped to your private repository with **Contents: Read and write** permission (the connect dialog includes a short guide and prefilled link).
-2. Paste the token in the **GitHub sync** dialog and choose your **repository**. If you need a specific **branch** or **subfolder**, expand **Branch & folder (optional)**. You can change these later via **Change repository** on [GitHub sync](wedger:cloud-sync).
+2. Paste the token in the **GitHub sync** dialog and choose your **repository**. If you need a specific **branch** or **subfolder**, expand **Branch & folder (optional)**. Nested subfolders inside your chosen folder are synced recursively (hidden dotfolders like `.git` and `.github` are skipped). You can change these later via **Change repository** on [GitHub sync](wedger:cloud-sync).
 
 ## Automatic vs. Manual sync
 

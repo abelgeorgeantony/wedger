@@ -19,11 +19,15 @@
   }
 
   .sf-welcome__logo {
+    display: inline-flex;
+    align-items: baseline;
+    gap: .2em;
     font-family: var(--font-brand);
     font-weight: 400;
     font-size: clamp(3.4rem, 11vw, 5rem);
     line-height: 1;
     margin: 0;
+    color: var(--text);
     -webkit-text-stroke: .5px currentColor;
   }
 
@@ -88,13 +92,12 @@
   }
 
   .sf-welcome__item:hover {
-    background: color-mix(in srgb, var(--text) 4%, transparent);
+    background: var(--hover);
   }
 
   .sf-welcome__item:focus-visible {
-    outline: 2px solid var(--text);
     outline-offset: -2px;
-    background: color-mix(in srgb, var(--text) 4%, transparent);
+    background: var(--hover);
   }
 
   .sf-welcome__item-main {
@@ -151,24 +154,6 @@
     line-height: 1.55;
   }
 
-  .sf-welcome__engine a {
-    color: var(--text-muted);
-    text-decoration: underline;
-    text-underline-offset: 2px;
-    text-decoration-color: var(--border-strong);
-  }
-
-  .sf-welcome__engine a:hover {
-    color: var(--text);
-    text-decoration-color: currentColor;
-  }
-
-  .sf-welcome__engine a:focus-visible {
-    outline: 2px solid var(--text);
-    outline-offset: 2px;
-    border-radius: 2px;
-  }
-
   @media (max-width: 520px) {
     :where(.sf-welcome__item) {
       flex-direction: column;
@@ -197,7 +182,7 @@
 
 <section class="sf-welcome__hero" aria-labelledby="welcome-title">
   <header class="sf-welcome__head">
-    <h1 class="sf-welcome__logo" id="welcome-title">Wedger</h1>
+    <h1 class="sf-welcome__logo" id="welcome-title"><span class="brand-mark" aria-hidden="true"></span>Wedger</h1>
     <p class="sf-welcome__desc">Plain text accounting, without the terminal.</p>
     <p class="sf-welcome__note" data-show="signed-out">Files are stored as plain text in this browser. Connect a GitHub repository to sync them across devices.</p>
   </header>
@@ -230,7 +215,7 @@
   </div>
 
   <footer class="sf-welcome__engine">
-    <span>Balance checks and reports run locally via <a href="https://hledger.org" target="_blank" rel="noopener noreferrer">hledger</a> (WebAssembly).</span>
-    <a href="https://github.com/abelgeorgeantony/wedger" target="_blank" rel="noopener noreferrer">Source on GitHub</a>
+    <span>Balance checks and reports run locally via <a class="link" href="https://hledger.org" target="_blank" rel="noopener noreferrer">hledger</a> (WebAssembly).</span>
+    <a class="link" href="https://github.com/abelgeorgeantony/wedger" target="_blank" rel="noopener noreferrer">Source on GitHub</a>
   </footer>
 </section>

@@ -25,8 +25,20 @@ export function toast(message, type = "info", ms = type === "error" ? 6000 : 350
 
 /* ---------- popup menu ---------- */
 /** items: [{label, onSelect, danger, disabled, shortcut}] | {separator:true}. `shortcut` is a display label ("⌘K").  anchor: Element or {x, y}. */
-let openMenu = null;   // { anchor, close } of the one popup menu that may exist at a time
+let openMenu = null;   // { anchor, el, close } of the one popup menu that may exist at a time
 let promptErrSeq = 0;
+
+/** True when `target` lives inside an open popup menu whose trigger sits inside `container`. */
+export function isWithinAnchoredMenu(target, container) {
+  if (!openMenu || !target || !container) return false;
+  return Boolean(openMenu.el?.contains(target) && openMenu.anchor && container.contains(openMenu.anchor));
+}
+
+/** True when an open popup menu is currently anchored to an element inside `container`. */
+export function hasAnchoredMenu(container) {
+  if (!openMenu || !container) return false;
+  return Boolean(openMenu.anchor && container.contains(openMenu.anchor));
+}
 
 export function menu(anchor, items) {
   const anchorEl = anchor instanceof Element ? anchor : null;
@@ -86,7 +98,7 @@ export function menu(anchor, items) {
 
   document.addEventListener("pointerdown", onOutside, true);
   document.addEventListener("keydown", onKey, true);
-  openMenu = { anchor: anchorEl, close };
+  openMenu = { anchor: anchorEl, el, close };
   buttons.find((b) => !b.disabled)?.focus();
   return close;
 }
@@ -131,9 +143,17 @@ export async function confirm({ title, message = "", confirmLabel = "Confirm", d
 }
 
 /** Resolves with the entered string, or null if cancelled. validate(value) returns an error message or null. */
-export async function prompt({ title, label, value = "", confirmLabel = "OK", validate }) {
+export async function prompt({ title, label, value = "", placeholder = "", confirmLabel = "OK", validate }) {
   const errId = `prompt-err-${++promptErrSeq}`;
-  const input = h("input", { class: "input", type: "text", value, autocomplete: "off", spellcheck: "false", "aria-label": label });
+  const input = h("input", {
+    class: "input",
+    type: "text",
+    value,
+    ...(placeholder ? { placeholder } : {}),
+    autocomplete: "off",
+    spellcheck: "false",
+    "aria-label": label,
+  });
   const error = h("p", { class: "field__error", id: errId, role: "alert", hidden: true });
   const clearError = () => {
     if (error.hidden && !input.hasAttribute("aria-invalid")) return;

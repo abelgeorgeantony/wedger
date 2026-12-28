@@ -1,7 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-  <title>Rules decision flowchart</title>
-  <path d="m12 2.8 5.4 3.6L12 10 6.6 6.4 12 2.8Z"/>
-  <path d="M12 10v3.2M12 13.2H6.5v2.4M12 13.2h5.5v2.4"/>
-  <rect x="3.5" y="15.6" width="6" height="5.2" rx="1.2"/>
-  <rect x="14.5" y="15.6" width="6" height="5.2" rx="1.2"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M12 2.5 17 6.5 12 10.5 7 6.5Z"/>
+  <path d="M12 10.5V13M6.5 15.5V13h11v2.5"/>
+  <rect x="3.5" y="15.5" width="6" height="5.5" rx="1.2"/>
+  <rect x="14.5" y="15.5" width="6" height="5.5" rx="1.2"/>
 </svg>

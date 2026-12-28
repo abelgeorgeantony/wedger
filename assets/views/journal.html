@@ -10,16 +10,10 @@
   .jv__listmeta:empty { display: none; }
 
   .jv__chips { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin-bottom: .6rem; }
-  .jv__chips-clear { font-size: .85rem; color: var(--text-muted); padding: .15rem .4rem; border-radius: 6px; }
+  .jv__chips-clear { font-size: .85rem; color: var(--text-muted); padding: .15rem .4rem; border-radius: var(--radius-sm); }
   .jv__chips-clear:hover { color: var(--text); background: var(--hover); }
 
   .jv__notice { margin-bottom: .65rem; display: flex; flex-direction: column; gap: .45rem; }
-
-  /* One quiet toolbar: "3 selected · Select all visible · Clear · Delete… · Done". Sticky above the day headers. */
-  .jv__selbar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; flex-wrap: wrap; gap: .15rem .6rem; margin-bottom: .6rem; padding: .35rem .45rem .35rem .85rem; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow-sm); font-family: var(--font-read); font-size: .9rem; }
-  .jv__selbar strong { font-weight: 650; }
-  .jv__selbar-note { color: var(--text-muted); font-size: .84rem; }
-  .jv__selbar-actions { margin-left: auto; display: flex; flex-wrap: wrap; gap: .15rem; }
 
   .ledger {
     background: var(--surface);
@@ -29,20 +23,7 @@
   }
 
   .day { position: relative; }
-  .day__pill {
-    position: sticky; top: var(--pinned-top, 0px); z-index: 3;
-    display: flex; align-items: center; gap: .55rem; width: 100%;
-    margin: 0; padding: .5rem 1.05rem;
-    background: var(--surface-2);
-    border: 0;
-    border-bottom: 1px solid var(--border);
-    border-radius: 0;
-    box-shadow: none;
-    font-family: var(--font-read); font-size: .84rem; font-weight: 650; color: var(--text);
-    letter-spacing: -.005em;
-  }
-  .day + .day .day__pill { border-top: 1px solid var(--border); }
-  .day__count { margin-left: auto; font-size: .78rem; font-weight: 500; color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .day + .day .group-head { border-top: 1px solid var(--border); }
 
   .txn {
     --row-pad-x: 1.05rem;
@@ -68,31 +49,31 @@
     border-bottom-left-radius: calc(var(--radius) - 1px);
     border-bottom-right-radius: calc(var(--radius) - 1px);
   }
-  .txn:focus-visible { outline: 2px solid transparent; box-shadow: inset 0 0 0 2px var(--accent); }
+  .txn:focus-visible { outline: 2px solid transparent; box-shadow: inset 0 0 0 2px var(--text); }
   .ledger--grouped .txn {
     grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-areas: "sel main act";
   }
   .ledger--grouped .txn__date { display: none; }
   .txn:hover { background: var(--hover); }
-  .txn.is-selected { background: var(--accent-soft); }
-  .txn.is-selected::before { content: ""; position: absolute; inset-block: 0; inset-inline-start: 0; width: 2.5px; background: var(--accent); }
+  .txn.is-selected { background: var(--selected); }
+  .txn.is-selected::before { content: ""; position: absolute; inset-block: 0; inset-inline-start: 0; width: 2px; background: var(--text); }
   .txn__select { grid-area: sel; display: flex; align-items: center; justify-content: center; min-width: 1.6rem; min-height: 1.6rem; padding-right: .55rem; cursor: pointer; }
-  .txn__select input { width: 1.1rem; height: 1.1rem; margin: 0; accent-color: var(--accent); cursor: pointer; }
+  .txn__select input { width: 1.1rem; height: 1.1rem; margin: 0; cursor: pointer; }
   .txn__select input:disabled { cursor: not-allowed; }
 
   .txn__date { grid-area: date; display: flex; flex-direction: column; align-items: flex-start; line-height: 1.15; font-variant-numeric: tabular-nums; color: var(--text-muted); padding-top: .1rem; transition: transform .18s ease; }
-  .txn__day { font-size: .98rem; font-weight: 650; color: var(--text); }
+  .txn__day { font-size: .98rem; font-weight: 600; color: var(--text); }
   .txn__wd { font-size: .7rem; text-transform: uppercase; letter-spacing: .04em; }
 
   .txn__main { grid-area: main; min-width: 0; align-self: center; transition: transform .18s ease; }
   .txn__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .75rem; }
   .txn__desc { flex: 1 1 12rem; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .45rem; font-size: .98rem; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; color: var(--text); }
   .txn__desc.is-empty { font-weight: 500; color: var(--text-muted); font-style: italic; }
-  .txn__status { display: inline-flex; align-items: center; justify-content: center; min-width: 1.15rem; padding: 0 .3rem; border-radius: 4px; font-family: var(--font-raw); font-size: .72rem; font-weight: 700; line-height: 1.45; vertical-align: baseline; }
+  .txn__status { display: inline-flex; align-items: center; justify-content: center; min-width: 1.15rem; padding: 0 .3rem; border-radius: var(--radius-xs); font-family: var(--font-raw); font-size: .72rem; font-weight: 700; line-height: 1.45; vertical-align: baseline; }
   .txn__status--cleared { background: var(--ok-soft); color: var(--ok); }
   .txn__status--pending { background: var(--warn-soft); color: var(--warn); }
-  .txn__code { font-family: var(--font-raw); font-size: .78rem; font-weight: 500; color: var(--text-muted); background: var(--surface-2); border: 1px solid var(--border); border-radius: 4px; padding: 0 .32rem; }
+  .txn__code { font-family: var(--font-raw); font-size: .78rem; font-weight: 500; color: var(--text-muted); background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-xs); padding: 0 .32rem; }
   .txn__date2 { font-family: var(--font-raw); font-size: .74rem; font-weight: 500; color: var(--text-faint); }
   .txn__comment { margin-top: .18rem; font-family: var(--font-read); font-size: .8rem; color: var(--text-faint); overflow-wrap: anywhere; }
   .txn__note { font-family: var(--font-ui); font-size: .7rem; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--text-muted); white-space: nowrap; }
@@ -120,7 +101,6 @@
 
   @media (max-width: 560px) {
     .jv__page { padding: .6rem .65rem 2.5rem; }
-    .day__pill { padding: .48rem .8rem; }
     .txn { --row-pad-x: .8rem; padding-block: .72rem; }
     .txn__postings { font-size: .85rem; padding-left: .6rem; }
     .txn__posting { gap: .65rem; }
@@ -151,8 +131,6 @@
   }
   @media (prefers-reduced-motion: reduce) { .txn, .txn__date, .txn__main, .txn__actions { transition: none; } }
 
-  .jv__empty { text-align: center; color: var(--text-muted); padding: 2.6rem 1rem; border: 1px dashed var(--border-strong); border-radius: var(--radius); font-family: var(--font-read); }
-  .jv__empty .btn { margin: .8rem .25rem 0; }
   .jv__state { margin: 2rem auto; max-width: 34rem; text-align: center; font-family: var(--font-read); color: var(--text-muted); }
   .jv__state .spinner { margin: 0 auto .7rem; }
   .jv__state .banner { text-align: left; }
@@ -167,19 +145,6 @@
     font-family: var(--font-raw); font-size: .92rem; line-height: 1.55; font-variant-numeric: tabular-nums;
     white-space: pre; overflow: auto; background: transparent; tab-size: 4;
   }
-
-  /* ---------- status bar ---------- */
-  .jv .statusbar {
-    flex: none; display: flex; gap: 1.1rem; flex-wrap: wrap; align-items: center;
-    padding: .28rem .9rem; font-size: .8rem; color: var(--text-muted);
-    background: var(--sidebar-bg); border-top: 1px solid var(--border);
-  }
-  .jv .statusbar[hidden] { display: none; }
-  .jv .statusbar__spacer { flex: 1; }
-  .jv .statusbar__btn { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
-  .jv .statusbar__btn:disabled { cursor: default; }
-  .jv .statusbar__btn:not(:disabled):hover { text-decoration: underline; color: var(--text); }
-  .jv .statusbar__warn { color: var(--danger); }
 </style>
 
 <section class="jv__rendered" data-pane="rendered" aria-label="Rendered journal">
@@ -193,12 +158,12 @@
         <p class="jv__listmeta" data-slot="list-meta"></p>
         <div class="jv__chips" data-slot="chips" hidden></div>
         <div class="jv__notice" data-slot="list-notice" hidden></div>
-        <div class="jv__selbar" data-slot="selbar" hidden>
+        <div class="selbar" data-slot="selbar" hidden>
           <span role="status" aria-live="polite">
             <strong data-slot="sel-count"></strong>
-            <span class="jv__selbar-note" data-slot="sel-note"></span>
+            <span class="selbar__note" data-slot="sel-note"></span>
           </span>
-          <span class="jv__selbar-actions">
+          <span class="selbar__actions">
             <button class="btn btn--small btn--ghost" type="button" data-act="bar-select-all">Select all visible</button>
             <button class="btn btn--small btn--ghost" type="button" data-act="bar-clear">Clear</button>
             <button class="btn btn--small btn--ghost btn--danger" type="button" data-act="bar-delete">Delete…</button>
@@ -206,7 +171,7 @@
           </span>
         </div>
         <div class="ledger" data-slot="list"></div>
-        <div class="jv__empty" data-slot="empty" hidden></div>
+        <div class="empty-state" data-slot="empty" hidden></div>
       </section>
     </div>
   </div>

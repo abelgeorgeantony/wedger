@@ -25,7 +25,7 @@
   }
   .atx__tabs label:hover { color: var(--text); }
   .atx__tabs label:has(input:checked) { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
-  .atx__tabs label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .atx__tabs label:has(input:focus-visible) { outline: 2px solid var(--text); outline-offset: 1px; }
   .atx__tabs input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 
   .atx > .dialog__body {
@@ -63,7 +63,7 @@
     z-index: 3;
     background: var(--surface);
     box-shadow: var(--shadow);
-    outline: 1px solid var(--accent);
+    outline: 1px solid var(--text);
     outline-offset: 2px;
   }
 
@@ -84,14 +84,14 @@
     overflow: hidden; transition: border-color .12s;
   }
   .atx__amount:hover { border-color: var(--text-faint); }
-  .atx__amount:focus-within { outline: 2px solid var(--accent); outline-offset: -1px; border-color: var(--accent); }
+  .atx__amount:focus-within { outline: 2px solid var(--text); outline-offset: -1px; border-color: var(--text); }
   .atx__amt-input {
     width: 100%; min-width: 0; padding: .45rem .55rem; border: 0; background: transparent;
     font-family: var(--font-ui); font-variant-numeric: tabular-nums; text-align: right; color: var(--text);
   }
   .atx__amt-input:focus { outline: none; }
   .atx__amt-input::placeholder { color: var(--text-faint); opacity: .6; }
-  .atx__amt-input.is-autobalance::placeholder { color: var(--accent); opacity: .85; font-style: italic; }
+  .atx__amt-input.is-autobalance::placeholder { color: var(--text-muted); opacity: .85; font-style: italic; }
   .atx__cur, .atx__cur-custom {
     border: 0; border-left: 1px solid var(--border); background: var(--surface-2); color: var(--text);
     font-family: var(--font-ui); font-size: .88rem; font-weight: 500;
@@ -134,7 +134,7 @@
   }
   .atx__rawbox .cm-editor, .atx__rawbox .cm-scroller { height: 100%; }
   .atx__rawbox .cm-wrapper:hover { border-color: var(--text-faint); }
-  .atx__rawbox .cm-wrapper:focus-within { outline: 2px solid var(--accent); outline-offset: -1px; border-color: var(--accent); }
+  .atx__rawbox .cm-wrapper:focus-within { outline: 2px solid var(--text); outline-offset: -1px; border-color: var(--text); }
 
   @media (max-width: 600px) {
     /* Top-anchored floating modal inside the live visual viewport so the mobile keyboard never covers it. */
@@ -144,7 +144,7 @@
       margin: calc(var(--atx-vv-top, 0px) + .5rem) auto auto;
       max-height: calc(var(--atx-vv-h, 100dvh) - 1rem);
       border: 1px solid var(--border);
-      border-radius: 12px;
+      border-radius: var(--radius);
     }
     .atx__head {
       padding: .7rem .85rem .6rem;

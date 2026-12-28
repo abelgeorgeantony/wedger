@@ -12,12 +12,12 @@
         <section aria-label="Entries">
           <p class="tv-listmeta" data-slot="list-meta"></p>
           <div class="tv-chips" data-slot="chips" hidden></div>
-          <div class="tv-selbar" data-slot="selbar" hidden>
+          <div class="selbar" data-slot="selbar" hidden>
             <span role="status" aria-live="polite">
               <strong data-slot="sel-count"></strong>
-              <span class="tv-selbar__note" data-slot="sel-note"></span>
+              <span class="selbar__note" data-slot="sel-note"></span>
             </span>
-            <span class="tv-selbar__actions">
+            <span class="selbar__actions">
               <button class="btn btn--small btn--ghost" type="button" data-act="bar-select-all">Select all visible</button>
               <button class="btn btn--small btn--ghost" type="button" data-act="bar-clear">Clear</button>
               <button class="btn btn--small btn--ghost btn--danger" type="button" data-act="bar-delete">Delete…</button>
@@ -25,7 +25,7 @@
             </span>
           </div>
           <div class="tv-register" data-slot="list"></div>
-          <div class="tv-empty" data-slot="empty" hidden></div>
+          <div class="empty-state" data-slot="empty" hidden></div>
         </section>
       </div>
     </div>

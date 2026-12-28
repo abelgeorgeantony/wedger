@@ -184,7 +184,7 @@ describe("Activity: selecting dates in the stacked layout", () => {
       assert.equal(await scrolled(page), 0);
       assert.equal(await feedScrolls(page), 0, "the feed was asked to scroll into view for an empty selection");
       assert.ok(await page.locator('.ax-day[data-date="2026-12-03"].in-range').count(), "the day is selected");
-      assert.equal(await page.locator('[data-slot="chips"] .tv-fchip').count(), 1, "active date chip appears in the feed");
+      assert.equal(await page.locator('[data-slot="chips"] .chip').count(), 1, "active date chip appears in the feed");
     } finally { await close(); }
   });
 
@@ -240,7 +240,7 @@ describe("popup menus toggle on their own trigger", () => {
       await btn.click(); assert.equal(await count(page), 0, "second click closes (and does not reopen)");
       await btn.click(); assert.equal(await count(page), 1, "third click opens again");
 
-      await page.mouse.click(700, 500); assert.equal(await count(page), 0, "outside click closes");
+      await page.mouse.click(700, 120); assert.equal(await count(page), 0, "outside click closes");
       await btn.click(); assert.equal(await count(page), 1, "one click after an outside dismissal opens");
 
       await page.keyboard.press("Escape");

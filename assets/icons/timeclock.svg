@@ -1,6 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-  <title>Timeclock stopwatch</title>
-  <path d="M9.5 2.8h5M12 2.8v2.1M18.1 6.8l1.3-1.3"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M9.5 2.5h5M12 2.5v2.5M18.5 6.5l1.5-1.5"/>
   <circle cx="12" cy="14" r="7.5"/>
-  <path d="M12 10v4l3.1 1.8"/>
+  <path d="M12 10v4l3 1.8"/>
 </svg>

@@ -7,15 +7,41 @@ import { formatAmounts, formatAmountLines, treeToRows } from "./report-model.js"
 const isNeg = isNegativeText;
 
 const BLOCKED_SVG_TAGS = new Set([
-  "script", "foreignobject", "iframe", "object", "embed", "applet",
+  "script", "style", "foreignobject", "iframe", "object", "embed", "applet",
   "audio", "video", "canvas", "form", "input", "button", "textarea", "select",
   "link", "meta", "base", "animate", "animatemotion", "animatetransform", "set",
-  "handler", "listener",
+  "discard", "mpath", "feimage", "handler", "listener",
 ]);
-const URL_ATTRS = new Set(["href", "xlink:href", "src", "action", "formaction", "data"]);
-const UNSAFE_STYLE_RE = /url\s*\(|expression\s*\(|@import|javascript\s*:/i;
+const URL_ATTRS = new Set(["href", "xlink:href", "src", "action", "formaction", "data", "poster"]);
+const PAINT_URL_ATTRS = new Set([
+  "fill", "stroke", "filter", "clip-path", "mask",
+  "marker-start", "marker-mid", "marker-end", "cursor",
+]);
+const LOCAL_FRAGMENT_ID_RE = /^#[A-Za-z_][\w:.-]*$/;
+const LOCAL_FRAGMENT_ARG_RE = /^\s*['"]?#[A-Za-z_][\w:.-]*['"]?\s*$/;
+const LOCAL_PAINT_URL_RE = /^url\(\s*['"]?#[A-Za-z_][\w:.-]*['"]?\s*\)(?:\s+(?:none|currentColor|#[0-9a-f]{3,8}|[a-z]+))?$/i;
+const UNSAFE_STYLE_RE = /\\|\/\*|\*\/|@import|expression\s*\(|javascript\s*:|vbscript\s*:|-moz-binding|behavior\s*:/i;
+const STYLE_URL_RE = /url\s*\(([^)]*)\)/gi;
 
-/** Strips active content, event handlers, external/JS links, and unsafe styles from a parsed SVG root. */
+function isSafeInlineStyle(value) {
+  const s = String(value ?? "");
+  if (UNSAFE_STYLE_RE.test(s)) return false;
+  STYLE_URL_RE.lastIndex = 0;
+  let m;
+  while ((m = STYLE_URL_RE.exec(s)) !== null) {
+    if (!LOCAL_FRAGMENT_ARG_RE.test(m[1])) return false;
+  }
+  if (/url\s*\(/i.test(s.replace(STYLE_URL_RE, ""))) return false;
+  return true;
+}
+
+function isSafePaintAttr(value) {
+  const s = String(value ?? "").trim();
+  if (!/url\s*\(|\\|\/\*|javascript\s*:/i.test(s)) return true;
+  return LOCAL_PAINT_URL_RE.test(s);
+}
+
+/** Strips active content, `<style>` tags, event handlers, external/JS links, and unsafe styles from a parsed SVG root. */
 export function sanitizeSvg(svgEl) {
   if (!svgEl) return svgEl;
   const walk = (el) => {
@@ -23,8 +49,8 @@ export function sanitizeSvg(svgEl) {
       const tag = child.tagName.toLowerCase();
       if (BLOCKED_SVG_TAGS.has(tag)) { child.remove(); continue; }
       if (tag === "use") {
-        const ref = child.getAttribute("href") ?? child.getAttribute("xlink:href") ?? "";
-        if (!ref.trim().startsWith("#")) { child.remove(); continue; }
+        const ref = (child.getAttribute("href") ?? child.getAttribute("xlink:href") ?? "").trim();
+        if (!LOCAL_FRAGMENT_ID_RE.test(ref)) { child.remove(); continue; }
       }
       walk(child);
     }
@@ -33,15 +59,29 @@ export function sanitizeSvg(svgEl) {
       if (name.startsWith("on")) { el.removeAttribute(attr.name); continue; }
       if (URL_ATTRS.has(name)) {
         const val = attr.value.trim();
-        if (!val.startsWith("#")) { el.removeAttribute(attr.name); continue; }
+        if (!LOCAL_FRAGMENT_ID_RE.test(val)) { el.removeAttribute(attr.name); continue; }
       }
-      if (name === "style" && UNSAFE_STYLE_RE.test(attr.value)) {
+      if (PAINT_URL_ATTRS.has(name) && !isSafePaintAttr(attr.value)) {
+        el.removeAttribute(attr.name);
+        continue;
+      }
+      if (name === "style" && !isSafeInlineStyle(attr.value)) {
         el.removeAttribute(attr.name);
       }
     }
   };
   walk(svgEl);
   return svgEl;
+}
+
+/** Parses, sanitizes, and re-serializes SVG markup for safe export; returns null when markup isn't valid SVG. */
+export function sanitizeSvgMarkup(svgMarkup, { DOMParserCtor = globalThis.DOMParser, XMLSerializerCtor = globalThis.XMLSerializer } = {}) {
+  if (typeof DOMParserCtor !== "function" || typeof XMLSerializerCtor !== "function") return null;
+  const doc = new DOMParserCtor().parseFromString(String(svgMarkup ?? ""), "image/svg+xml");
+  const svgEl = doc.documentElement;
+  if (!svgEl || svgEl.tagName.toLowerCase() !== "svg" || doc.querySelector("parsererror")) return null;
+  sanitizeSvg(svgEl);
+  return new XMLSerializerCtor().serializeToString(svgEl);
 }
 
 function renderSvg(svgMarkup) {

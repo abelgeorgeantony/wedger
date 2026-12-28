@@ -19,10 +19,10 @@ export function canUseServiceWorker(loc = globalThis.location, nav = globalThis.
 }
 
 /**
- * Collects external runtime URLs (WASM engine + Google Fonts) observed on this page so the
+ * Collects external runtime URLs (WASM engine) observed on this page so the
  * Service Worker can cache them even if they were fetched on first load before clients.claim().
  */
-export function collectExternalResources({ engine = null, perf = globalThis.performance, doc = globalThis.document, loc = globalThis.location, storage = globalThis.localStorage } = {}) {
+export function collectExternalResources({ engine = null, perf = globalThis.performance, loc = globalThis.location, storage = globalThis.localStorage } = {}) {
   let wasmBase = engine?.baseUrl ?? null;
   if (!wasmBase) {
     try {
@@ -32,20 +32,10 @@ export function collectExternalResources({ engine = null, perf = globalThis.perf
   }
 
   const wasmSet = new Set();
-  const fontSet = new Set();
 
   const addWasm = (u) => {
     if (typeof u !== "string" || !u) return;
     if (u.startsWith("http://") || u.startsWith("https://")) wasmSet.add(u);
-  };
-  const addFont = (u) => {
-    if (typeof u !== "string" || !u) return;
-    try {
-      const parsed = new URL(u);
-      if (parsed.origin === "https://fonts.googleapis.com" || parsed.origin === "https://fonts.gstatic.com") {
-        fontSet.add(parsed.href);
-      }
-    } catch { /* ignore */ }
   };
 
   if (wasmBase) addWasm(`${wasmBase}js/hledger.js`);
@@ -56,10 +46,6 @@ export function collectExternalResources({ engine = null, perf = globalThis.perf
     for (const entry of entries) {
       const name = entry?.name;
       if (typeof name !== "string" || !name) continue;
-      if (name.startsWith("https://fonts.googleapis.com/") || name.startsWith("https://fonts.gstatic.com/")) {
-        addFont(name);
-        continue;
-      }
       if (
         (wasmBase && name.startsWith(wasmBase))
         || (name.startsWith("https://cdn.jsdelivr.net/") && name.includes("/hledger-lib-wasm"))
@@ -74,15 +60,9 @@ export function collectExternalResources({ engine = null, perf = globalThis.perf
     }
   } catch { /* ignore Performance API errors */ }
 
-  try {
-    const links = doc?.querySelectorAll?.('link[rel="stylesheet"][href]') ?? [];
-    for (const link of links) addFont(link.href || link.getAttribute?.("href"));
-  } catch { /* ignore */ }
-
   return {
     wasmBase,
     wasmUrls: [...wasmSet],
-    fontUrls: [...fontSet],
   };
 }
 
@@ -151,7 +131,7 @@ export class OfflineManager {
 
   get refreshing() { return this.#refreshing; }
 
-  /** Registers sw.js early and automatically warms external WASM & font caches once ready. */
+  /** Registers sw.js early and automatically warms external WASM caches once ready. */
   init({ engine, loc = globalThis.location, nav = globalThis.navigator, win = globalThis.window } = {}) {
     this.#engine = engine ?? this.#engine;
     if (this.#inited) return;
@@ -195,14 +175,14 @@ export class OfflineManager {
     return readyReg ?? reg;
   }
 
-  /** Fills any uncached shell, WASM, and font entries in the background without re-fetching hits. */
-  async warm({ engine = this.#engine, loc = globalThis.location, nav = globalThis.navigator, perf = globalThis.performance, doc = globalThis.document, storage = globalThis.localStorage } = {}) {
+  /** Fills any uncached shell and WASM entries in the background without re-fetching hits. */
+  async warm({ engine = this.#engine, loc = globalThis.location, nav = globalThis.navigator, perf = globalThis.performance, storage = globalThis.localStorage } = {}) {
     if (!canUseServiceWorker(loc, nav)) return null;
     try {
       const reg = await this.#ensureRegistration(nav);
       const worker = reg?.active ?? nav.serviceWorker.controller;
       if (!worker) return null;
-      const ext = collectExternalResources({ engine, perf, doc, loc, storage });
+      const ext = collectExternalResources({ engine, perf, loc, storage });
       return await postSwMessage(worker, { type: "WARM_EXTERNAL", ...ext });
     } catch {
       return null;
@@ -210,8 +190,8 @@ export class OfflineManager {
   }
 
   /**
-   * Refetches all app assets, icons, templates, help docs, WASM engine files, and fonts
-   * cleanly in place without reloading the page or disrupting open tabs / unsaved edits.
+   * Refetches all app assets, self-hosted fonts, icons, templates, help docs, and WASM engine
+   * files cleanly in place without reloading the page or disrupting open tabs / unsaved edits.
    */
   async reloadAll({
     engine = this.#engine,
@@ -222,7 +202,6 @@ export class OfflineManager {
     loc = globalThis.location,
     nav = globalThis.navigator,
     perf = globalThis.performance,
-    doc = globalThis.document,
     storage = globalThis.localStorage,
   } = {}) {
     if (this.#refreshing) return { ok: false, busy: true };
@@ -250,7 +229,7 @@ export class OfflineManager {
           else if (reg.waiting) await waitForActivated(reg.waiting);
           const worker = reg.active ?? nav.serviceWorker.controller;
           if (worker) {
-            const ext = collectExternalResources({ engine, perf, doc, loc, storage });
+            const ext = collectExternalResources({ engine, perf, loc, storage });
             swResult = await postSwMessage(worker, { type: "REFRESH_ALL", ...ext });
           }
         }

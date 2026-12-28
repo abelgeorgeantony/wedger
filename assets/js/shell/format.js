@@ -218,9 +218,14 @@ function groupingLocale(commodity, grouping) {
   return INDIAN_COMMODITIES.has(commodity) ? "en-IN" : "en-US";
 }
 
+const MAX_LOCALE_FRACTION_DIGITS = 20;
+
 export function formatNumber(value, places, commodity = "", grouping = "auto") {
   const locale = groupingLocale(commodity, grouping);
-  const opts = { minimumFractionDigits: places, maximumFractionDigits: places, useGrouping: !!locale };
+  const safePlaces = Number.isInteger(places)
+    ? Math.min(MAX_LOCALE_FRACTION_DIGITS, Math.max(0, places))
+    : 0;
+  const opts = { minimumFractionDigits: safePlaces, maximumFractionDigits: safePlaces, useGrouping: !!locale };
   return Math.abs(value).toLocaleString(locale ?? "en-US", opts);
 }
 
@@ -266,7 +271,7 @@ export function amountFromHledger(a) {
 }
 
 /* ----------------------------------------------- transaction <-> form text */
-const TXN_HEAD = /^(\d{4}[-/.]\d{1,2}[-/.]\d{1,2})(?:=\S+)?(?:(?:\s+(?:([*!])(?=\s|$)\s*)?(?:\(([^)]*)\)\s*)?(.*))|\s*)$/;
+const TXN_HEAD = /^(\d{4}[-/.]\d{1,2}[-/.]\d{1,2})(?:=\S+)?(?:(?:\s+(?:([*!])(?=\s|\([^)]*\)|;|$)\s*)?(?:\(([^)]*)\)\s*)?(.*))|\s*)$/;
 
 /**
  * Reads ONE transaction's text into form fields. Used only by the
@@ -303,6 +308,32 @@ export function parseTxnText(text) {
 }
 
 /**
+ * Prepares a raw-mode transaction duplicate:
+ *  - Skips blank lines and leading `;` / `#` / `*` comment lines to find the transaction header line.
+ *  - Replaces the primary date with `nextDate` and drops any stale `=date2` secondary date.
+ *  - Clears any `*` or `!` status marker on the header line (matching Form-mode duplication).
+ *  - Preserves all comments, codes, descriptions, postings, and original line endings.
+ */
+export function prepareRawDuplicate(sourceText, nextDate = todayIso()) {
+  const src = String(sourceText ?? "");
+  const parts = src.split(/(\r\n|\n|\r)/);
+  const HEADER_RE = /^(\s*)(\d{4}[-/.]\d{1,2}[-/.]\d{1,2})(?:=\d{4}[-/.]\d{1,2}[-/.]\d{1,2})?(?:([ \t]+)([*!])(?=[ \t]|\([^)]*\)|;|$))?(.*)$/;
+  for (let i = 0; i < parts.length; i += 2) {
+    const line = parts[i];
+    if (!line.trim() || /^\s*[;#]/.test(line) || /^\*/.test(line)) continue;
+    const m = HEADER_RE.exec(line);
+    if (!m) break;
+    const [, indent, , wsBeforeStatus, status, rest] = m;
+    const needSpace = Boolean(status && rest && !/^[ \t]/.test(rest));
+    parts[i] = status
+      ? `${indent}${nextDate}${needSpace ? wsBeforeStatus : ""}${rest}`
+      : `${indent}${nextDate}${wsBeforeStatus ?? ""}${rest}`;
+    break;
+  }
+  return parts.join("");
+}
+
+/**
  * True when the text carries things Form mode can't keep (leading/multiline/posting comments,
  * `#` comments, Org headings, posting-level status marks, transaction codes, secondary dates,
  * or multiple transactions). Transaction-level status (`*` / `!`) and a single inline header
@@ -320,7 +351,7 @@ export function needsRawEditing(text) {
   if (restLines.some((l) => /;/.test(l) || /^\s+[*!](?:\s|$)/.test(l))) return true;
   const head = lines[first].trim();
   if (/^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}=\S+/.test(head)) return true;
-  if (/^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\s+(?:[*!](?:\s|$)\s*)?\([^)]*\)/.test(head)) return true;
+  if (/^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\s+(?:[*!]\s*)?\([^)]*\)/.test(head)) return true;
   return false;
 }
 
@@ -513,7 +544,7 @@ export function buildTransactionText({ date, status = "", description, comment =
   const cleanDesc = String(description ?? "").trim();
   if (/[\r\n]/.test(cleanDesc)) throw new Error("The description must be on one line.");
   if (/;/.test(cleanDesc)) throw new Error("Descriptions can't contain ';' in Form mode (hledger treats ';' as a comment). Put comments or tags in the Note / tags field, or switch to Raw text.");
-  if (/^[*!](?:\s|$)/.test(cleanDesc) || /^\([^)]*\)/.test(cleanDesc)) throw new Error("Descriptions can't start with '*', '!', or '(code)' in Form mode (hledger treats those as status marks or codes). Use the Status selector or switch to Raw text.");
+  if (/^[*!](?:\s|\([^)]*\)|;|$)/.test(cleanDesc) || /^\([^)]*\)/.test(cleanDesc)) throw new Error("Descriptions can't start with '*', '!', or '(code)' in Form mode (hledger treats those as status marks or codes). Use the Status selector or switch to Raw text.");
   const cleanComment = String(comment ?? "").trim();
   if (/[\r\n]/.test(cleanComment)) throw new Error("Notes / tags must be on one line in Form mode. Switch to Raw text for multi-line comments.");
 

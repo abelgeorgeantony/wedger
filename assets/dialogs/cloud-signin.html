@@ -31,11 +31,10 @@
   .cs-guide__body li:last-child { margin-bottom: 0; }
   .cs-guide__link {
     display: inline-flex; align-items: center; gap: .3rem;
-    color: var(--accent); font-weight: 600; text-decoration: none;
+    font-weight: 600;
   }
-  .cs-guide__link:hover { text-decoration: underline; }
   .cs-guide__classic { margin-top: .55rem; padding-top: .55rem; border-top: 1px solid var(--border); font-size: .8rem; }
-  .cs-guide__classic summary { font-weight: 550; color: var(--text-muted); }
+  .cs-guide__classic summary { font-weight: 500; color: var(--text-muted); }
 
   .cs-who {
     display: flex; align-items: center; gap: .7rem;
@@ -45,11 +44,11 @@
   .cs-who__avatar {
     width: 2rem; height: 2rem; border-radius: 50%; overflow: hidden; flex: none;
     background: var(--selected); display: inline-flex; align-items: center; justify-content: center;
-    font-weight: 650; font-size: .9rem;
+    font-weight: 600; font-size: .9rem;
   }
   .cs-who__avatar img { width: 100%; height: 100%; object-fit: cover; }
   .cs-who__meta { flex: 1; min-width: 0; line-height: 1.25; }
-  .cs-who__name { font-family: var(--font-read); font-weight: 650; font-size: .9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cs-who__name { font-family: var(--font-read); font-weight: 600; font-size: .9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .cs-who__sub { font-family: var(--font-ui); font-size: .76rem; color: var(--text-muted); }
 
   .cs-repo-toolbar { display: flex; gap: .45rem; align-items: center; margin-bottom: .45rem; }
@@ -66,20 +65,12 @@
   }
   .cs-repo:last-child { border-bottom: 0; }
   .cs-repo:hover { background: var(--hover); }
-  .cs-repo[aria-selected="true"] { background: var(--selected); font-weight: 600; }
+  .cs-repo[aria-selected="true"] { background: var(--selected); box-shadow: inset 2px 0 0 var(--text); font-weight: 600; }
   .cs-repo__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .cs-repo__tag {
-    flex: none; font-family: var(--font-ui); font-size: .7rem; font-weight: 600;
-    padding: .08rem .4rem; border-radius: 999px;
-    background: var(--surface-2); border: 1px solid var(--border); color: var(--text-muted);
-  }
-  .cs-repo__tag--warn { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); background: var(--danger-soft); }
-  .cs-repo__tag--public { color: var(--warn, #9a6700); border-color: color-mix(in srgb, var(--warn, #9a6700) 40%, var(--border)); background: color-mix(in srgb, var(--warn, #9a6700) 10%, var(--surface)); }
   .cs-repolist__empty { padding: .85rem .75rem; font-size: .85rem; color: var(--text-muted); text-align: center; font-family: var(--font-read); display: flex; flex-direction: column; align-items: center; gap: .5rem; }
 
   .cs-manual-row { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-top: .45rem; font-size: .8rem; color: var(--text-muted); font-family: var(--font-read); flex-wrap: wrap; }
-  .cs-manual-row a { color: var(--accent); text-decoration: none; font-weight: 550; }
-  .cs-manual-row a:hover { text-decoration: underline; }
+  .cs-manual-row a { font-weight: 500; }
 
   .cs-advanced {
     margin-top: .85rem; padding: .6rem .8rem;
@@ -144,11 +135,11 @@
         <ol>
           <li>
             Have a private repository ready — or
-            <a class="cs-guide__link" href="https://github.com/new?name=wedger-ledger&visibility=private&description=Plain-text+accounting+files+for+Wedger" target="_blank" rel="noopener noreferrer">create one on GitHub ↗</a>
+            <a class="link cs-guide__link" href="https://github.com/new?name=wedger-ledger&visibility=private&description=Plain-text+accounting+files+for+Wedger" target="_blank" rel="noopener noreferrer">create one on GitHub ↗</a>
             (keep it <strong>Private</strong>).
           </li>
           <li>
-            <a class="cs-guide__link" href="https://github.com/settings/personal-access-tokens/new?name=Wedger+Sync&description=Sync+plain-text+accounting+files+with+Wedger&contents=write" target="_blank" rel="noopener noreferrer">Open GitHub's token page (prefilled) ↗</a>,
+            <a class="link cs-guide__link" href="https://github.com/settings/personal-access-tokens/new?name=Wedger+Sync&description=Sync+plain-text+accounting+files+with+Wedger&contents=write" target="_blank" rel="noopener noreferrer">Open GitHub's token page (prefilled) ↗</a>,
             pick <strong>Only select repositories</strong> → your ledger repo, and verify <strong>Contents: Read and write</strong>.
           </li>
           <li>Click <strong>Generate token</strong> and paste it above.</li>
@@ -157,7 +148,7 @@
         <details class="cs-guide__classic">
           <summary>Using a classic token instead?</summary>
           <div style="margin-top:.35rem;">
-            <a class="cs-guide__link" href="https://github.com/settings/tokens/new?scopes=repo&description=Wedger+Sync" target="_blank" rel="noopener noreferrer">Create a classic token with <code>repo</code> scope ↗</a>
+            <a class="link cs-guide__link" href="https://github.com/settings/tokens/new?scopes=repo&description=Wedger+Sync" target="_blank" rel="noopener noreferrer">Create a classic token with <code>repo</code> scope ↗</a>
             (grants access to all your private repos; a fine-grained token above is safer).
           </div>
         </details>
@@ -204,7 +195,7 @@
       </div>
       <div class="cs-manual-row">
         <span data-slot="selected-repo-hint">Select a repository above or type <code>owner/repo</code> and click Look up.</span>
-        <a href="https://github.com/new?name=wedger-ledger&visibility=private&description=Plain-text+accounting+files+for+Wedger" target="_blank" rel="noopener noreferrer">New private repo ↗</a>
+        <a class="link" href="https://github.com/new?name=wedger-ledger&visibility=private&description=Plain-text+accounting+files+for+Wedger" target="_blank" rel="noopener noreferrer">New private repo ↗</a>
       </div>
     </div>
 

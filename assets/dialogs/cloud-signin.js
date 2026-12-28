@@ -290,9 +290,9 @@ export async function mount({ root, params, close }) {
       },
         h("span", { class: "cs-repo__name" }, r.fullName),
         r.private
-          ? h("span", { class: "cs-repo__tag" }, "Private")
-          : h("span", { class: "cs-repo__tag cs-repo__tag--public", title: "Public repository — anyone on the internet can read files committed here" }, "Public"),
-        !r.canPush ? h("span", { class: "cs-repo__tag cs-repo__tag--warn" }, "Read-only") : null));
+          ? h("span", { class: "chip" }, "Private")
+          : h("span", { class: "chip", dataset: { tone: "warn" }, title: "Public repository — anyone on the internet can read files committed here" }, "Public"),
+        !r.canPush ? h("span", { class: "chip", dataset: { tone: "error" } }, "Read-only") : null));
 
     repoStatusEl.hidden = true;
     repoListEl.hidden = false;

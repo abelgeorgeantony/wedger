@@ -27,16 +27,19 @@ import { parseTimeclock } from "./timeclock.js";
 import { parseTimedot } from "./timedot.js";
 import { sessionHaystack, postingHaystack } from "./time-register.js";
 import { textRev, journalMatchKey, sessionMatchKey, postingMatchKey } from "./record-identity.js";
+import { resolveIncludePath } from "./paths.js";
 
 /* ------------------------------------------------------------------ formats */
 export const FORMATS = ["journal", "timeclock", "timedot"];
 export const FORMAT_LABEL = { journal: "Journal", timeclock: "Timeclock", timedot: "Timedot" };
-const FORMAT_RE = /\.(journal|timeclock|timedot)$/i;
+const FORMAT_RE = /\.(journal|hledger|timeclock|timedot)$/i;
 
-/** "journal" | "timeclock" | "timedot", or null for anything Activity does not read (.csv, .rules). */
+/** "journal" | "timeclock" | "timedot", or null for anything Activity does not read (.csv, .rules, .prices). */
 export function activityFormatOf(name) {
   const m = FORMAT_RE.exec(String(name ?? ""));
-  return m ? m[1].toLowerCase() : null;
+  if (!m) return null;
+  const ext = m[1].toLowerCase();
+  return ext === "hledger" ? "journal" : ext;
 }
 
 /* ----------------------------------------------------------------- helpers */
@@ -58,23 +61,28 @@ const messagesAt = (model, lines) => {
 /** Makes the identity part of a locator: how to recognise the record again when the file's text has changed. */
 function withMatch(records) {
   const total = new Map(), seen = new Map();
-  for (const r of records) total.set(r.matchKey, (total.get(r.matchKey) ?? 0) + 1);
+  const scopeKeyOf = (r) => `${r.locator.includedFrom ?? ""}\u0000${r.matchKey}`;
   for (const r of records) {
-    const ordinal = seen.get(r.matchKey) ?? 0;
-    seen.set(r.matchKey, ordinal + 1);
-    r.locator.match = { key: r.matchKey, ordinal, total: total.get(r.matchKey) };
+    const sk = scopeKeyOf(r);
+    total.set(sk, (total.get(sk) ?? 0) + 1);
+  }
+  for (const r of records) {
+    const sk = scopeKeyOf(r);
+    const ordinal = seen.get(sk) ?? 0;
+    seen.set(sk, ordinal + 1);
+    r.locator.match = { key: r.matchKey, ordinal, total: total.get(sk) };
     delete r.matchKey;
   }
   return records;
 }
 
 /** Fields every record has; the readers fill in the rest. */
-function base({ file, format, kind, id, order, rev, line = null, endLine = null }) {
+function base({ file, format, kind, id, order, rev, line = null, endLine = null, includedFrom = null }) {
   return {
     key: `${file}\u0000${format}\u0000${id}`, file, format, kind, order,
     date: null, endDate: null, timed: false, startSec: null, endSec: null,
     title: "", status: "ok", problems: [], detail: {}, haystack: "",
-    locator: { file, format, kind, id: String(id), line, endLine, rev, match: null },
+    locator: { file, format, kind, id: String(id), line, endLine, rev, ...(includedFrom ? { includedFrom } : {}), match: null },
     matchKey: "",
   };
 }
@@ -115,32 +123,72 @@ export function locateJournalLines(text, txns) {
 
 /**
  * @param txns  host.engine.transactions(...).data of THIS text
- * @returns {{ records: object[], skipped: number }}  `skipped` = transactions that come from included files; they are
- *   listed under their own file, so counting them here too would show every one of them twice.
+ * @returns {{ records: object[], skipped: number }}  `skipped` = transactions that come from included Activity-readable
+ *   files (they are listed under their own file so counting them here would double-count them). Transactions included
+ *   from non-Activity files (e.g. `.csv`) are retained under this journal so they are never silently dropped.
  */
-export function readJournal(name, text, txns, rev = textRev(text)) {
-  const own = txns.filter((t) => (!t.source || t.source === "input") && !t.isGenerated);
-  const lines = locateJournalLines(text, own);
-  const records = own.map((t, order) => {
+export function readJournal(name, text, txns, rev = textRev(text), { workspaceFiles = null } = {}) {
+  const kept = [];
+  const ownForLines = [];
+  let skipped = 0;
+
+  for (const t of txns) {
+    if (t.isGenerated) { skipped++; continue; }
+    const rawSource = t.source && t.source !== "input" ? String(t.source).trim() : null;
+    if (!rawSource) {
+      kept.push({ t, includedFrom: null });
+      ownForLines.push(t);
+      continue;
+    }
+    const clean = rawSource.replaceAll("\\", "/").replace(/^(?:\.\/|\/)+/, "");
+    if (clean === name) {
+      kept.push({ t, includedFrom: null });
+      ownForLines.push(t);
+      continue;
+    }
+    let resolved = clean;
+    if (workspaceFiles && !workspaceFiles.has(clean)) {
+      const rel = resolveIncludePath(name, rawSource);
+      if (rel.ok && workspaceFiles.has(rel.path)) resolved = rel.path;
+    } else if (!workspaceFiles && !clean.includes("/") && name.includes("/")) {
+      const rel = resolveIncludePath(name, rawSource);
+      if (rel.ok) resolved = rel.path;
+    }
+    if (resolved === name) {
+      kept.push({ t, includedFrom: null });
+      ownForLines.push(t);
+      continue;
+    }
+    const readable = activityFormatOf(resolved) != null;
+    const present = workspaceFiles ? workspaceFiles.has(resolved) : true;
+    if (readable && present) {
+      skipped++;
+    } else {
+      kept.push({ t, includedFrom: resolved });
+    }
+  }
+
+  const lines = locateJournalLines(text, ownForLines);
+  const records = kept.map(({ t, includedFrom }, order) => {
     const id = t.id ?? order;
-    const pos = lines.get(t);
-    const r = base({ file: name, format: "journal", kind: "transaction", id, order, rev, line: pos?.line ?? null, endLine: pos?.endLine ?? null });
+    const pos = includedFrom ? null : lines.get(t);
+    const r = base({ file: name, format: "journal", kind: "transaction", id, order, rev, line: pos?.line ?? null, endLine: pos?.endLine ?? null, includedFrom });
     const postings = (t.postings ?? []).map((p) => ({ account: String(p.account ?? ""), amount: p.amount == null ? "" : String(p.amount) }));
     const date = String(t.date ?? "");
     r.date = isIsoDate(date) ? date : null;
     if (!r.date) r.problems.push(`The date “${date}” isn't a date Activity can place on the calendar.`);
     r.status = r.date ? "ok" : "problem";
     r.title = String(t.description ?? "").trim() || "(no description)";
-    r.detail = { postings, hasDescription: !!String(t.description ?? "").trim() };
+    r.detail = { postings, hasDescription: !!String(t.description ?? "").trim(), ...(includedFrom ? { includedFrom } : {}) };
     r.haystack = [
-      name, date, r.date ? formatDateLong(r.date) : "",
+      name, includedFrom ?? "", date, r.date ? formatDateLong(r.date) : "",
       t.code ?? "", t.description ?? "", t.comment ?? "", t.rawText ?? "",
       ...postings.map((p) => `${p.account} ${p.amount}`),
     ].filter(Boolean).join("\n");
     r.matchKey = journalMatchKey(t);
     return r;
   });
-  return { records: withMatch(records), skipped: txns.length - own.length };
+  return { records: withMatch(records), skipped };
 }
 
 /* --------------------------------------------------------------- timeclock */
@@ -216,10 +264,10 @@ export function readTimedot(name, text, rev = textRev(text)) {
 }
 
 /** Reads one file for Activity. `txns` is only used (and required) for journals. */
-export function readFileRecords(name, text, { txns, rev } = {}) {
+export function readFileRecords(name, text, { txns, rev, workspaceFiles = null } = {}) {
   const format = activityFormatOf(name);
   const r = rev ?? textRev(text);
-  if (format === "journal") return readJournal(name, text, txns ?? [], r);
+  if (format === "journal") return readJournal(name, text, txns ?? [], r, { workspaceFiles });
   if (format === "timeclock") return readTimeclock(name, text, r);
   if (format === "timedot") return readTimedot(name, text, r);
   return { records: [], skipped: 0 };
@@ -234,12 +282,13 @@ export function readFileRecords(name, text, { txns, rev } = {}) {
  * @returns {{ ok: true, record, moved: boolean } | { ok: false, reason: "missing"|"ambiguous", message }}
  */
 export function resolveLocator(locator, current) {
+  const sameOrigin = (r) => (r.locator.includedFrom ?? "") === (locator.includedFrom ?? "");
   const sameRev = current.length > 0 && current[0].locator.rev === locator.rev;
   if (sameRev) {
-    const hit = current.find((r) => r.locator.id === locator.id);
+    const hit = current.find((r) => r.locator.id === locator.id && sameOrigin(r));
     if (hit && hit.locator.match.key === locator.match.key) return { ok: true, record: hit, moved: false };
   }
-  const same = current.filter((r) => r.locator.match.key === locator.match.key);
+  const same = current.filter((r) => sameOrigin(r) && r.locator.match.key === locator.match.key);
   if (!same.length) return { ok: false, reason: "missing", message: "That record is no longer in the file: it was changed or deleted after Activity last read it." };
   if (same.length !== locator.match.total) return { ok: false, reason: "ambiguous", message: "The file now holds a different number of identical records, so Activity can't tell which one you meant." };
   return { ok: true, record: same[Math.min(locator.match.ordinal, same.length - 1)], moved: true };

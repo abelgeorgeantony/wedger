@@ -36,6 +36,7 @@ export function pendingKeyFor(workspaceId) {
 
 /**
  * Loads durable staged deletes (`Array<{ name, baseSha }>`), renames (`Record<to, { from, baseSha }>`),
+ * displaced remote deletes (`Array<{ name, baseSha }>` for remote paths temporarily covered by a rename/recreate),
  * `firstDirtyAt`, and `refEtag`. Seamlessly upgrades legacy v1 string formats.
  */
 export function loadPendingState(workspaceId, storage = globalThis.localStorage) {
@@ -46,18 +47,23 @@ export function loadPendingState(workspaceId, storage = globalThis.localStorage)
   if (!raw) return empty;
   try {
     const p = JSON.parse(raw);
-    const deletes = [];
-    const seenDel = new Set();
-    if (Array.isArray(p?.deletes)) {
-      for (const item of p.deletes) {
-        const name = typeof item === "string" ? item : item?.name;
-        const baseSha = typeof item === "object" && typeof item?.baseSha === "string" ? item.baseSha : null;
-        if (typeof name === "string" && name && !seenDel.has(name)) {
-          seenDel.add(name);
-          deletes.push({ name, baseSha });
+    const parseDeleteList = (rawList) => {
+      const out = [];
+      const seen = new Set();
+      if (Array.isArray(rawList)) {
+        for (const item of rawList) {
+          const name = typeof item === "string" ? item : item?.name;
+          const baseSha = typeof item === "object" && typeof item?.baseSha === "string" ? item.baseSha : null;
+          if (typeof name === "string" && name && !seen.has(name)) {
+            seen.add(name);
+            out.push({ name, baseSha });
+          }
         }
       }
-    }
+      return out;
+    };
+    const deletes = parseDeleteList(p?.deletes);
+    const replacedDeletes = parseDeleteList(p?.replacedDeletes);
     const renames = {};
     if (p?.renames && typeof p.renames === "object") {
       for (const [to, val] of Object.entries(p.renames)) {
@@ -70,40 +76,51 @@ export function loadPendingState(workspaceId, storage = globalThis.localStorage)
     }
     const firstDirtyAt = Number.isFinite(p?.firstDirtyAt) ? p.firstDirtyAt : null;
     const refEtag = typeof p?.refEtag === "string" && p.refEtag ? p.refEtag : null;
-    return { deletes, renames, firstDirtyAt, refEtag };
+    return {
+      deletes,
+      ...(replacedDeletes.length ? { replacedDeletes } : {}),
+      renames,
+      firstDirtyAt,
+      refEtag,
+    };
   } catch {
     return empty;
   }
 }
 
 /**
- * Persists durable staged deletes & renames (including `baseSha` for delete/modify & rename/modify
- * conflict detection). Accepts Maps, Sets, Arrays, or plain objects.
+ * Persists durable staged deletes, displaced remote deletes & renames (including `baseSha` for
+ * delete/modify & rename/modify conflict detection). Accepts Maps, Sets, Arrays, or plain objects.
  */
 export function savePendingState(workspaceId, state, storage = globalThis.localStorage) {
   const key = pendingKeyFor(workspaceId);
   if (!key) return false;
 
-  const deletes = [];
-  const seenDel = new Set();
-  const rawDeletes = state.deletes;
-  if (rawDeletes instanceof Map) {
-    for (const [name, sha] of rawDeletes.entries()) {
-      if (typeof name === "string" && name && !seenDel.has(name)) {
-        seenDel.add(name);
-        deletes.push({ name, baseSha: typeof sha === "string" ? sha : (sha?.baseSha ?? null) });
+  const serializeDeleteList = (rawList) => {
+    const out = [];
+    const seen = new Set();
+    if (rawList instanceof Map) {
+      for (const [name, sha] of rawList.entries()) {
+        if (typeof name === "string" && name && !seen.has(name)) {
+          seen.add(name);
+          out.push({ name, baseSha: typeof sha === "string" ? sha : (sha?.baseSha ?? null) });
+        }
+      }
+    } else if (rawList) {
+      for (const item of rawList) {
+        const name = typeof item === "string" ? item : item?.name;
+        const baseSha = typeof item === "object" && typeof item?.baseSha === "string" ? item.baseSha : null;
+        if (typeof name === "string" && name && !seen.has(name)) {
+          seen.add(name);
+          out.push({ name, baseSha });
+        }
       }
     }
-  } else if (rawDeletes) {
-    for (const item of rawDeletes) {
-      const name = typeof item === "string" ? item : item?.name;
-      const baseSha = typeof item === "object" && typeof item?.baseSha === "string" ? item.baseSha : null;
-      if (typeof name === "string" && name && !seenDel.has(name)) {
-        seenDel.add(name);
-        deletes.push({ name, baseSha });
-      }
-    }
-  }
+    return out;
+  };
+
+  const deletes = serializeDeleteList(state.deletes);
+  const replacedDeletes = serializeDeleteList(state.replacedDeletes);
 
   const renames = {};
   const rawRenames = state.renames instanceof Map
@@ -119,11 +136,13 @@ export function savePendingState(workspaceId, state, storage = globalThis.localS
 
   const firstDirtyAt = Number.isFinite(state.firstDirtyAt) ? state.firstDirtyAt : null;
   const refEtag = typeof state.refEtag === "string" && state.refEtag ? state.refEtag : null;
-  if (!deletes.length && !Object.keys(renames).length && firstDirtyAt == null && !refEtag) {
+  if (!deletes.length && !replacedDeletes.length && !Object.keys(renames).length && firstDirtyAt == null && !refEtag) {
     safeRemove(storage, key);
     return true;
   }
-  return safeSet(storage, key, JSON.stringify({ v: 2, deletes, renames, firstDirtyAt, refEtag }));
+  const payload = { v: 2, deletes, renames, firstDirtyAt, refEtag };
+  if (replacedDeletes.length) payload.replacedDeletes = replacedDeletes;
+  return safeSet(storage, key, JSON.stringify(payload));
 }
 
 export function clearPendingState(workspaceId, storage = globalThis.localStorage) {

@@ -14,7 +14,7 @@
 import { h } from "../js/shell/core.js";
 import { createBoundEditor } from "../js/codemirror/bundle.js";
 import {
-  buildTransactionText, parseTxnText, needsRawEditing, parseAmountText, hasCostClause,
+  buildTransactionText, parseTxnText, needsRawEditing, prepareRawDuplicate, parseAmountText, hasCostClause,
   todayIso, formatMoney, formatNumber, isBareNumber, splitSimpleAmount, composePostingAmount, evaluateMathExpr,
 } from "../js/shell/format.js";
 
@@ -93,6 +93,7 @@ export function mount({ root, params, close }) {
   const {
     txn = null,
     duplicate = false,
+    targetFile = null,
     accounts = [],
     defaultCommodity = "",
     numberGrouping = "auto",
@@ -173,7 +174,7 @@ export function mount({ root, params, close }) {
       })).replace(/\r\n?/g, "\n")
     : "";
   const parsed = txn ? parseTxnText(sourceText) : null;
-  const txnNeedsRaw = Boolean(txn && (needsRawEditing(sourceText) || !parsed));
+  const txnNeedsRaw = Boolean(txn && (txn.code || txn.date2 || needsRawEditing(sourceText) || !parsed));
   form.elements.date.value = isEdit ? (txn?.date || todayIso()) : todayIso();
   form.elements.description.value = txn?.description ?? "";
   if (form.elements.status) {
@@ -185,7 +186,9 @@ export function mount({ root, params, close }) {
   }
   if (isEdit) {
     slot("title").textContent = "Edit transaction";
-    slot("subtitle").textContent = "hledger checks that it still balances before anything is saved.";
+    slot("subtitle").textContent = targetFile
+      ? `Editing in ${targetFile}. hledger checks that it still balances before saving.`
+      : "hledger checks that it still balances before anything is saved.";
     submitBtn.textContent = "Save changes";
     slot("again-row").hidden = true;
     if (!txn.description) form.elements.description.required = false;
@@ -468,7 +471,7 @@ export function mount({ root, params, close }) {
   // A transaction with posting comments, codes, or secondary dates would lose them in Form mode: open as raw text.
   if (txnNeedsRaw) {
     raw.value = isDuplicate
-      ? sourceText.replace(/^(\s*)(\d{4}[-/.]\d{1,2}[-/.]\d{1,2})/, `$1${todayIso()}`)
+      ? prepareRawDuplicate(sourceText, todayIso())
       : sourceText;
     mode = "raw";
     showPanes();

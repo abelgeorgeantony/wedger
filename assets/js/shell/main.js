@@ -6,12 +6,38 @@ import { engine } from "./engine.js";
 import { editors } from "./editor-service.js";
 import { initSidebar } from "./sidebar.js";
 import { shortcuts } from "./keyboard-shortcuts.js";
-import { fileUri, parseUri, extOf } from "./core.js";
+import { fileUri, parseUri } from "./core.js";
+import { isJournalExt, isJournalSyntaxExt } from "./paths.js";
 import { installSampleWorkspace } from "./sample-workspace.js";
 import { offline } from "./offline.js";
+import { mountGameOfLife } from "./game-of-life.js";
 
 const $ = (id) => document.getElementById(id);
 const TABS_KEY = "wedger_open_tabs";
+const BOOT_ENGINE_WAIT_MS = 8000;
+
+function dismissOverlay(overlay) {
+  if (!overlay || overlay.hidden) return;
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
+    overlay.hidden = true;
+    return;
+  }
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(fallback);
+    overlay.removeEventListener("transitionend", onEnd);
+    overlay.hidden = true;
+    overlay.classList.remove("is-leaving");
+  };
+  const onEnd = (e) => {
+    if (e.target === overlay && e.propertyName === "opacity") finish();
+  };
+  const fallback = setTimeout(finish, 220);
+  overlay.addEventListener("transitionend", onEnd);
+  overlay.classList.add("is-leaving");
+}
 
 function tabOptionsMenu() {
   const hasTabs = editors.tabs.length > 0;
@@ -109,10 +135,11 @@ async function restoreTabs() {
     }
   }
   if (!uris.length) { await editors.open("wedger:welcome"); return; }
-  // Tabs are added synchronously (so their order is kept) and mount in parallel.
-  await Promise.all(uris.map((uri) => editors.open(uri, { focus: false })));
   const activeUri = typeof saved?.active === "string" ? saved.active : null;
-  await editors.open(activeUri && valid(activeUri) ? activeUri : uris[0]);
+  const targetActive = activeUri && valid(activeUri) ? activeUri : uris[0];
+  // Tabs are added synchronously in saved order and mount in parallel; only the target active tab starts active
+  // so hidden .journal tabs stay lazy instead of queueing ahead of the active tab on engine.#chain.
+  await Promise.all(uris.map((uri) => editors.open(uri, { focus: uri === targetActive, autoFocus: false })));
 }
 
 async function boot() {
@@ -138,7 +165,8 @@ async function boot() {
         editors.retarget(oldUri, newUri, ev.name);
         // Renaming across kinds (e.g. work.journal -> work.timeclock, or bank.csv <-> bank.journal) needs a fresh viewer: save, close, reopen.
         const wanted = registry.resolve(newUri);
-        const crossedJournal = (extOf(ev.oldName) === ".journal") !== (extOf(ev.name) === ".journal");
+        const crossedJournal = isJournalExt(ev.oldName) !== isJournalExt(ev.name)
+          || isJournalSyntaxExt(ev.oldName) !== isJournalSyntaxExt(ev.name);
         if (tab && wanted && (tab.contrib?.viewType !== wanted.viewType || crossedJournal)) {
           const focus = editors.activeId === tab.id;
           const tabIndex = editors.tabs.indexOf(tab);
@@ -161,14 +189,16 @@ async function boot() {
       if (ev.kind === "reload") {
         for (const t of [...editors.tabs]) {
           const { scheme, path } = parseUri(t.uri);
-          if (scheme === "file" && !host.files.exists(path)) editors.close(t.id, { force: true });
+          if (scheme !== "file") continue;
+          if (ev.workspaceChanged) editors.close(t.id, { force: true, discard: true });
+          else if (!host.files.exists(path)) editors.close(t.id, { force: true });
         }
       }
     });
 
     initSidebar({ host, editors });
     $("file-tab-options-btn").addEventListener("click", tabOptionsMenu);
-    $("editor-empty").querySelectorAll("[data-open]").forEach((b) => b.addEventListener("click", () => host.open(b.dataset.open)));
+    mountGameOfLife($("editor-empty"));
 
     await restoreTabs();
     try {
@@ -189,12 +219,43 @@ async function boot() {
     // Don't lose unsaved raw edits — or forget uncommitted GitHub changes — on an accidental close/reload.
     window.addEventListener("beforeunload", (e) => {
       editors.flushAutoSavesSync();
-      const hasUnsavedTabs = editors.tabs.some((t) => t.dirty);
+      const hasUnsavedTabs = editors.hasUnsavedTabs();
       const hasUncommittedGitHub = host.auth.provider === "github"
         && host.settings.get("githubWarnOnClose")
         && (host.sync.pending > 0 || host.sync.conflicts.length > 0);
       if (hasUnsavedTabs || hasUncommittedGitHub) { e.preventDefault(); e.returnValue = ""; }
     });
+
+    const activeReady = editors.active?.instance?.whenInitialReady;
+    if (typeof activeReady === "function") {
+      const details = $("loading-details");
+      let settled = false;
+      const offProgress = engine.on("progress", (msg) => {
+        if (!settled && msg && details) details.textContent = msg;
+      });
+      let readyP;
+      try { readyP = Promise.resolve(activeReady()).catch(() => {}); }
+      catch { readyP = Promise.resolve(); }
+      readyP.then(() => { settled = true; });
+      // Only show the engine-loading status copy if the active tab actually waits past an immediate settle
+      // (so .journal Raw, .csv, .rules, .prices, and journal-free Activity never flash "Loading the accounting engine…").
+      Promise.resolve().then(() => Promise.resolve()).then(() => {
+        if (!settled && details) {
+          details.textContent = engine.progress || (engine.ready ? "Reading your journal…" : "Loading the accounting engine…");
+        }
+      });
+      let timer = null;
+      try {
+        await Promise.race([
+          readyP,
+          new Promise((resolve) => { timer = setTimeout(resolve, BOOT_ENGINE_WAIT_MS); }),
+        ]);
+      } finally {
+        settled = true;
+        if (timer != null) clearTimeout(timer);
+        offProgress();
+      }
+    }
 
     if (host.auth.provider === "github" && host.auth.expired) {
       host.notify("Your GitHub token expired, but your local files are safe. Open GitHub sync to reconnect.", "error", 6500);
@@ -203,7 +264,7 @@ async function boot() {
       host.notify(`${n} uncommitted ${n === 1 ? "change" : "changes"} restored from your last session. Open GitHub sync to commit & push.`, "info", 5500);
     }
 
-    overlay.hidden = true;
+    dismissOverlay(overlay);
   } catch (err) {
     console.error(err);
     overlay.classList.add("is-error");

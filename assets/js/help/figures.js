@@ -9,7 +9,7 @@
 import { h } from "../shell/core.js";
 import { escapeHtml } from "./markdown.js";
 
-const STYLESHEETS = ["css/base.css", "css/components.css", "css/time.css"];
+const STYLESHEETS = ["css/fonts.css", "css/base.css", "css/components.css", "css/time.css"];
 const DEFAULT_MAX_HEIGHT = 1450;
 const MIN_HEIGHT = 36;
 
@@ -187,7 +187,7 @@ const FIXTURES = {
     if (destNum) destNum.textContent = "3";
     const cols = doc.querySelector('[data-slot="columns"]');
     if (cols) {
-      cols.replaceChildren(...["Date", "Description", "Amount"].map((c) => makeEl(doc, "span", { class: "chip" }, c)));
+      cols.replaceChildren(...["Date", "Description", "Amount"].map((c) => makeEl(doc, "span", { class: "chip chip--mono" }, c)));
     }
     const savedRules = doc.querySelector('[name="savedRules"]');
     if (savedRules) savedRules.replaceChildren(makeEl(doc, "option", { value: "" }, "Use a saved rules file…"));
@@ -196,7 +196,7 @@ const FIXTURES = {
     const rulesName = doc.querySelector('[data-slot="rules-name"]');
     if (rulesName) rulesName.textContent = "statement.csv.rules";
     const pill = doc.querySelector('[data-slot="pill"]');
-    if (pill) { pill.textContent = "2 transactions"; pill.className = "pill pill--ok"; }
+    if (pill) { pill.textContent = "2 transactions"; pill.className = "chip"; pill.dataset.tone = "ok"; }
     const preview = doc.querySelector('[data-slot="preview"]');
     if (preview) {
       preview.replaceChildren(
@@ -288,9 +288,9 @@ const FIXTURES = {
             running ? makeEl(doc, "button", { class: "btn btn--small tv-row__clockout", type: "button" }, "Clock out") : null));
       list.replaceChildren(
         makeEl(doc, "section", { class: "tv-day" },
-          makeEl(doc, "div", { class: "tv-day__head" },
-            makeEl(doc, "h3", { class: "tv-day__date" }, "Sun, 12 Apr 2026"),
-            makeEl(doc, "span", { class: "tv-day__count" }, "2 sessions")),
+          makeEl(doc, "div", { class: "group-head" },
+            makeEl(doc, "h3", { class: "group-head__title tv-day__date" }, "Sun, 12 Apr 2026"),
+            makeEl(doc, "span", { class: "group-head__meta" }, "2 sessions")),
           mkSession({ account: "work:review", desc: "Pull request review", range: "13:00 – now", dur: "45m", sub: "so far (estimate)", running: true }),
           mkSession({ account: "client:acme", desc: "API integration", range: "09:00 – 11:30", dur: "2h 30m", sub: "2.50 h", running: false })));
     }
@@ -319,8 +319,8 @@ const FIXTURES = {
             makeEl(doc, "span", { class: "tv-row__sub" }, hrs)));
       list.replaceChildren(
         makeEl(doc, "section", { class: "tv-day" },
-          makeEl(doc, "div", { class: "tv-day__head" },
-            makeEl(doc, "h3", { class: "tv-day__date" }, "Sun, 12 Apr 2026"),
+          makeEl(doc, "div", { class: "group-head" },
+            makeEl(doc, "h3", { class: "group-head__title tv-day__date" }, "Sun, 12 Apr 2026"),
             makeEl(doc, "span", { class: "tv-day__spacer" }),
             makeEl(doc, "span", { class: "tv-day__total" }, "3h 30m")),
           mkEntry({ account: "client:acme", raw: ".... .... ..", dur: "2h 30m", hrs: "2.50 h" }),
@@ -371,7 +371,7 @@ const FIXTURES = {
     const stagedList = doc.querySelector('[data-slot="gh-staged-list"]');
     if (stagedList) {
       stagedList.replaceChildren(
-        makeEl(doc, "li", { class: "gs-staged__chip" },
+        makeEl(doc, "li", { class: "chip chip--mono" },
           makeEl(doc, "span", { class: "gs-staged__tag gs-staged__tag--edit" }, "~"),
           "finance.journal"));
     }
@@ -381,16 +381,16 @@ const FIXTURES = {
     if (warnSwitch) warnSwitch.checked = true;
     const filesBox = doc.querySelector('[data-slot="files"]');
     if (filesBox) {
-      const mkRow = (name, edited, status, cls) => makeEl(doc, "tr", {},
+      const mkRow = (name, edited, status, tone) => makeEl(doc, "tr", {},
         makeEl(doc, "td", { class: "gs-files__name" }, name),
         makeEl(doc, "td", {}, edited),
-        makeEl(doc, "td", {}, makeEl(doc, "span", { class: `pill${cls ? ` ${cls}` : ""}` }, status)));
+        makeEl(doc, "td", {}, makeEl(doc, "span", { class: "chip", ...(tone ? { "data-tone": tone } : {}) }, status)));
       filesBox.replaceChildren(
         makeEl(doc, "table", { class: "gs-files" },
           makeEl(doc, "thead", {}, makeEl(doc, "tr", {}, makeEl(doc, "th", {}, "File"), makeEl(doc, "th", {}, "Edited"), makeEl(doc, "th", {}, "Status"))),
           makeEl(doc, "tbody", {},
             mkRow("finance.journal", "just now", "Uncommitted", ""),
-            mkRow("work.timeclock", "Synced from GitHub", "Synced", "pill--ok"))));
+            mkRow("work.timeclock", "Synced from GitHub", "Synced", "ok"))));
     }
   },
 
@@ -448,14 +448,6 @@ function syncThemeToFrame(frameDoc) {
   if (fs) frameDoc.documentElement.style.setProperty("--base-font-size", fs);
   else frameDoc.documentElement.style.removeProperty("--base-font-size");
   return fs !== prevFs;
-}
-
-function parentFontLinks() {
-  return [...document.querySelectorAll('head link[rel="stylesheet"][href]')]
-    .map((l) => l.href)
-    .filter((href) => /fonts\.googleapis\.com|font/i.test(href))
-    .map((href) => `<link rel="stylesheet" href="${escapeHtml(href)}">`)
-    .join("");
 }
 
 function isRectVisible(r) {
@@ -571,7 +563,7 @@ export async function mountFigure(container, spec, { assets, onShowMeError, isCa
   const built = await buildMarkup(spec, assets);
   if (!alive()) return () => {};
 
-  const links = parentFontLinks() + STYLESHEETS.map((s) => `<link rel="stylesheet" href="${escapeHtml(assets.url(s).href)}">`).join("");
+  const links = STYLESHEETS.map((s) => `<link rel="stylesheet" href="${escapeHtml(assets.url(s).href)}">`).join("");
   const dark = document.documentElement.classList.contains("dark-mode") ? ' class="dark-mode"' : "";
   const fs = document.documentElement.style.getPropertyValue("--base-font-size");
   const fsStyle = fs ? ` style="--base-font-size:${escapeHtml(fs)}"` : "";

@@ -5,15 +5,13 @@
 
   .ro { flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: .8rem clamp(.85rem, 2.5vw, 1.85rem) 2.5rem; }
   .ro__inner { max-width: 58rem; margin: 0 auto; }
-  .ro__empty { text-align: center; padding: 3.5rem 1.25rem; border: 1px dashed var(--border-strong); border-radius: var(--radius); background: var(--surface); color: var(--text-muted); font-family: var(--font-read); }
-  .ro__empty strong { display: block; color: var(--text); font-size: 1.05rem; margin-bottom: .35rem; }
   .ro__chips { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: .75rem; }
 
   /* Right-side bookmark rail (shown on desktop >= 900px when reports exist — zero double-sidebar clutter on the left) */
   .ro-rail {
     display: none;
     flex: none;
-    width: 244px;
+    width: 17.5rem;
     border-left: 1px solid var(--border);
     background: var(--surface-2);
     overflow-y: auto;
@@ -21,7 +19,7 @@
   }
   .ro-rail[hidden] { display: none !important; }
   @container ro (min-width: 900px) {
-    .ro-rail { display: flex; flex-direction: column; gap: 3px; }
+    .ro-rail { display: flex; flex-direction: column; gap: .2rem; }
   }
   .ro-rail__head {
     display: flex; align-items: center; justify-content: space-between;
@@ -33,7 +31,7 @@
   }
   .ro-rail__item {
     position: relative;
-    display: flex; flex-direction: column; gap: 3px;
+    display: flex; flex-direction: column; gap: .2rem;
     width: 100%; padding: .5rem .6rem .5rem .72rem;
     border: 0; border-radius: var(--radius-sm);
     background: transparent; color: var(--text); text-align: left;
@@ -42,16 +40,16 @@
   .ro-rail__item:hover { background: var(--hover); }
   .ro-rail__item.is-active { background: var(--selected); }
   .ro-rail__item.is-active::before {
-    content: ""; position: absolute; inset-block: 5px; inset-inline-start: 0;
-    width: 2.5px; border-radius: 2px; background: var(--accent);
+    content: ""; position: absolute; inset-block: .3rem; inset-inline-start: 0;
+    width: 2px; background: var(--text);
   }
   .ro-rail__item.is-collapsed .ro-rail__name { color: var(--text-muted); }
-  .ro-rail__top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .ro-rail__top { display: flex; align-items: center; gap: .4rem; min-width: 0; }
   .ro-rail__name { flex: 1; min-width: 0; font-family: var(--font-read); font-size: .85rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .ro-rail__tag { font-family: var(--font-ui); font-size: .64rem; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); flex: none; }
+  .ro-rail__tag { font-family: var(--font-ui); font-size: .64rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); flex: none; }
   .ro-rail__tag--err { color: var(--danger); }
-  .ro-rail__tag--run { color: var(--accent); }
-  .ro-rail__sub { display: flex; align-items: center; gap: 5px; min-width: 0; font-family: var(--font-ui); font-size: .72rem; color: var(--text-muted); }
+  .ro-rail__tag--run { color: var(--text); }
+  .ro-rail__sub { display: flex; align-items: center; gap: .35rem; min-width: 0; font-family: var(--font-ui); font-size: .72rem; color: var(--text-muted); }
   .ro-rail__sub .file-icon, .ro-rail__sub .file-icon-fallback { width: .85rem; height: .85rem; flex: none; vertical-align: 0; }
   .ro-rail__file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ro-rail__q { font-family: var(--font-raw); font-size: .7rem; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -74,7 +72,7 @@
   }
   .ro-entry.is-collapsed .ro-entry__head { border-bottom: 0; }
   .ro-entry__lead {
-    display: flex; flex-direction: column; gap: 2px;
+    display: flex; flex-direction: column; gap: .15rem;
     min-width: 0; flex: 1;
   }
   .ro-entry__toggle {
@@ -87,15 +85,9 @@
   .ro-entry__chev { flex: none; color: var(--text-muted); transition: transform .12s ease; }
   .ro-entry.is-collapsed .ro-entry__chev { transform: rotate(-90deg); }
   .ro-entry__title-row { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem .55rem; min-width: 0; flex: 1; }
-  .ro-entry__title { font-family: var(--font-read); font-size: .98rem; font-weight: 650; color: var(--text); letter-spacing: -.005em; white-space: nowrap; }
-  .ro-entry__query {
-    font-family: var(--font-raw); font-size: .76rem; color: var(--text-muted);
-    padding: .06rem .45rem; border-radius: 4px;
-    background: var(--surface); border: 1px solid var(--border-strong);
-    white-space: nowrap;
-  }
+  .ro-entry__title { font-family: var(--font-read); font-size: .98rem; font-weight: 600; color: var(--text); letter-spacing: -.005em; white-space: nowrap; }
   .ro-entry__meta {
-    display: flex; align-items: center; gap: 5px; min-width: 0;
+    display: flex; align-items: center; gap: .35rem; min-width: 0;
     padding: 0 .45rem .15rem 2.15rem;
     font-family: var(--font-ui); color: var(--text-muted); font-size: .76rem;
     overflow: hidden; white-space: nowrap;
@@ -112,7 +104,7 @@
     border-radius: var(--radius-sm);
     background: var(--surface);
     color: var(--text-muted);
-    font-family: var(--font-ui); font-size: .74rem; font-weight: 550;
+    font-family: var(--font-ui); font-size: .74rem; font-weight: 500;
     cursor: pointer; white-space: nowrap;
     transition: background-color .12s ease, color .12s ease, border-color .12s ease;
   }
@@ -134,7 +126,7 @@
   .ro-entry__actions .icon-btn:first-child { border-top-left-radius: calc(var(--radius-sm) - 1px); border-bottom-left-radius: calc(var(--radius-sm) - 1px); }
   .ro-entry__actions .icon-btn:last-child { border-right: 0; border-top-right-radius: calc(var(--radius-sm) - 1px); border-bottom-right-radius: calc(var(--radius-sm) - 1px); }
   .ro-entry__actions .icon-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
-  .ro-entry__actions .icon-btn:focus-visible { outline: 2px solid transparent; box-shadow: inset 0 0 0 2px var(--accent); }
+  .ro-entry__actions .icon-btn:focus-visible { outline: 2px solid transparent; box-shadow: inset 0 0 0 2px var(--text); }
   .ro-entry__actions .icon-btn--danger:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); }
 
   .ro-entry__body { padding: .95rem 1.15rem 1.05rem; }
@@ -144,9 +136,6 @@
   .ro-raw { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); overflow: hidden; }
   .ro-raw .cm-wrapper { height: auto; }
   .ro-raw .cm-editor { height: auto; max-height: 28rem; }       /* grows with the output, scrolls past 28rem */
-
-  .ro-status { flex: none; display: flex; gap: 1.1rem; align-items: center; flex-wrap: wrap; padding: .28rem .9rem; font-size: .8rem; color: var(--text-muted); background: var(--sidebar-bg); border-top: 1px solid var(--border); }
-  .ro-status__spacer { flex: 1; }
 
   @media (max-width: 560px) {
     .ro { padding: .6rem .65rem 2rem; }
@@ -161,14 +150,14 @@
     <div class="ro__inner">
       <div class="ro__chips" data-slot="chips" hidden></div>
       <div data-slot="list"></div>
-      <div class="ro__empty" data-slot="empty" hidden></div>
+      <div class="empty-state" data-slot="empty" hidden></div>
     </div>
   </div>
   <aside class="ro-rail" data-slot="rail" aria-label="Reports bookmarks" hidden></aside>
 </div>
-<footer class="ro-status" role="status">
+<footer class="statusbar" role="status">
   <span data-slot="status-count"></span>
   <span data-slot="status-mode"></span>
-  <span class="ro-status__spacer"></span>
+  <span class="statusbar__spacer"></span>
   <span data-slot="status-engine"></span>
 </footer>

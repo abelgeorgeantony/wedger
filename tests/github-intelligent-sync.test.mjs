@@ -366,7 +366,7 @@ test("GitHubSync.syncAll respects pending deletes and renames instead of resurre
     if (url.endsWith("/git/commits/newhead")) {
       return { ok: true, status: 200, headers: new Headers(), text: async () => JSON.stringify({ tree: { sha: "tree2" } }) };
     }
-    if (url.endsWith("/git/trees/tree2")) {
+    if (url.includes("/git/trees/tree2")) {
       return {
         ok: true, status: 200, headers: new Headers(),
         text: async () => JSON.stringify({

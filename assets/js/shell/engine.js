@@ -19,6 +19,7 @@
 import { Emitter } from "./core.js";
 import { inputFormatOf } from "./time-format.js";
 import { parseTimeclock } from "./timeclock.js";
+import { resolveIncludePath } from "./paths.js";
 
 const hasOpenTimeclock = (text) => parseTimeclock(text).sessions.some((s) => s.status === "open");
 
@@ -27,10 +28,9 @@ const isPrivateHost = (h) =>
   /^10\.\d+\.\d+\.\d+$/.test(h) || /^192\.168\.\d+\.\d+$/.test(h) || /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/.test(h);
 
 /**
- * Production WASM bundle URL. Pin `@main` to an immutable release tag or commit SHA
- * (e.g. `@v2.0.0`) once a release tag is cut in `abelgeorgeantony/hledger-lib-wasm`.
+ * Production WASM bundle URL pinned to an immutable release tag in `abelgeorgeantony/hledger-lib-wasm`.
  */
-export const CDN_LIB_BASE = "https://cdn.jsdelivr.net/gh/abelgeorgeantony/hledger-lib-wasm@v2.0.0/";
+export const CDN_LIB_BASE = "https://cdn.jsdelivr.net/gh/abelgeorgeantony/hledger-lib-wasm@v2.1.0/";
 
 function normalizeBaseUrl(raw) {
   const s = String(raw ?? "").trim();
@@ -119,7 +119,7 @@ export const OUTDATED_STATEMENTS_MESSAGE =
   "This build of the hledger engine calculates Balance sheet and Income statement totals incorrectly (liabilities and revenues carry the wrong sign, " +
   "the Net line is wrong, and a Balance sheet with a start date drops earlier balances), so Wedger won't show them. " +
   "Rebuild and publish hledger-lib-wasm with the corrected statement reports, then reload this page.";
-const INCLUDE_RE = /^[ \t]*!?include[ \t]/m;
+const INCLUDE_RE = /^!?include[ \t]/m;
 
 /** What an engine build must provide before it may read each time format. Journals work on every build. */
 const FORMAT_FEATURES = { journal: [], timeclock: ["parse-file", "timeclock-reader"], timedot: ["parse-file", "timedot-reader"] };
@@ -298,27 +298,47 @@ class Engine extends Emitter {
   }
 
   /**
-   * Makes `text` the loaded file, parsed as `format`. Text, format and forecast are all part of the identity of
-   * what is loaded, so the same text under two formats can never be answered from the other's parse.
+   * Makes `text` the loaded file, parsed as `format`. Text, format, forecast and filePath are all part of the identity
+   * of what is loaded, so the same text under two formats or folders can never be answered from the other's parse.
    * Forecasts are a journal feature; they never apply to (or split the cache of) a time file.
    */
-  async #use(session, text, format, forecast) {
+  async #use(session, text, format, forecast, filePath = "") {
     const wantForecast = format === "journal" && forecast;
     const loaded = this.#loaded;
     // Timeclock files with running sessions depend on wall-clock time at parse time; always re-parse so asOf stays current.
     const timeDependent = format === "timeclock" && hasOpenTimeclock(text);
-    if (!timeDependent && loaded && loaded.text === text && loaded.format === format && loaded.forecast === wantForecast && loaded.fsVersion === this.#fsVersion) return { ok: true };
+    if (!timeDependent && loaded && loaded.text === text && loaded.format === format && loaded.forecast === wantForecast && loaded.filePath === filePath && loaded.fsVersion === this.#fsVersion) return { ok: true };
     this.#loaded = null;
+    const passPath = !!filePath && (this.supports("vfs-paths") || this.supports("root-filepath"));
     let res;
     if (format === "journal") {
-      res = await session.loadJournal(text, wantForecast);                       // exactly the path journals always took
+      res = passPath
+        ? await session.loadJournal(text, { forecast: wantForecast, filePath })
+        : await session.loadJournal(text, wantForecast);
     } else {
       const { supported } = this.formatSupport(format);
       if (!supported || typeof session.loadFile !== "function") return { ok: false, outdated: true, error: outdatedFormatMessage(format) };
-      res = await session.loadFile(text, format);
+      res = passPath
+        ? await session.loadFile(text, format, { filePath })
+        : await session.loadFile(text, format);
     }
-    if (res?.ok) this.#loaded = { text, format, forecast: wantForecast, fsVersion: this.#fsVersion, info: format === "journal" ? null : (session.loadInfo ?? null) };
+    if (res?.ok) this.#loaded = { text, format, forecast: wantForecast, filePath, fsVersion: this.#fsVersion, info: format === "journal" ? null : (session.loadInfo ?? null) };
     return res ?? { ok: false, error: "The engine returned nothing." };
+  }
+
+  /** Resolves a filename returned by the engine (`"input"`, `"./inc.journal"`, `"../a.journal"`) to a canonical VFS path. */
+  #resolveEngineFile(rawFile, rootFile = "") {
+    const s = String(rawFile ?? "").trim().replaceAll("\\", "/");
+    if (!s || s === "input") return rootFile || "input";
+    const clean = s.replace(/^(?:\.\/|\/)+/, "");
+    if (rootFile && clean === rootFile) return rootFile;
+    if (this.#files.has(s)) return s;
+    if (clean && this.#files.has(clean)) return clean;
+    if (rootFile) {
+      const rel = resolveIncludePath(rootFile, s);
+      if (rel.ok && this.#files.has(rel.path)) return rel.path;
+    }
+    return clean || s;
   }
 
   /* ------------------------------------------------------------ operations */
@@ -330,7 +350,7 @@ class Engine extends Emitter {
     const hit = timeDependent ? null : this.#txCache.get(name);
     if (hit && hit.text === text && hit.format === format && hit.forecast === wantForecast && hit.fsVersion === this.#fsVersion) return Promise.resolve(hit.result);
     return this.#run(async (s) => {
-      const loaded = await this.#use(s, text, format, forecast);
+      const loaded = await this.#use(s, text, format, forecast, name);
       if (!loaded.ok) return { ok: false, error: loaded.error, ...(loaded.outdated ? { outdated: true } : {}) };
       const result = await s.getJournalJSON();
       const out = result?.ok ? { ok: true, data: this.#withEditability(result.data ?? [], text, forecast) } : { ok: false, error: result?.error ?? "Couldn't read the journal." };
@@ -340,9 +360,9 @@ class Engine extends Emitter {
   }
 
   /** Account names (declared + used) for autocomplete. */
-  accounts(text, { forecast = false, format = "journal" } = {}) {
+  accounts(text, { forecast = false, format = "journal", filePath = "" } = {}) {
     return this.#run(async (s) => {
-      const loaded = await this.#use(s, text, format, forecast);
+      const loaded = await this.#use(s, text, format, forecast, filePath);
       if (!loaded.ok) return [];
       const res = await s.accounts("");
       return res?.ok && Array.isArray(res.data) ? res.data.map(String) : [];
@@ -356,7 +376,7 @@ class Engine extends Emitter {
    * Reports on a time file also carry `meta`: { format, asOf, utcOffsetMinutes, deviceOffsetMinutes } — the moment
    * running timeclock sessions were counted up to, and the zone that clock uses. Journal results are unchanged.
    */
-  report(type, text, { query = "", forecast = false, format = "journal", options = null } = {}) {
+  report(type, text, { query = "", forecast = false, format = "journal", options = null, filePath = "" } = {}) {
     const method = REPORT_METHODS[type];
     if (!method) return Promise.resolve({ ok: false, error: `Unknown report "${type}".` });
     if (!FORMAT_FEATURES[format]) return Promise.resolve({ ok: false, error: `Unknown file format "${format}".` });
@@ -365,7 +385,7 @@ class Engine extends Emitter {
       // Never show statement figures from a build known to get them wrong.
       if (GATED_REPORTS.has(type) && !this.supports(STATEMENTS_FEATURE)) return { ok: false, outdated: true, error: OUTDATED_STATEMENTS_MESSAGE };
       if (typeof s[method] !== "function") return { ok: false, unsupported: true, error: `This hledger engine build doesn't provide the "${type}" report.` };
-      const loaded = await this.#use(s, text, format, forecast);
+      const loaded = await this.#use(s, text, format, forecast, filePath);
       if (!loaded.ok) return { ok: false, error: loaded.error, ...(loaded.outdated ? { outdated: true } : {}) };
       let result;
       if (type === "chart") {
@@ -379,32 +399,45 @@ class Engine extends Emitter {
       } else {
         result = (await s[method](query)) ?? { ok: false, error: "The engine returned nothing." };
       }
+      if (result?.ok !== false && filePath) {
+        if (type === "files" && Array.isArray(result.data?.files)) {
+          result = {
+            ...result,
+            data: {
+              ...result.data,
+              files: result.data.files.map((f) => (f?.path === "input" ? { ...f, path: filePath } : f)),
+            },
+          };
+        } else if (type === "stats" && result.data && typeof result.data === "object" && result.data.mainFile === "input") {
+          result = { ...result, data: { ...result.data, mainFile: filePath } };
+        }
+      }
       if (format === "journal" || result.ok === false) return result;
       return { ...result, meta: { format, ...(this.#loaded?.info ?? {}), deviceOffsetMinutes: -new Date().getTimezoneOffset() } };
     }).catch(failure);
   }
 
   /** Appends a transaction. Resolves { ok:true, text, warnings? } (the new journal text) or { ok:false, error }. */
-  addTransaction(text, txnText, { forecast = false, options = null } = {}) {
+  addTransaction(text, txnText, { forecast = false, options = null, filePath = "" } = {}) {
     const optArg = options && typeof options === "object" ? { forecast, ...options } : undefined;
-    return this.#mutate(text, forecast, (s) => (optArg ? s.balanceTransaction(txnText, optArg) : s.balanceTransaction(txnText)));
+    return this.#mutate(text, forecast, (s) => (optArg ? s.balanceTransaction(txnText, optArg) : s.balanceTransaction(txnText)), { filePath });
   }
-  updateTransaction(text, id, txnText, { forecast = false } = {}) {
-    return this.#mutate(text, forecast, (s) => s.updateTransaction(id, txnText), { guard: true });
+  updateTransaction(text, id, txnText, { forecast = false, filePath = "" } = {}) {
+    return this.#mutate(text, forecast, (s) => s.updateTransaction(id, txnText), { guard: true, filePath });
   }
-  deleteTransaction(text, id, { forecast = false } = {}) {
-    return this.#mutate(text, forecast, (s) => s.deleteTransaction(id), { guard: true });
+  deleteTransaction(text, id, { forecast = false, filePath = "" } = {}) {
+    return this.#mutate(text, forecast, (s) => s.deleteTransaction(id), { guard: true, filePath });
   }
   // These four are JOURNAL operations: they always load `text` as a journal and hand back journal text. They have
   // no format option on purpose, so a .timeclock/.timedot file can never be edited through them.
 
   /** Bridge v4 dry-run transaction preview without modifying the loaded journal. */
-  previewTransaction(text, txnText, { forecast = false, options = null } = {}) {
+  previewTransaction(text, txnText, { forecast = false, options = null, filePath = "" } = {}) {
     return this.#run(async (s) => {
       if (typeof s.previewTransaction !== "function") {
         return { ok: false, unsupported: true, error: "This hledger engine build doesn't support previewTransaction." };
       }
-      const loaded = await this.#use(s, text, "journal", forecast);
+      const loaded = await this.#use(s, text, "journal", forecast, filePath);
       if (!loaded.ok) return { ok: false, error: loaded.error };
       const optArg = options && typeof options === "object" ? { forecast, ...options } : undefined;
       return (optArg ? await s.previewTransaction(txnText, optArg) : await s.previewTransaction(txnText))
@@ -423,24 +456,24 @@ class Engine extends Emitter {
   }
 
   /** Bridge v4 multi-file transaction update (root or included file). Resolves { ok, file, text, warnings? }. */
-  updateTransactionInFile(text, id, txnText, { forecast = false } = {}) {
+  updateTransactionInFile(text, id, txnText, { forecast = false, filePath = "" } = {}) {
     return this.#run(async (s) => {
       if (typeof s.updateTransactionInFile !== "function") {
         return { ok: false, unsupported: true, error: "This hledger engine build doesn't support editing included files." };
       }
-      const loaded = await this.#use(s, text, "journal", forecast);
+      const loaded = await this.#use(s, text, "journal", forecast, filePath);
       if (!loaded.ok) return { ok: false, error: loaded.error };
       const res = await s.updateTransactionInFile(id, txnText);
       this.#loaded = null;
       const err = mutationError(res);
       if (err) return { ok: false, error: err };
       if (typeof res.rawText !== "string") return { ok: false, error: "The engine didn't return the updated file." };
-      return { ok: true, file: res.file ?? "input", text: res.rawText, ...(res.warnings?.length ? { warnings: res.warnings } : {}) };
+      return { ok: true, file: this.#resolveEngineFile(res.file, filePath), text: res.rawText, ...(res.warnings?.length ? { warnings: res.warnings } : {}) };
     }).catch(failure);
   }
 
   /** Bridge v4 multi-file batch transaction delete (root or included file). Resolves { ok, file, text, deleted, warnings? }. */
-  deleteTransactionsInFile(text, ids, { forecast = false } = {}) {
+  deleteTransactionsInFile(text, ids, { forecast = false, filePath = "" } = {}) {
     const unique = [...new Set(ids)];
     if (!unique.length) return Promise.resolve({ ok: false, error: "No transactions are selected." });
     if (unique.some((id) => !Number.isInteger(id) || id < 0)) return Promise.resolve({ ok: false, error: "The selection contains an invalid transaction." });
@@ -448,24 +481,24 @@ class Engine extends Emitter {
       if (typeof s.deleteTransactionsInFile !== "function") {
         return { ok: false, unsupported: true, error: "This hledger engine build doesn't support deleting from included files." };
       }
-      const loaded = await this.#use(s, text, "journal", forecast);
+      const loaded = await this.#use(s, text, "journal", forecast, filePath);
       if (!loaded.ok) return { ok: false, error: loaded.error };
       const res = await s.deleteTransactionsInFile(unique);
       this.#loaded = null;
       const err = mutationError(res);
       if (err) return { ok: false, error: err };
       if (typeof res.rawText !== "string") return { ok: false, error: "The engine didn't return the updated file." };
-      return { ok: true, file: res.file ?? "input", text: res.rawText, deleted: res.deleted ?? unique.length, ...(res.warnings?.length ? { warnings: res.warnings } : {}) };
+      return { ok: true, file: this.#resolveEngineFile(res.file, filePath), text: res.rawText, deleted: res.deleted ?? unique.length, ...(res.warnings?.length ? { warnings: res.warnings } : {}) };
     }).catch(failure);
   }
 
   /** Bridge v4 directives & top-level journal structure (accounts, commodities, periodic rules, asserts, includes, etc.). */
-  directives(text, { forecast = false } = {}) {
+  directives(text, { forecast = false, filePath = "" } = {}) {
     return this.#run(async (s) => {
       if (typeof s.getDirectives !== "function") {
         return { ok: false, unsupported: true, error: "This hledger engine build doesn't support getDirectives." };
       }
-      const loaded = await this.#use(s, text, "journal", forecast);
+      const loaded = await this.#use(s, text, "journal", forecast, filePath);
       if (!loaded.ok) return { ok: false, error: loaded.error };
       return (await s.getDirectives()) ?? { ok: false, error: "The engine returned nothing." };
     }).catch(failure);
@@ -533,14 +566,14 @@ class Engine extends Emitter {
    * Newer engines do this atomically in one call; older ones are driven here, one deletion at a time from the
    * highest original id down (so earlier ids never shift), never in parallel, and abandoned on the first failure.
    */
-  deleteTransactions(text, ids, { forecast = false } = {}) {
+  deleteTransactions(text, ids, { forecast = false, filePath = "" } = {}) {
     const unique = [...new Set(ids)];
     if (!unique.length) return Promise.resolve({ ok: false, error: "No transactions are selected." });
     if (unique.some((id) => !Number.isInteger(id) || id < 0)) return Promise.resolve({ ok: false, error: "The selection contains an invalid transaction." });
     return this.#run(async (s) => {
       const blocked = this.#mutationBlocker(text, forecast);
       if (blocked) return { ok: false, error: blocked };
-      const loaded = await this.#use(s, text, "journal", forecast);
+      const loaded = await this.#use(s, text, "journal", forecast, filePath);
       if (!loaded.ok) return { ok: false, error: loaded.error };
       if (this.supports("batch-delete") && typeof s.deleteTransactions === "function") {
         const res = await s.deleteTransactions(unique);
@@ -579,11 +612,11 @@ class Engine extends Emitter {
     return data.map((t) => (typeof t.editable === "boolean" ? t : { ...t, editable: !legacy, blockedReason: legacy }));
   }
 
-  #mutate(text, forecast, op, { guard = false } = {}) {
+  #mutate(text, forecast, op, { guard = false, filePath = "" } = {}) {
     return this.#run(async (s) => {
       const blocked = guard ? this.#mutationBlocker(text, forecast) : null;
       if (blocked) return { ok: false, error: blocked };
-      const loaded = await this.#use(s, text, "journal", forecast);
+      const loaded = await this.#use(s, text, "journal", forecast, filePath);
       if (!loaded.ok) return { ok: false, error: loaded.error };
       const res = await op(s);
       this.#loaded = null;              // the handle no longer matches any saved text
@@ -617,10 +650,10 @@ class Engine extends Emitter {
   }
 
   /** Validates journal text without keeping it. Resolves { ok, count } or { ok:false, error }. */
-  inspectJournal(text) {
+  inspectJournal(text, { filePath = "" } = {}) {
     return this.#run(async (s) => {
+      const loaded = await this.#use(s, text, "journal", false, filePath);
       this.#loaded = null;
-      const loaded = await s.loadJournal(text, false);
       if (!loaded?.ok) return { ok: false, error: loaded?.error ?? "hledger couldn't read this journal." };
       const json = await s.getJournalJSON();
       return { ok: true, count: json?.ok ? (json.data?.length ?? 0) : null };

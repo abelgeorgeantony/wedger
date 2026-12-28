@@ -19,11 +19,11 @@ thing: `host.open("wedger:settings")`.
 
 ## URIs
 
-| URI                         | Opens                                   |
-|-----------------------------|-----------------------------------------|
-| `file:finance.journal`      | a journal file (journal renderer)       |
-| `file:work.timeclock`       | a timeclock file (special viewer)       |
-| `file:work.timedot`         | a timedot file (special viewer)         |
+| URI                             | Opens                                                                 |
+|---------------------------------|-----------------------------------------------------------------------|
+| `file:finance.journal`          | a journal file (also supports nested paths like `file:2026/main.hledger`, plus `.prices`, `.csv`, `.rules` via the journal renderer) |
+| `file:work.timeclock`           | a timeclock file (special viewer)                                     |
+| `file:work.timedot`             | a timedot file (special viewer)                                       |
 | `wedger:welcome`            | Welcome                                 |
 | `wedger:create-file`        | Create file wizard                      |
 | `wedger:import-file`        | Import file wizard                      |
@@ -49,11 +49,17 @@ Controller contract:
 ```js
 export function mount({ root, view, host, assets, params, menubar, contrib }) {
   // wire up `root` and `menubar`, talk to `host`
-  return { dispose() {} };   // optional: save(), onShow(), onHide(), reveal(), focusSearch(), toggleView()
+  return { dispose() {} };
+  // Optional hooks recognized by EditorService / main.js:
+  //   onParams(params), onShow(), onHide(), whenInitialReady(),
+  //   isDirty(), getText(), save(), flush(), reloadFromStore(), hasParseError(),
+  //   reveal(locator), revealLine({ line, endLine, raw }),
+  //   canFocusSearch(), focusSearch(), canToggleView(), toggleView(),
+  //   canAddTransaction(), addTransaction()
 }
 ```
 
-`view` provides `uri`, `menubar`, `setTitle()`, `setDirty()`, and `close()`.
+`view` provides `uri`, `params`, `container`, `menubar`, `isActive()`, `setTitle()`, `setDirty()`, and `close()`.
 Wizards open the file they created and then call `view.close()`, so the wizard
 tab never lingers.
 

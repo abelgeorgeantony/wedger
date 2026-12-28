@@ -26,6 +26,7 @@ function lsKeys() {
 
 const VFS_LEGACY_PREFIX = "hledger_vfs_";
 const VFS_V2_PREFIX = "hledger_vfs_v2_";
+const FOLDERS_V1_PREFIX = "wedger_folders_v1_";
 
 function parseV2Key(key) {
     if (!key.startsWith(VFS_V2_PREFIX)) return null;
@@ -123,11 +124,30 @@ export const StorageManager = {
         for (const k of lsKeys()) {
             if (this.belongsToWorkspace(k, workspaceId)) lsRemove(k);
         }
+        lsRemove(`${FOLDERS_V1_PREFIX}${encodeURIComponent(workspaceId)}`);
+    },
+
+    listLocalFolders(workspaceId = this.currentUserEmail) {
+        const raw = lsGet(`${FOLDERS_V1_PREFIX}${encodeURIComponent(workspaceId)}`);
+        if (!raw) return [];
+        try {
+            const parsed = JSON.parse(raw);
+            return Array.isArray(parsed) ? [...new Set(parsed.filter((x) => typeof x === "string" && x.trim()))].sort() : [];
+        } catch {
+            return [];
+        }
+    },
+
+    saveLocalFolders(folders, workspaceId = this.currentUserEmail) {
+        const key = `${FOLDERS_V1_PREFIX}${encodeURIComponent(workspaceId)}`;
+        const clean = [...new Set((folders ?? []).filter((x) => typeof x === "string" && x.trim()))].sort();
+        if (!clean.length) lsRemove(key);
+        else lsSetSilent(key, JSON.stringify(clean));
     },
 
     saveLocalFile(filename, content, forcedTime = null, meta = null) {
         const key = this._getPrefix() + filename;
-        const legacyKey = this._getLegacyPrefix() + filename;
+        const legacyKey = filename.includes("/") ? null : this._getLegacyPrefix() + filename;
         const prev = meta ? null : this.getLocalFileMetadata(filename);
         const modTime = meta && "modifiedTime" in meta
             ? meta.modifiedTime
@@ -142,7 +162,7 @@ export const StorageManager = {
             ...(meta && "nonUtf8" in meta ? (meta.nonUtf8 ? { nonUtf8: true } : {}) : (prev?.nonUtf8 ? { nonUtf8: true } : {})),
         };
         localStorage.setItem(key, JSON.stringify(data));
-        if (legacyKey !== key && lsGet(legacyKey) != null) lsRemove(legacyKey);
+        if (legacyKey && legacyKey !== key && lsGet(legacyKey) != null) lsRemove(legacyKey);
     },
 
     /** Persists updated remote bookkeeping (e.g. remoteSha after an in-flight push) without clearing dirty or overwriting newer content. */
@@ -160,8 +180,8 @@ export const StorageManager = {
         };
         const key = this._getPrefix() + filename;
         if (lsSetSilent(key, JSON.stringify(next))) {
-            const legacyKey = this._getLegacyPrefix() + filename;
-            if (legacyKey !== key && lsGet(legacyKey) != null) lsRemove(legacyKey);
+            const legacyKey = filename.includes("/") ? null : this._getLegacyPrefix() + filename;
+            if (legacyKey && legacyKey !== key && lsGet(legacyKey) != null) lsRemove(legacyKey);
         }
     },
 
@@ -180,13 +200,14 @@ export const StorageManager = {
             syncedModifiedTime: syncedTime,
             dirty: false,
         }))) {
-            const legacyKey = this._getLegacyPrefix() + filename;
-            if (legacyKey !== key && lsGet(legacyKey) != null) lsRemove(legacyKey);
+            const legacyKey = filename.includes("/") ? null : this._getLegacyPrefix() + filename;
+            if (legacyKey && legacyKey !== key && lsGet(legacyKey) != null) lsRemove(legacyKey);
         }
     },
 
     getLocalFileMetadata(filename, workspaceId = this.currentUserEmail) {
-        const val = lsGet(this._getPrefix(workspaceId) + filename) ?? lsGet(this._getLegacyPrefix(workspaceId) + filename);
+        const v2Val = lsGet(this._getPrefix(workspaceId) + filename);
+        const val = v2Val ?? (filename.includes("/") ? null : lsGet(this._getLegacyPrefix(workspaceId) + filename));
         if (!val) return null;
         try {
             const parsed = JSON.parse(val);
@@ -207,7 +228,7 @@ export const StorageManager = {
 
     deleteLocalFile(filename) {
         lsRemove(this._getPrefix() + filename);
-        lsRemove(this._getLegacyPrefix() + filename);
+        if (!filename.includes("/")) lsRemove(this._getLegacyPrefix() + filename);
     },
 
     listLocalFiles(workspaceId = this.currentUserEmail) {
@@ -237,6 +258,6 @@ export const StorageManager = {
 
     deleteGuestFile(name) {
         lsRemove(this._getPrefix("guest") + name);
-        lsRemove(this._getLegacyPrefix("guest") + name);
+        if (!name.includes("/")) lsRemove(this._getLegacyPrefix("guest") + name);
     },
 };

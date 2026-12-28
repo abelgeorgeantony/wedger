@@ -54,5 +54,12 @@
     "description": "Sales and costs",
     "types": [".journal"],
     "content": "; Business\n\ncommodity {{currency}}1000.00\n\naccount income:sales\naccount expenses:ops\naccount assets:bank\naccount equity:opening\n\npayee Opening\n\n{{year}}-01-01 Opening\n    assets:bank                  {{currency}}0.00\n    equity:opening\n"
+  },
+  {
+    "id": "csv-rules",
+    "name": "Bank CSV rules",
+    "description": "Starter CSV mapping",
+    "types": [".rules"],
+    "content": "; CSV rules for hledger (save as <statement>.csv.rules)\n\nskip 1\nfields date, description, amount\ndate-format %Y-%m-%d\ncurrency {{currency}}\naccount1 assets:bank\n"
   }
 ]

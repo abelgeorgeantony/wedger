@@ -33,7 +33,7 @@ import * as M from "../js/shell/activity-model.js";
 const SORTS = { "date-desc": "Newest first", "date-asc": "Oldest first" };
 const PAGE_DAYS = 40;                   // date groups drawn at first, and added by "Show more days"
 const MAX_POSTINGS = 3;                 // postings previewed per journal transaction
-const INCLUDE_RE = /^[ \t]*!?include[ \t]/m;
+const INCLUDE_RE = /^!?include[ \t]/m;
 const TOUCH_HOLD_MS = 380;              // a touch must rest this long on a day before a drag starts (a quick tap or a scroll never drags)
 const TOUCH_SLOP_PX = 10;               // ...without moving more than this
 const word = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -86,7 +86,8 @@ export function mount({ root, view, host, menubar }) {
 
   /* ------------------------------------------------------------------ reading files */
   const dataFiles = () => host.files.list().filter((f) => M.activityFormatOf(f.name));
-  const worldRev = () => textRev(dataFiles().map((f) => `${f.name}:${textRev(host.files.get(f.name)?.content)}`).join("|"));
+  // Hash ALL workspace files (including .csv, .rules, .prices) because a journal can `include` any of them.
+  const worldRev = () => textRev(host.files.list().map((f) => `${f.name}:${textRev(host.files.get(f.name)?.content)}`).join("|"));
 
   /** Reads ONE file now (cache hit when its text hasn't changed). Resolves the cache entry; never rejects. */
   async function loadOne(name, { force = false, world = null } = {}) {
@@ -107,7 +108,10 @@ export function mount({ root, view, host, menubar }) {
           await host.engine.whenReady();
           const res = await host.engine.transactions(name, text);
           if (!res.ok) entry.error = { kind: res.outdated ? "engine" : "parse", message: res.error ?? "hledger couldn't read this journal." };
-          else Object.assign(entry, M.readFileRecords(name, text, { txns: res.data, rev }));
+          else {
+            const workspaceFiles = new Set(host.files.list().map((x) => x.name));
+            Object.assign(entry, M.readFileRecords(name, text, { txns: res.data, rev, workspaceFiles }));
+          }
         } else Object.assign(entry, M.readFileRecords(name, text, { rev }));
       } catch (err) {
         entry.error = { kind: format === "journal" && !host.engine.ready ? "engine" : "parse", message: err?.message ?? String(err) };
@@ -307,8 +311,26 @@ export function mount({ root, view, host, menubar }) {
   const weekStart = () => (host.settings.get("weekStart") === "sunday" ? "sunday" : "monday");
   const startsOn = () => (weekStart() === "sunday" ? 0 : 1);
   const gridEl = $s("grid");
-  const cellEls = new Map();            // iso -> the day's button, for the month on screen
+  const cellEls = new Map();            // iso -> { btn, row, col }, for the month on screen
+  let gridRows = 0;
+  let gridIsos = [];                    // flat [row * 7 + col] -> iso | null (for orthogonal neighbor checks)
+  let gridCells = [];                   // flat [row * 7 + col] -> .ax-cell element (for exact SVG boundary coordinates)
   let lastStatus = "";
+
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const selSvg = document.createElementNS(SVG_NS, "svg");
+  selSvg.setAttribute("class", "ax-cal__sel");
+  selSvg.setAttribute("aria-hidden", "true");
+  const selPath = document.createElementNS(SVG_NS, "path");
+  selPath.setAttribute("class", "ax-cal__sel-path");
+  selSvg.append(selPath);
+
+  // Clockwise grid directions: 0 = East, 1 = South, 2 = West, 3 = North.
+  // Selected interior lies to the RIGHT of every directed boundary edge.
+  const EDGE_DR = [0, 1, 0, -1];
+  const EDGE_DC = [1, 0, -1, 0];
+  const INWARD_NX = [0, -1, 0, 1];
+  const INWARD_NY = [1, 0, -1, 0];
 
   const fmtLabel = (r, n) => word(n, `${M.FORMAT_LABEL[r].toLowerCase()} record`, `${M.FORMAT_LABEL[r].toLowerCase()} records`);
 
@@ -327,8 +349,12 @@ export function mount({ root, view, host, menubar }) {
       h("div", { class: "ax-dow", role: "columnheader", "aria-label": d.long },
         h("span", { class: "ax-dow__long", "aria-hidden": "true" }, d.short), h("span", { class: "ax-dow__short", "aria-hidden": "true" }, d.letter))));
     const cells = [...Array(g.leading)].map(blank);
+    gridIsos = [...Array(g.leading)].fill(null);
     cellEls.clear();
     g.days.forEach((d, i) => {
+      const idx = g.leading + i;
+      const row = Math.floor(idx / 7);
+      const col = idx % 7;
       const c = cur.calCounts.get(d.iso), n = totals[i], isToday = d.iso === today;
       const level = M.activityLevel(n, ref), fill = M.activityFill(n, ref);
       const parts = c ? M.FORMATS.filter((f) => c[f] > 0).map((f) => fmtLabel(f, c[f])) : [];
@@ -344,13 +370,16 @@ export function mount({ root, view, host, menubar }) {
         n ? h("span", { class: "ax-day__fill", "aria-hidden": "true" }) : null,
         h("span", { class: "ax-day__num", "aria-hidden": "true" }, h("span", {}, String(d.day))),
         fmts.length ? h("span", { class: "ax-day__fmts", "aria-hidden": "true" }, ...fmts) : null);
-      cellEls.set(d.iso, btn);
+      cellEls.set(d.iso, { btn, row, col });
+      gridIsos.push(d.iso);
       cells.push(h("div", { class: "ax-cell", role: "gridcell", "aria-selected": "false" }, btn));
     });
-    while (cells.length % 7) cells.push(blank());                   // keep the last week a full row
-    const rows = [head];
+    while (cells.length % 7) { cells.push(blank()); gridIsos.push(null); }   // keep the last week a full row
+    gridRows = cells.length / 7;
+    gridCells = cells;
+    const rows = [selSvg, head];
     for (let i = 0; i < cells.length; i += 7) rows.push(h("div", { class: "ax-cal__row", role: "row" }, ...cells.slice(i, i + 7)));
-    gridEl.style.setProperty("--weeks", String(cells.length / 7));
+    gridEl.style.setProperty("--weeks", String(gridRows));
     gridEl.replaceChildren(...rows);
     paintSelection();
     drawPresets();
@@ -381,20 +410,186 @@ export function mount({ root, view, host, menubar }) {
     }
   }
 
-  /** Marks the selected days (and the one being dragged) on the existing cells. Cheap, and safe to call mid-gesture. */
+  /** Traces every orthogonally-connected selected region into a closed, rounded SVG polygon path. */
+  function paintSelectionSvg() {
+    const gw = gridEl.clientWidth;
+    const gh = gridEl.clientHeight;
+    if (!gw || !gh || !gridRows || gridCells.length < gridRows * 7) {
+      selPath.removeAttribute("d");
+      return;
+    }
+    const pv = gesture?.active ? M.rangeBetween(gesture.startIso, gesture.curIso) : null;
+    const activeRange = pv ?? cur.range;
+    const isSel = (rIdx, cIdx) => {
+      if (rIdx < 0 || rIdx >= gridRows || cIdx < 0 || cIdx >= 7) return false;
+      const nIso = gridIsos[rIdx * 7 + cIdx];
+      return !!nIso && M.inRange(nIso, activeRange);
+    };
+
+    const edgeCount = (gridRows + 1) * 8 * 4;
+    const edges = new Uint8Array(edgeCount);
+    const eKey = (r, c, dir) => (r * 8 + c) * 4 + dir;
+    let totalEdges = 0;
+
+    for (let r = 0; r < gridRows; r++) {
+      for (let c = 0; c < 7; c++) {
+        if (!isSel(r, c)) continue;
+        if (!isSel(r - 1, c)) { edges[eKey(r, c, 0)] = 1; totalEdges++; }
+        if (!isSel(r, c + 1)) { edges[eKey(r, c + 1, 1)] = 1; totalEdges++; }
+        if (!isSel(r + 1, c)) { edges[eKey(r + 1, c + 1, 2)] = 1; totalEdges++; }
+        if (!isSel(r, c - 1)) { edges[eKey(r + 1, c, 3)] = 1; totalEdges++; }
+      }
+    }
+
+    if (!totalEdges) {
+      selPath.removeAttribute("d");
+      return;
+    }
+
+    const colX = new Float64Array(8);
+    for (let c = 0; c < 7; c++) colX[c] = gridCells[c].offsetLeft;
+    colX[7] = gridCells[6].offsetLeft + gridCells[6].offsetWidth;
+
+    const rowY = new Float64Array(gridRows + 1);
+    for (let r = 0; r < gridRows; r++) rowY[r] = gridCells[r * 7].offsetTop;
+    rowY[gridRows] = gridCells[(gridRows - 1) * 7].offsetTop + gridCells[(gridRows - 1) * 7].offsetHeight;
+
+    selSvg.setAttribute("viewBox", `0 0 ${gw} ${gh}`);
+
+    const compact = gw < 440;
+    const pad = compact ? 1.5 : 2.25;
+    const rConvex = compact ? 4 : 5.5;
+    const rConcave = compact ? 3 : 4.5;
+    const fmt = (v) => Number(v.toFixed(2));
+
+    const dParts = [];
+
+    for (let startKey = 0; startKey < edgeCount; startKey++) {
+      if (!edges[startKey]) continue;
+      edges[startKey] = 0;
+      const startDir = startKey & 3;
+      const startV = startKey >> 2;
+      const startR = startV >> 3;
+      const startC = startV & 7;
+
+      let vr = startR + EDGE_DR[startDir];
+      let vc = startC + EDGE_DC[startDir];
+      let dir = startDir;
+      const corners = [];
+
+      for (let guard = 0; guard <= totalEdges + 4; guard++) {
+        // Prefer right turn (convex, cleanly separates diagonal saddle touches), then straight, then left turn (concave step).
+        const cands = [(dir + 1) & 3, dir, (dir + 3) & 3];
+        let closed = false;
+        let nextDir = -1;
+        for (const cand of cands) {
+          if (vr === startR && vc === startC && cand === startDir) {
+            if (dir !== startDir) corners.push({ r: vr, c: vc, inDir: dir, outDir: startDir });
+            closed = true;
+            break;
+          }
+          const k = eKey(vr, vc, cand);
+          if (edges[k]) {
+            edges[k] = 0;
+            nextDir = cand;
+            break;
+          }
+        }
+        if (closed || nextDir === -1) break;
+        if (nextDir !== dir) corners.push({ r: vr, c: vc, inDir: dir, outDir: nextDir });
+        dir = nextDir;
+        vr += EDGE_DR[dir];
+        vc += EDGE_DC[dir];
+      }
+
+      const m = corners.length;
+      if (m < 4) continue;
+
+      const pts = corners.map(({ r, c, inDir, outDir }) => ({
+        x: colX[c] + pad * (INWARD_NX[inDir] + INWARD_NX[outDir]),
+        y: rowY[r] + pad * (INWARD_NY[inDir] + INWARD_NY[outDir]),
+        convex: ((inDir + 1) & 3) === outDir,
+      }));
+
+      const arcs = new Array(m);
+      for (let i = 0; i < m; i++) {
+        const prev = pts[(i + m - 1) % m];
+        const curr = pts[i];
+        const next = pts[(i + 1) % m];
+        const inDx = curr.x - prev.x, inDy = curr.y - prev.y;
+        const outDx = next.x - curr.x, outDy = next.y - curr.y;
+        const inLen = Math.hypot(inDx, inDy);
+        const outLen = Math.hypot(outDx, outDy);
+        const targetR = curr.convex ? rConvex : rConcave;
+        const rad = Math.max(0, Math.min(targetR, inLen / 2, outLen / 2));
+        const uxIn = inLen ? inDx / inLen : 0, uyIn = inLen ? inDy / inLen : 0;
+        const uxOut = outLen ? outDx / outLen : 0, uyOut = outLen ? outDy / outLen : 0;
+        arcs[i] = {
+          ax: curr.x - uxIn * rad,
+          ay: curr.y - uyIn * rad,
+          bx: curr.x + uxOut * rad,
+          by: curr.y + uyOut * rad,
+          rad,
+          sweep: curr.convex ? 1 : 0,
+        };
+      }
+
+      const last = arcs[m - 1];
+      const cmds = [`M${fmt(last.bx)} ${fmt(last.by)}`];
+      for (let i = 0; i < m; i++) {
+        const a = arcs[i];
+        cmds.push(`L${fmt(a.ax)} ${fmt(a.ay)}`);
+        if (a.rad > 0.05) cmds.push(`A${fmt(a.rad)} ${fmt(a.rad)} 0 0 ${a.sweep} ${fmt(a.bx)} ${fmt(a.by)}`);
+      }
+      cmds.push("Z");
+      dParts.push(cmds.join(""));
+    }
+
+    if (dParts.length) selPath.setAttribute("d", dParts.join(" "));
+    else selPath.removeAttribute("d");
+  }
+
+  /** Marks the selected days (and the one being dragged) and paints the unified closed SVG polygon block. */
   function paintSelection() {
     const r = cur.range;
     const pv = gesture?.active ? M.rangeBetween(gesture.startIso, gesture.curIso) : null;
+    const activeRange = pv ?? r;
     gridEl.classList.toggle("is-previewing", !!pv);
     gridEl.classList.toggle("is-dragging", !!pv);
-    for (const [iso, btn] of cellEls) {
+
+    const isSelectedAt = (rIdx, cIdx) => {
+      if (rIdx < 0 || rIdx >= gridRows || cIdx < 0 || cIdx >= 7) return false;
+      const nIso = gridIsos[rIdx * 7 + cIdx];
+      return !!nIso && M.inRange(nIso, activeRange);
+    };
+    const setFlag = (el, attr, on) => { if (on) el.setAttribute(attr, ""); else el.removeAttribute(attr); };
+
+    for (const [iso, { btn, row, col }] of cellEls) {
       const inR = M.inRange(iso, r);
+      const inP = !!pv && M.inRange(iso, pv);
+      const active = pv ? inP : inR;
       btn.classList.toggle("in-range", inR);
       btn.classList.toggle("is-range-start", inR && !!r.from && iso === r.from);
       btn.classList.toggle("is-range-end", inR && !!r.to && iso === r.to);
-      btn.classList.toggle("in-preview", !!pv && M.inRange(iso, pv));
+      btn.classList.toggle("in-preview", inP);
       btn.parentElement.setAttribute("aria-selected", String(inR));
+
+      if (active) {
+        btn.setAttribute("data-sel", "1");
+        setFlag(btn, "data-edge-top", !isSelectedAt(row - 1, col));
+        setFlag(btn, "data-edge-bottom", !isSelectedAt(row + 1, col));
+        setFlag(btn, "data-edge-left", !isSelectedAt(row, col - 1));
+        setFlag(btn, "data-edge-right", !isSelectedAt(row, col + 1));
+      } else {
+        btn.removeAttribute("data-sel");
+        btn.removeAttribute("data-edge-top");
+        btn.removeAttribute("data-edge-bottom");
+        btn.removeAttribute("data-edge-left");
+        btn.removeAttribute("data-edge-right");
+      }
     }
+
+    paintSelectionSvg();
   }
 
   // preventScroll: the focused day is the one just pressed, so it is already on screen. Letting focus() scroll would fight the
@@ -410,9 +605,9 @@ export function mount({ root, view, host, menubar }) {
     const n = M.shiftMonth(year, month, delta);
     if (n.year < M.MIN_YEAR || n.year > M.MAX_YEAR) return false;
     year = n.year; month = n.month; userMoved = true; focusIso = null;
+    gridEl.classList.remove("is-enter-next", "is-enter-prev");
     drawCalendar();
     if (animate) {
-      gridEl.classList.remove("is-enter-next", "is-enter-prev");
       void gridEl.offsetWidth;
       gridEl.classList.add(delta > 0 ? "is-enter-next" : "is-enter-prev");
     }
@@ -501,6 +696,7 @@ export function mount({ root, view, host, menubar }) {
 
   gridEl.addEventListener("pointerdown", (e) => {
     if (gesture) endGesture();                                       // stray state from an interrupted press: start clean
+    gridEl.classList.remove("is-enter-next", "is-enter-prev");       // settle any in-flight month entrance slide so pointer coords never drift
     if (e.pointerType === "mouse" ? e.button !== 0 : !e.isPrimary) return;
     const iso = dayOf(e.target);
     // Mouse/pen only starts on day cells; touch can also start on blank cells or weekday header to swipe months.
@@ -618,6 +814,81 @@ export function mount({ root, view, host, menubar }) {
   gridEl.addEventListener("dragstart", (e) => e.preventDefault());
   // Prevent page scrolling once a touch range-drag or horizontal month-swipe has locked in.
   gridEl.addEventListener("touchmove", (e) => { if (gesture && gesture.type === "touch" && (gesture.active || gesture.swiping)) e.preventDefault(); }, { passive: false });
+
+  /* ---- mouse wheel & trackpad scroll month navigation ----
+   * Scrolling over the calendar matrix switches months with the same directional slide as mobile touch swiping
+   * (down / right = next month, up / left = previous month) while keeping any active date selection completely intact:
+   *   - Never intercepts browser/pinch zoom (Ctrl / Meta), an open month picker, or an active pointer press / range drag.
+   *   - In stacked single-column layout, an ongoing page scroll is never scroll-trapped if the calendar slides under cursor.
+   *   - Coalesces decaying trackpad inertia so one swipe steps one month, while discrete wheel notches step cleanly. */
+  const WHEEL_STEP_PX = 36;
+  const WHEEL_IDLE_MS = 140;
+  const WHEEL_MIN_NOTCH_MS = 85;
+  const WHEEL_LOCK_MS = 260;
+  let wheelAccum = 0;
+  let wheelAxis = "";
+  let wheelLastAt = 0;
+  let wheelStepAt = 0;
+  let wheelLockDir = 0;
+  let wheelPrevAbs = 0;
+  let lastPageScrollAt = -1e9;
+
+  const onOuterScroll = (e) => {
+    const feedEl = root.querySelector(".ax-feed");
+    if (e.target !== feedEl && !feedEl?.contains?.(e.target)) lastPageScrollAt = performance.now();
+  };
+  document.addEventListener("scroll", onOuterScroll, { capture: true, passive: true });
+
+  gridEl.addEventListener("wheel", (e) => {
+    if (e.ctrlKey || e.metaKey) return;
+    if (!pickerEl.hidden) return;
+    if (gesture || e.buttons !== 0) {
+      if (gesture?.active) e.preventDefault();
+      return;
+    }
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 120 : 1;
+    let dx = e.deltaX * unit;
+    let dy = e.deltaY * unit;
+    if (e.shiftKey && !dx && dy) { dx = dy; dy = 0; }
+    const horizontal = Math.abs(dx) > Math.abs(dy);
+    const delta = horizontal ? dx : dy;
+    if (!delta) return;
+
+    const now = performance.now();
+    if (!horizontal && isStacked() && now - lastPageScrollAt < 220) return;
+    e.preventDefault();
+
+    const axis = horizontal ? "x" : "y";
+    const dir = delta > 0 ? 1 : -1;
+    const abs = Math.abs(delta);
+    const gap = now - wheelLastAt;
+    wheelLastAt = now;
+
+    if (gap > WHEEL_IDLE_MS || axis !== wheelAxis || (wheelAccum && Math.sign(wheelAccum) !== dir)) {
+      wheelAccum = 0;
+      wheelLockDir = 0;
+      wheelPrevAbs = 0;
+    }
+    wheelAxis = axis;
+
+    if (wheelLockDir === dir) {
+      const sinceStep = now - wheelStepAt;
+      const discreteNotch = e.deltaMode !== 0 || (abs >= 80 && Number.isInteger(e.deltaX) && Number.isInteger(e.deltaY));
+      const freshPush = sinceStep >= WHEEL_LOCK_MS && abs > Math.max(24, wheelPrevAbs * 1.55);
+      wheelPrevAbs = abs;
+      if (discreteNotch ? sinceStep < WHEEL_MIN_NOTCH_MS : !freshPush) return;
+      wheelLockDir = 0;
+      wheelAccum = 0;
+    }
+    wheelPrevAbs = abs;
+    wheelAccum += delta;
+    if (Math.abs(wheelAccum) < WHEEL_STEP_PX) return;
+
+    wheelAccum = 0;
+    wheelLockDir = dir;
+    wheelStepAt = now;
+    stepMonth(dir, { animate: true });
+  }, { passive: false });
 
   gridEl.addEventListener("click", (e) => {
     if (e.detail !== 0) return;                                      // from a pointer: already handled on pointerup
@@ -836,7 +1107,7 @@ export function mount({ root, view, host, menubar }) {
     if (!shown) {
       feed.replaceChildren();
       state.hidden = false;
-      const say = (text, ...actions) => state.replaceChildren(h("p", {}, text), actions.length ? h("div", { class: "ax-state__actions" }, ...actions) : null);
+      const say = (text, ...actions) => state.replaceChildren(h("p", {}, text), actions.length ? h("div", { class: "empty-state__actions" }, ...actions) : null);
       const btn = (label, fn, primary = false) => h("button", { class: `btn${primary ? " btn--primary" : ""}`, type: "button", onclick: fn }, label);
       const files = dataFiles();
       if (!loaded && stillReading) state.replaceChildren(h("div", { class: "spinner", "aria-hidden": "true" }), h("p", {}, "Reading your files…"));
@@ -857,7 +1128,7 @@ export function mount({ root, view, host, menubar }) {
     const frag = document.createDocumentFragment();
     if (attention.length) {
       frag.append(h("section", { class: "ax-group ax-attn", "aria-label": "Needs attention" },
-        h("div", { class: "ax-group__head" }, h("h3", { class: "ax-group__date" }, "Needs attention"), h("span", { class: "ax-group__count" }, `${word(attention.length, "record", "records")} with a date that can't be read, so not on the calendar`)),
+        h("div", { class: "group-head" }, h("h3", { class: "group-head__title" }, "Needs attention"), h("span", { class: "group-head__meta" }, `${word(attention.length, "record", "records")} with a date that can't be read, so not on the calendar`)),
         h("div", { class: "ax-list" }, ...attention.map(recRow))));
     }
     const lone = cur.range.from && cur.range.from === cur.range.to ? cur.range.from : null;
@@ -871,10 +1142,10 @@ export function mount({ root, view, host, menubar }) {
         parts.push(...g.untimed.map(recRow));
       }
       frag.append(h("section", { class: `ax-group${g.date === lone ? " is-selected" : ""}`, "aria-label": long, dataset: { date: g.date } },
-        h("div", { class: "ax-group__head" },
-          h("h3", { class: "ax-group__date" }, long),
+        h("div", { class: "group-head" },
+          h("h3", { class: "group-head__title" }, long),
           dayTag ? h("span", { class: "ax-group__tag" }, dayTag) : null,
-          h("span", { class: "ax-group__count" }, formatSummary(dayRecords) || word(g.count, "record", "records"))),
+          h("span", { class: "group-head__meta" }, formatSummary(dayRecords) || word(g.count, "record", "records"))),
         h("div", { class: "ax-list" }, ...parts)));
     }
     if (groups.length > shownDays) {
@@ -954,13 +1225,15 @@ export function mount({ root, view, host, menubar }) {
     const fail = (message) => { nav = { message, file: rec.file }; drawNotices(); };
     let loc = rec.locator;
     if (!host.files.exists(rec.file)) { fail(`“${rec.file}” no longer exists.`); refresh(); return; }
-    if (textRev(host.files.get(rec.file).content) !== loc.rev) {   // Activity's snapshot is older than the file
+    const ownChanged = textRev(host.files.get(rec.file).content) !== loc.rev;
+    const includedStale = Boolean(loc.includedFrom && (!host.files.exists(loc.includedFrom) || cache.get(rec.file)?.ctx !== worldRev()));
+    if (ownChanged || includedStale) {   // Activity's snapshot is older than the file (or an included file)
       const fresh = await resolveFresh(rec);
       if (!fresh.ok) { fail(fresh.message); refreshSoon(); return; }
       loc = fresh.locator;
     }
     let res = await host.reveal(loc);
-    if (!res.ok && res.reason === "stale" && !res.dirty) {            // the file moved on between the check and the open: once more
+    if (!res.ok && !res.dirty && (res.reason === "stale" || loc.includedFrom)) {  // the file or an included file moved on: once more
       const fresh = await resolveFresh(rec);
       if (!fresh.ok) { fail(fresh.message); refreshSoon(); return; }
       res = await host.reveal(fresh.locator);
@@ -995,6 +1268,7 @@ export function mount({ root, view, host, menubar }) {
     host.engine.on("status", (s) => { if (s === "ready") refreshSoon(); else render(); }),
     host.engine.on("progress", () => { if ([...cache.values()].some((e) => e.pending)) drawNotices(); }),
     host.settings.on("weekStart", () => drawCalendar()),
+    host.settings.on("fontSize", () => requestAnimationFrame(() => { if (!disposed) paintSelectionSvg(); })),
   ];
 
   const fmtToggles = $s("fmt-toggles");
@@ -1006,8 +1280,17 @@ export function mount({ root, view, host, menubar }) {
           h("span", {}, M.FORMAT_LABEL[f])))));
   }
 
+  const gridRo = typeof ResizeObserver === "function" ? new ResizeObserver(() => { if (!disposed) paintSelectionSvg(); }) : null;
+  gridRo?.observe(gridEl);
+  document.fonts?.ready?.then(() => { if (!disposed) paintSelectionSvg(); }).catch(() => { });
+
   render();
-  refresh();
+  let resolveEarly = null;
+  const earlyDispose = new Promise((r) => { resolveEarly = r; });
+  const initialRefresh = Promise.race([
+    Promise.resolve(refresh()).catch(() => {}),
+    earlyDispose,
+  ]);
 
   const findScroller = () => {
     const feedPane = root.querySelector(".ax-feed");
@@ -1023,10 +1306,11 @@ export function mount({ root, view, host, menubar }) {
   };
 
   return {
+    whenInitialReady: () => initialRefresh,
     canFocusSearch: () => true,
     focusSearch() { menu.open("search", { focusFirst: true }); search.input.focus({ preventScroll: true }); search.input.select(); },
     onShow() {
-      visible = true; tick();
+      visible = true; tick(); paintSelectionSvg();
       if (savedScrollTop != null) { const sc = findScroller(); if (sc) sc.scrollTop = savedScrollTop; }
     },
     onHide() {
@@ -1035,10 +1319,13 @@ export function mount({ root, view, host, menubar }) {
     },
     dispose() {
       disposed = true; token++;
+      resolveEarly?.();
+      gridRo?.disconnect();
       clearTimeout(suppressTimer);
       endGesture(); closePicker();
       window.removeEventListener("blur", abort);
       document.removeEventListener("visibilitychange", onVisibility);
+      document.removeEventListener("scroll", onOuterScroll, true);
       refreshSoon.cancel();
       if (ticker) clearInterval(ticker);
       offs.forEach((off) => off());

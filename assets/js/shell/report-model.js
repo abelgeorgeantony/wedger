@@ -319,15 +319,17 @@ function aregisterModel(result, grouping = "auto") {
   return { kind: "table", columns: ["Date", "Description", "Other accounts", "Change", "Balance"], align: ["left", "left", "left", "right", "right"], rows };
 }
 
-function statsModel(result) {
+function statsModel(result, file = "") {
   const payload = payloadOf(result);
   if (typeof payload === "string") return textModel(result);
   if (!payload || typeof payload !== "object") return { kind: "empty", message: "No statistics available." };
   const span = payload.startDate && payload.endDate
     ? `${payload.startDate} – ${payload.endDate} (${payload.daysSpanned ?? 0} days)`
     : "—";
+  const rawMain = String(payload.mainFile ?? "");
+  const mainFile = rawMain === "input" && file ? file : rawMain;
   const rows = [
-    ["Main file", String(payload.mainFile ?? "")],
+    ["Main file", mainFile],
     ["Files", String(payload.fileCount ?? 0)],
     ["Date span", span],
     ["Last transaction", String(payload.lastTransactionDate ?? "none")],
@@ -430,7 +432,7 @@ function closeModel(result) {
   return text.trim() ? { kind: "text", text } : { kind: "empty", message: "No balances to close." };
 }
 
-function filesModel(result) {
+function filesModel(result, file = "") {
   const payload = payloadOf(result);
   if (typeof payload === "string") return textModel(result);
   const list = payload?.files;
@@ -439,7 +441,10 @@ function filesModel(result) {
     kind: "table",
     columns: ["File", "Depth", "Lines"],
     align: ["left", "right", "right"],
-    rows: list.map((f) => [String(f?.path ?? ""), String(f?.depth ?? 0), String(f?.lines ?? 0)]),
+    rows: list.map((f) => {
+      const p = String(f?.path ?? "");
+      return [p === "input" && file ? file : p, String(f?.depth ?? 0), String(f?.lines ?? 0)];
+    }),
     fileCols: [0],
   };
 }
@@ -622,9 +627,9 @@ const BUILDERS = {
   descriptions: (r, g) => listModel(r, "Description", g),
   codes: (r, g) => listModel(r, "Code", g),
   notes: (r, g) => listModel(r, "Note", g),
-  files: (r) => filesModel(r),
+  files: (r, _g, file) => filesModel(r, file),
   accounttypes: (r) => accountTypesModel(r),
-  stats: (r) => statsModel(r),
+  stats: (r, _g, file) => statsModel(r, file),
   activity: (r) => activityModel(r),
   holdings: (r, g) => holdingsModel(r, g),
   lots: (r, g) => holdingsModel(r, g),
@@ -657,9 +662,9 @@ function withHourUnit(value) {
  * `format` is the file's format ("journal" | "timeclock" | "timedot"): time files are in hours, and carry the notes
  * (running sessions, rounding) the host attached to the result as `meta.notes`.
  */
-export function buildModel(type, result, { format = "journal", grouping = "auto" } = {}) {
+export function buildModel(type, result, { format = "journal", grouping = "auto", file = "" } = {}) {
   try {
-    const model = (BUILDERS[type] ?? textModel)(format === "journal" ? result : withHourUnit(result), grouping);
+    const model = (BUILDERS[type] ?? textModel)(format === "journal" ? result : withHourUnit(result), grouping, file);
     const notes = [
       ...(Array.isArray(result?.meta?.notes) ? result.meta.notes : []),
       ...(Array.isArray(result?.warnings) ? result.warnings.filter(Boolean) : []),

@@ -19,12 +19,16 @@ import {
   highlightActiveLineGutter,
   Decoration,
   ViewPlugin,
+  WidgetType,
 } from "@codemirror/view";
-import { EditorState, EditorSelection, Compartment, RangeSetBuilder } from "@codemirror/state";
+import { EditorState, EditorSelection, Compartment, RangeSetBuilder, StateEffect } from "@codemirror/state";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { search, searchKeymap } from "@codemirror/search";
 import { highlightSpans, firstDateLine } from "../shell/time-highlight.js";
-import { journalHighlightSpans } from "../shell/journal-highlight.js";
+import { journalHighlightSpans, journalCommentBlockLines } from "../shell/journal-highlight.js";
+
+const refreshIncludeEffect = StateEffect.define();
+const RAW_INCLUDE_RE = /^(!?include)([ \t]+)(.*)$/;
 
 let valueDescriptor = null;
 let disabledDescriptor = null;
@@ -67,11 +71,11 @@ const wedgerTheme = EditorView.theme({
   },
   "&.cm-focused": { outline: "none" },
   ".cm-scroller": { fontFamily: "var(--font-raw)", lineHeight: "1.55", overflow: "auto", height: "100%" },
-  ".cm-content": { caretColor: "var(--accent)", padding: ".75rem 0", fontVariantNumeric: "tabular-nums" },
+  ".cm-content": { caretColor: "var(--text)", padding: ".75rem 0", fontVariantNumeric: "tabular-nums" },
   ".cm-line": { padding: "0 .75rem" },
-  ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--accent)" },
+  ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--text)" },
   "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
-    backgroundColor: "var(--accent-soft)",
+    backgroundColor: "color-mix(in srgb, var(--text) 16%, transparent)",
   },
   ".cm-gutters": {
     backgroundColor: "var(--surface-2)",
@@ -97,9 +101,9 @@ const wedgerTheme = EditorView.theme({
   },
   ".cm-panel input.cm-textfield::placeholder": { color: "var(--text-faint)", opacity: "1" },
   ".cm-panel input.cm-textfield:focus": {
-    outline: "2px solid var(--accent)",
+    outline: "2px solid var(--text)",
     outlineOffset: "1px",
-    borderColor: "var(--accent)",
+    borderColor: "var(--text)",
   },
   /* backgroundImage:none kills CodeMirror's light-mode gradient, which otherwise stays on top of backgroundColor. */
   ".cm-panel button.cm-button": {
@@ -121,7 +125,6 @@ const wedgerTheme = EditorView.theme({
     opacity: "1",
   },
   ".cm-panel label": { fontFamily: "var(--font-ui)", color: "var(--text-muted)", fontSize: "0.8rem" },
-  ".cm-panel input[type=checkbox]": { accentColor: "var(--accent)" },
   ".cm-searchMatch": { backgroundColor: "var(--warn-soft)", outline: "1px solid var(--warn)" },
   // .timeclock / .timedot token colours (see timeLanguage below); only design tokens, so both themes work.
   ".cm-wt-in": { color: "var(--ok)", fontWeight: "700" },
@@ -135,12 +138,29 @@ const wedgerTheme = EditorView.theme({
   ".cm-wt-desc": { color: "var(--text-muted)" },
   ".cm-wt-comment": { color: "var(--text-faint)", fontStyle: "italic" },
   ".cm-wt-org": { color: "var(--text-faint)" },
-  ".cm-wt-dots": { color: "var(--accent)", fontWeight: "700", letterSpacing: ".06em" },
-  ".cm-wt-letters": { color: "var(--accent)", fontWeight: "700" },
-  ".cm-wt-number": { color: "var(--accent)", fontWeight: "600" },
+  ".cm-wt-dots": { color: "var(--text)", fontWeight: "700", letterSpacing: ".06em" },
+  ".cm-wt-letters": { color: "var(--text)", fontWeight: "700" },
+  ".cm-wt-number": { color: "var(--text)", fontWeight: "600" },
   ".cm-wt-unit": { color: "var(--text-muted)" },
   ".cm-wt-invalid": { color: "var(--danger)", textDecoration: "underline wavy", textDecorationColor: "var(--danger)" },
-  ".cm-searchMatch.cm-searchMatch-selected": { backgroundColor: "var(--accent-soft)" },
+  ".cm-wt-include-path": { color: "var(--text)", textDecoration: "underline", textDecorationStyle: "dotted", textDecorationColor: "var(--border-strong)", textUnderlineOffset: "2px", cursor: "pointer" },
+  ".cm-wt-include-missing": { color: "var(--warn)", textDecoration: "underline wavy", textDecorationColor: "var(--warn)", cursor: "pointer" },
+  ".cm-wt-include-btn": {
+    marginLeft: ".45rem",
+    padding: "0 .4rem",
+    border: "1px solid var(--border)",
+    borderRadius: "var(--radius-xs)",
+    backgroundColor: "var(--surface-2)",
+    color: "var(--text-muted)",
+    fontFamily: "var(--font-ui)",
+    fontSize: ".72rem",
+    lineHeight: "1.45",
+    cursor: "pointer",
+    verticalAlign: "baseline",
+  },
+  ".cm-wt-include-btn:hover": { color: "var(--text)", borderColor: "var(--text)", backgroundColor: "var(--hover)" },
+  ".cm-wt-include-btn--missing": { color: "var(--warn)", borderColor: "var(--warn)" },
+  ".cm-searchMatch.cm-searchMatch-selected": { backgroundColor: "var(--selected)", outline: "1.5px solid var(--text)" },
 });
 
 const gutterExtensions = (on) => (on ? [lineNumbers(), highlightActiveLineGutter()] : []);
@@ -150,35 +170,148 @@ const gutterExtensions = (on) => (on ? [lineNumbers(), highlightActiveLineGutter
 const MARKS = new Map();
 const markFor = (cls) => MARKS.get(cls) ?? MARKS.set(cls, Decoration.mark({ class: `cm-wt-${cls}` })).get(cls);
 
-function timeLanguage(kind) {
+class IncludeActionWidget extends WidgetType {
+  constructor(rawTarget, lineNo, status, onIncludeClick) {
+    super();
+    this.rawTarget = rawTarget;
+    this.lineNo = lineNo;
+    this.status = status; // "exists" | "creatable" | "invalid"
+    this.onIncludeClick = onIncludeClick;
+  }
+  eq(other) {
+    return other.rawTarget === this.rawTarget && other.lineNo === this.lineNo && other.status === this.status;
+  }
+  toDOM() {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `cm-wt-include-btn${this.status !== "exists" ? " cm-wt-include-btn--missing" : ""}`;
+    btn.textContent = this.status === "exists" ? "Open" : this.status === "creatable" ? "Create" : "Missing";
+    btn.title = this.status === "exists"
+      ? `Open ${this.rawTarget}`
+      : this.status === "creatable"
+        ? `Create ${this.rawTarget}`
+        : `Cannot resolve ${this.rawTarget}`;
+    btn.setAttribute("aria-label", btn.title);
+    btn.addEventListener("mousedown", (e) => e.preventDefault());
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.onIncludeClick?.(this.rawTarget, this.lineNo);
+    });
+    return btn;
+  }
+  ignoreEvent() { return true; }
+}
+
+function parseRawIncludeLine(text) {
+  const m = RAW_INCLUDE_RE.exec(text);
+  if (!m) return null;
+  const [, directive, sep, rest] = m;
+  const cIdx = rest.search(/\s;/);
+  const body = cIdx >= 0 ? rest.slice(0, cIdx) : rest;
+  const lead = body.match(/^[ \t]*/)[0].length;
+  const target = body.slice(lead).replace(/[ \t]+$/, "");
+  if (!target) return null;
+  const from = directive.length + sep.length + lead;
+  return { rawTarget: target, from, to: from + target.length };
+}
+
+function timeLanguage(kind, { resolveInclude = null, onIncludeClick = null } = {}) {
   if (kind !== "timeclock" && kind !== "timedot" && kind !== "journal") return [];
   const build = (view) => {
     const builder = new RangeSetBuilder();
     const doc = view.state.doc;
     let firstDate = 0;
     if (kind === "timedot") firstDate = firstDateLine(doc.lines, (n) => doc.line(n).text);
+    let commentBlockLines = null;
+    if (kind === "journal") {
+      let maxVisibleLine = 0;
+      for (const { to } of view.visibleRanges) {
+        const endLine = doc.lineAt(Math.min(to, doc.length)).number;
+        if (endLine > maxVisibleLine) maxVisibleLine = endLine;
+      }
+      if (maxVisibleLine > 0) {
+        commentBlockLines = journalCommentBlockLines(maxVisibleLine, (n) => doc.line(n).text);
+      }
+    }
     const done = new Set();
     for (const { from, to } of view.visibleRanges) {
       for (let pos = from; pos <= to;) {
         const line = doc.lineAt(pos);
         if (!done.has(line.number)) {
           done.add(line.number);
+          const inCommentBlock = !!commentBlockLines?.has(line.number);
           const spans = kind === "journal"
-            ? journalHighlightSpans(line.text)
+            ? journalHighlightSpans(line.text, { inCommentBlock })
             : highlightSpans(kind, line.text, { seenDate: line.number >= firstDate });
-          for (const sp of spans) {
-            if (sp.to > sp.from) builder.add(line.from + sp.from, line.from + sp.to, markFor(sp.cls));
+          let includeInfo = null;
+          if (kind === "journal" && !inCommentBlock && (resolveInclude || onIncludeClick)) {
+            const parsed = parseRawIncludeLine(line.text);
+            if (parsed) {
+              const resolved = resolveInclude ? resolveInclude(parsed.rawTarget) : { status: "exists" };
+              includeInfo = { ...parsed, status: resolved?.status ?? "exists" };
+            }
           }
+          const lineDecos = [];
+          for (const sp of spans) {
+            if (sp.to <= sp.from) continue;
+            const cls = sp.cls === "include-path" && includeInfo && includeInfo.status !== "exists"
+              ? "include-missing"
+              : sp.cls;
+            lineDecos.push({ from: line.from + sp.from, to: line.from + sp.to, deco: markFor(cls), order: 0 });
+          }
+          if (includeInfo && onIncludeClick && !/[*?[\]]/.test(includeInfo.rawTarget)) {
+            const at = line.from + includeInfo.to;
+            lineDecos.push({
+              from: at,
+              to: at,
+              deco: Decoration.widget({
+                widget: new IncludeActionWidget(includeInfo.rawTarget, line.number, includeInfo.status, onIncludeClick),
+                side: 1,
+              }),
+              order: 1,
+            });
+          }
+          lineDecos.sort((a, b) => a.from - b.from || a.order - b.order);
+          for (const d of lineDecos) builder.add(d.from, d.to, d.deco);
         }
         pos = line.to + 1;
       }
     }
     return builder.finish();
   };
-  return ViewPlugin.fromClass(class {
+  const plugin = ViewPlugin.fromClass(class {
     constructor(view) { this.decorations = build(view); }
-    update(u) { if (u.docChanged || u.viewportChanged) this.decorations = build(u.view); }
+    update(u) {
+      if (u.docChanged || u.viewportChanged || u.transactions.some((tr) => tr.effects.some((e) => e.is(refreshIncludeEffect)))) {
+        this.decorations = build(u.view);
+      }
+    }
   }, { decorations: (v) => v.decorations });
+
+  if (kind === "journal" && onIncludeClick) {
+    const clickHandler = EditorView.domEventHandlers({
+      click(event, view) {
+        if (!(event.ctrlKey || event.metaKey)) return false;
+        const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+        if (pos == null) return false;
+        const line = view.state.doc.lineAt(pos);
+        const inCommentBlock = journalCommentBlockLines(line.number, (n) => view.state.doc.line(n).text).has(line.number);
+        if (inCommentBlock) return false;
+        const parsed = parseRawIncludeLine(line.text);
+        if (!parsed) return false;
+        const col = pos - line.from;
+        if (col >= parsed.from && col <= parsed.to) {
+          event.preventDefault();
+          onIncludeClick(parsed.rawTarget, line.number);
+          return true;
+        }
+        return false;
+      },
+    });
+    return [plugin, clickHandler];
+  }
+  return plugin;
 }
 
 export function createBoundEditor(textarea, options = {}) {
@@ -192,7 +325,9 @@ export function createBoundEditor(textarea, options = {}) {
   const forcedEditable = options.editable;
   let showLineNumbers = options.lineNumbers ?? true;
   const onSelection = options.onSelection;                       // (update) => void, on cursor moves and edits
-  let language = options.language ?? null;                       // "timeclock" | "timedot" | null: token colouring
+  const resolveInclude = options.resolveInclude ?? null;
+  const onIncludeClick = options.onIncludeClick ?? null;
+  let language = options.language ?? null;                       // "journal" | "timeclock" | "timedot" | null: token colouring
 
   function computeEditable() {
     if (typeof forcedEditable === "boolean") {
@@ -231,7 +366,7 @@ export function createBoundEditor(textarea, options = {}) {
   function buildExtensions() {
     return [
       lineNumbersCompartment.of(gutterExtensions(showLineNumbers)),
-      languageCompartment.of(timeLanguage(language)),
+      languageCompartment.of(timeLanguage(language, { resolveInclude, onIncludeClick })),
       wedgerTheme,
       drawSelection(),                      // the selection stays visible while focus is in the search field
       EditorState.tabSize.of(4),
@@ -379,10 +514,15 @@ export function createBoundEditor(textarea, options = {}) {
       view.dispatch({ effects: lineNumbersCompartment.reconfigure(gutterExtensions(showLineNumbers)) });
     },
 
-    /** Switches token colouring: "timeclock", "timedot" or null (plain text). */
+    /** Switches token colouring: "journal", "timeclock", "timedot" or null (plain text). */
     setLanguage(name) {
       language = name ?? null;
-      view.dispatch({ effects: languageCompartment.reconfigure(timeLanguage(language)) });
+      view.dispatch({ effects: languageCompartment.reconfigure(timeLanguage(language, { resolveInclude, onIncludeClick })) });
+    },
+
+    /** Re-evaluates dynamic decorations (e.g. resolved vs. missing include links after workspace file changes). */
+    refreshDecorations() {
+      view.dispatch({ effects: refreshIncludeEffect.of(null) });
     },
 
     /** Document offsets of the main selection: { from, to } (from <= to). */

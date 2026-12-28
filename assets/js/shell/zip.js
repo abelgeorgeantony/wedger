@@ -157,7 +157,13 @@ export async function readZip(input, { maxEntryBytes = 5 * 1024 * 1024, maxTotal
 
     if (isJunkEntry(rawPath)) continue;
     if (flags & 1) throw new Error(`“${rawPath}” is password-protected; encrypted .zip files aren't supported.`);
+    if (method === 0 && compSize !== uncompSize) {
+      throw new Error(`Corrupted size header for “${rawPath}”.`);
+    }
     if (uncompSize > maxEntryBytes || totalOut + uncompSize > maxTotalBytes) {
+      throw new Error(`“${rawPath}” is too large for browser storage.`);
+    }
+    if (method === 0 && (compSize > maxEntryBytes || totalOut + compSize > maxTotalBytes)) {
       throw new Error(`“${rawPath}” is too large for browser storage.`);
     }
     if (localOffset + 30 > bytes.byteLength || dv.getUint32(localOffset, true) !== 0x04034b50) {
@@ -181,6 +187,12 @@ export async function readZip(input, { maxEntryBytes = 5 * 1024 * 1024, maxTotal
       throw new Error(`Unsupported .zip compression method (${method}) for “${rawPath}”.`);
     }
 
+    if (data.byteLength > maxEntryBytes || totalOut + data.byteLength > maxTotalBytes) {
+      throw new Error(`“${rawPath}” is too large for browser storage.`);
+    }
+    if (data.byteLength !== uncompSize) {
+      throw new Error(`Corrupted size header for “${rawPath}”.`);
+    }
     if (crc32(data) !== expectedCrc) {
       throw new Error(`Checksum mismatch for “${rawPath}” — the archive may be damaged.`);
     }

@@ -9,7 +9,7 @@
  * (assets/dialogs/timedot-entry.*, timedot-day.*); the page itself has no permanent form.
  */
 import { h, icon, parseUri } from "../js/shell/core.js";
-import { createTimeShell, issuesList, revealTimeRecord } from "../js/shell/time-ui.js";
+import { createTimeShell, issuesList, revealTimeRecord, revealTimeLine } from "../js/shell/time-ui.js";
 import { postingMatchKey } from "../js/shell/record-identity.js";
 import { addPosting, movePosting, deletePostings, addDay, editDay, deleteDay, projectsOf } from "../js/shell/timedot.js";
 import { formatDuration, formatHours, formatDateLong, todayLocal } from "../js/shell/time-format.js";
@@ -88,8 +88,8 @@ export function mount({ root, view, host, menubar }) {
       empty.replaceChildren(
         h("p", {}, none ? "No entries in this file yet." : v.invalidSearch ? "That search pattern isn't valid." : "No entries match the current filters or search."),
         none
-          ? h("div", { class: "tv-empty__actions" }, h("button", { class: "btn btn--primary", type: "button", onclick: () => addEntryDialog() }, "Add entry…"), h("button", { class: "btn", type: "button", onclick: () => addDayDialog() }, "Add day…"))
-          : h("div", { class: "tv-empty__actions" }, h("button", { class: "btn", type: "button", onclick: resetAll }, "Reset filters and search")));
+          ? h("div", { class: "empty-state__actions" }, h("button", { class: "btn btn--primary", type: "button", onclick: () => addEntryDialog() }, "Add entry…"), h("button", { class: "btn", type: "button", onclick: () => addDayDialog() }, "Add day…"))
+          : h("div", { class: "empty-state__actions" }, h("button", { class: "btn", type: "button", onclick: resetAll }, "Reset filters and search")));
     } else {
       empty.hidden = true;
       list.replaceChildren(...(v.grouped ? v.days.map(dayBlock) : v.rows.map((p) => entryRow(p, { showDate: true }))));
@@ -102,8 +102,8 @@ export function mount({ root, view, host, menubar }) {
     const desc = day.groups.map((g) => g.description).filter(Boolean).join(" · ");
     const total = dayTotalText(day);
     return h("section", { class: "tv-day", "aria-label": label },
-      h("div", { class: "tv-day__head" },
-        h("h2", { class: "tv-day__date" }, label),
+      h("div", { class: "group-head" },
+        h("h2", { class: "group-head__title tv-day__date" }, label),
         day.valid ? null : h("span", { class: "tv-status tv-status--error" }, "Problem"),
         desc ? h("span", { class: "tv-day__desc", title: desc }, desc) : null,
         h("span", { class: "tv-day__spacer" }),
@@ -207,14 +207,14 @@ export function mount({ root, view, host, menubar }) {
     busy = true; pendingExit = true; paintSelectionUI();
     let res;
     try {
-      res = session.apply((t) => deletePostings(t, targets.map((p) => p.id)));        // ONE edit: one reparse, one refresh
+      res = session.applyAndSave((t) => deletePostings(t, targets.map((p) => p.id)));        // ONE edit: one reparse, one refresh, saved immediately
     } finally {
       busy = false;
       if (!res?.ok) pendingExit = false;
       paintSelectionUI();
     }
-    if (!res.ok) { host.notify(res.error, "error"); return; }
-    if (session.save()) host.notify(`${res.deleted} ${entriesWord(res.deleted)} deleted`, "ok");
+    if (!res.ok) { if (!res.saveFailed) host.notify(res.error, "error"); return; }
+    host.notify(`${res.deleted} ${entriesWord(res.deleted)} deleted`, "ok");
   }
 
   const rowSwipe = bindRowSwipe($s("list"), { rowSelector: ".tv-row", drawerSelector: ".tv-row__actions", isDisabled: () => selection.mode });
@@ -223,7 +223,7 @@ export function mount({ root, view, host, menubar }) {
 
   /* ============================================================== actions */
   const accounts = () => session.model.accounts;
-  const attempt = (fn) => { const r = session.apply(fn); return r.ok ? null : r.error; };       // the refusal text (or null) goes back into the dialog
+  const attempt = (fn) => { const r = session.applyAndSave(fn); return r.ok ? null : r.error; };       // the refusal text (or null) goes back into the dialog
 
   function addEntryDialog(date = todayLocal()) {
     return host.dialogs.openTemplate("dialogs/timedot-entry.html", {
@@ -275,7 +275,7 @@ export function mount({ root, view, host, menubar }) {
           if (v.account !== p.account) patch.account = v.account;
           if (v.quantityText !== p.raw) patch.quantityText = v.quantityText;
           if (v.comment !== p.comment.split("\n")[0]) patch.comment = v.comment;
-          const r = session.apply((t) => movePosting(t, p.id, { date: v.date, ...patch }));          // moves it when the date changed
+          const r = session.applyAndSave((t) => movePosting(t, p.id, { date: v.date, ...patch }));          // moves it when the date changed
           if (!r.ok) return r.error;
           if (!r.unchanged) host.notify("Entry updated", "ok");
           return null;
@@ -293,9 +293,9 @@ export function mount({ root, view, host, menubar }) {
     });
     if (!ok) return;
     if (session.text !== snap) { host.notify("This file changed while you were deciding. Nothing was deleted.", "error"); return; }
-    const res = session.apply((t) => deletePostings(t, [p.id]));
-    if (!res.ok) { host.notify(res.error, "error"); return; }
-    if (session.save()) host.notify("Entry deleted", "ok");
+    const res = session.applyAndSave((t) => deletePostings(t, [p.id]));
+    if (!res.ok) { if (!res.saveFailed) host.notify(res.error, "error"); return; }
+    host.notify("Entry deleted", "ok");
   }
 
   function addDayDialog(date = todayLocal()) {
@@ -321,7 +321,7 @@ export function mount({ root, view, host, menubar }) {
         mode: "edit", day: g,
         submit: async (v) => {
           if (session.text !== snap) return "This file changed while you were editing. Close this dialog and try again.";
-          const r = session.apply((t) => editDay(t, g.id, { date: v.date, description: v.description }));
+          const r = session.applyAndSave((t) => editDay(t, g.id, { date: v.date, description: v.description }));
           if (!r.ok) return r.error;
           if (!r.unchanged) host.notify("Day updated", "ok");
           return null;
@@ -339,9 +339,9 @@ export function mount({ root, view, host, menubar }) {
     });
     if (!ok) return;
     if (session.text !== snap) { host.notify("This file changed while you were deciding. Nothing was deleted.", "error"); return; }
-    const res = session.apply((t) => deleteDay(t, g.id));
-    if (!res.ok) { host.notify(res.error, "error"); return; }
-    if (session.save()) host.notify("Day deleted", "ok");
+    const res = session.applyAndSave((t) => deleteDay(t, g.id));
+    if (!res.ok) { if (!res.saveFailed) host.notify(res.error, "error"); return; }
+    host.notify("Day deleted", "ok");
   }
 
   function dayMenu(anchor, day) {
@@ -390,11 +390,31 @@ export function mount({ root, view, host, menubar }) {
     });
   }
 
+  /** Jump from an including journal to a 1-based line range (Raw or Rendered entry). */
+  function revealLine({ line, endLine = line, raw = true } = {}) {
+    return revealTimeLine({
+      shell, host, line, endLine, raw, list: $s("list"),
+      findId: (ln) => {
+        const p = session.model.postings.find((x) => {
+          const maxLine = Math.max(x.line, ...(x.commentLines ?? []));
+          return ln >= x.line && ln <= maxLine;
+        });
+        if (p) return p.id;
+        // hledger synthesizes one transaction per day in timedot; its sourceSpan often begins at the day heading line.
+        const day = session.model.days.find((d) => ln === d.line);
+        return day?.postings?.[0]?.id ?? null;
+      },
+      clearFilters: () => { filter.clear(); search.clear(); },
+    });
+  }
+
   return {
     reveal,
+    revealLine,
     onShow() { shell.onShow(); },
     onHide() { shell.onHide(); },
     getText: () => shell.getText(),
+    isDirty: () => shell.isDirty(),
     save: () => shell.save(),
     flush: () => shell.flush(),
     reloadFromStore: () => shell.reloadFromStore(),
@@ -402,7 +422,7 @@ export function mount({ root, view, host, menubar }) {
     focusSearch() { shell.menu.open("search", { focusFirst: true }); search.input.focus({ preventScroll: true }); search.input.select(); },
     canToggleView: () => true,
     toggleView() { shell.setMode(shell.mode === "rendered" ? "raw" : "rendered"); },
-    dispose() { rowSwipe.dispose(); selActions?.dispose(); search.dispose(); filter.dispose(); offHints?.(); shell.dispose(); },
+    dispose(opts) { rowSwipe.dispose(); selActions?.dispose(); search.dispose(); filter.dispose(); offHints?.(); shell.dispose(opts); },
   };
 }
 

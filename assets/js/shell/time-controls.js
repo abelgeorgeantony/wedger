@@ -14,6 +14,7 @@
  */
 import { h, icon, debounce } from "./core.js";
 import { compileQuery } from "./find.js";
+import { basename } from "./paths.js";
 import { weekdayOf } from "./time-format.js";
 
 const RECENT_KEY = "wedger_recent_searches";            // the journal viewer's list: one set of recent searches for the app
@@ -21,18 +22,23 @@ const RECENT_KEY = "wedger_recent_searches";            // the journal viewer's 
 /* -------------------------------------------------------------------- search */
 export function bindSearch(bar, { menu, onChange }) {
   const searchMenu = bar.querySelector("[data-menu=search]") ?? bar;
+  const trigger = searchMenu.querySelector(".menubar__btn");
   const input = searchMenu.querySelector("[name=search]");
   const count = searchMenu.querySelector("[data-slot=search-count]");
   const opts = { caseSensitive: false, wholeWord: false, regexp: false };
   let compiled = compileQuery("");
+  let enabled = true;
   const buttons = { caseSensitive: "findCase", wholeWord: "findWord", regexp: "findRegexp" };
 
+  const syncActive = () => {
+    if (trigger) trigger.dataset.active = String(enabled && !!input.value.trim());
+  };
   const readRecent = () => { try { return JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]"); } catch { return []; } };
   const remember = (q) => {
     if (!q) return;
     try { localStorage.setItem(RECENT_KEY, JSON.stringify([q, ...readRecent().filter((x) => x !== q)].slice(0, 6))); } catch { /* storage blocked */ }
   };
-  const apply = () => { compiled = compileQuery(input.value.trim(), opts); onChange(); };
+  const apply = () => { compiled = compileQuery(input.value.trim(), opts); syncActive(); onChange(); };
   const soon = debounce(apply, 120);
 
   input.addEventListener("input", soon);
@@ -53,22 +59,23 @@ export function bindSearch(bar, { menu, onChange }) {
     });
   }
 
-  let enabled = true;
+  syncActive();
   return {
     input,
     get query() { return input.value.trim(); },
     get compiled() { return compiled; },
     /** The line under the field: a match count, or why the pattern can't be used (it then matches nothing). */
     paintCount(text) {
+      syncActive();
       count.textContent = !input.value.trim() ? "" : !compiled.ok ? `Invalid pattern: ${compiled.error}` : text;
     },
     renderRecent() {
       const list = readRecent(), box = searchMenu.querySelector("[data-slot=recent]"), group = searchMenu.querySelector("[data-slot=recent-group]");
       if (!box) return;
       if (group) group.hidden = !enabled || !list.length;
-      box.replaceChildren(...list.map((q) => h("button", { class: "chip", type: "button", disabled: !enabled, onclick: () => { if (!enabled) return; input.value = q; input.dispatchEvent(new Event("input")); } }, q)));
+      box.replaceChildren(...list.map((q) => h("button", { class: "chip chip--interactive", type: "button", disabled: !enabled, onclick: () => { if (!enabled) return; input.value = q; input.dispatchEvent(new Event("input")); } }, q)));
     },
-    clear() { soon.cancel(); input.value = ""; compiled = compileQuery(""); count.textContent = ""; },
+    clear() { soon.cancel(); input.value = ""; compiled = compileQuery(""); count.textContent = ""; syncActive(); },
     setEnabled(on) {
       enabled = !!on;
       input.disabled = !enabled;
@@ -76,6 +83,7 @@ export function bindSearch(bar, { menu, onChange }) {
       const group = searchMenu.querySelector("[data-slot=recent-group]");
       if (group && !enabled) group.hidden = true;
       for (const chip of searchMenu.querySelectorAll("[data-slot=recent] .chip")) chip.disabled = !enabled;
+      syncActive();
     },
     dispose() { soon.cancel(); },
   };
@@ -125,7 +133,7 @@ export function bindSort(bar, { sorts, def, onChange }) {
 export function paintChips(box, items, resetAll) {
   box.hidden = !items.length;
   box.replaceChildren(
-    ...items.map(([label, value, aria, remove]) => h("span", { class: "tv-fchip" }, `${label}: ${value}`,
+    ...items.map(([label, value, aria, remove]) => h("span", { class: "chip chip--interactive" }, `${label}: ${value}`,
       h("button", { type: "button", "aria-label": aria, onclick: remove }, icon("close")))),
     ...(items.length > 1 ? [h("button", { class: "tv-chips__clear", type: "button", title: "Clear all filters, the search and the sort order", onclick: resetAll }, "Reset all")] : []));
 }
@@ -260,7 +268,7 @@ export function bindReports(bar, { menu, host, getText, getName }) {
   bar.addEventListener("click", (e) => {
     if (e.target.closest("[data-file-action=download]")) {
       menu.close();
-      if (typeof host.download === "function") host.download(getName(), getText());
+      if (typeof host.download === "function") host.download(basename(getName()), getText());
       else host.actions?.export?.(getName());
       return;
     }

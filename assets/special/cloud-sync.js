@@ -199,8 +199,6 @@ export function mount({ root, host }) {
         btn.textContent = host.sync.syncing ? "Committing…" : "Commit & push now";
       }
     }
-    const subCard = slot("subfolders-card");
-    if (subCard) subCard.hidden = !(host.auth.user && host.sync.hasSubfolders);
   }
 
   function paintConflicts() {
@@ -311,7 +309,7 @@ export function mount({ root, host }) {
             : item.kind === "rename"
               ? [`${item.from} → `, fileLinkEl(item.name, host)]
               : [fileLinkEl(item.name, host)];
-          return h("li", { class: "gs-staged__chip", title: `${meta.label}: ${text}` },
+          return h("li", { class: "chip chip--mono", title: `${meta.label}: ${text}` },
             h("span", { class: `gs-staged__tag ${meta.cls}`, "aria-hidden": "true" }, meta.sym),
             ...content);
         }));
@@ -361,7 +359,7 @@ export function mount({ root, host }) {
             fileLinkEl(f.name, host, { showIcon: true }),
             err && h("div", { class: "gs-files__err" }, err)),
           h("td", {}, editedCell),
-          h("td", {}, h("span", { class: `pill${st === "synced" ? " pill--ok" : (st === "error" || st === "conflict") ? " pill--error" : ""}` }, statusText)));
+          h("td", {}, h("span", { class: "chip", dataset: st === "synced" ? { tone: "ok" } : (st === "error" || st === "conflict") ? { tone: "error" } : {} }, statusText)));
       }))));
   }
 

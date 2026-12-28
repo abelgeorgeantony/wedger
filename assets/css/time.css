@@ -5,13 +5,11 @@
    dark follow automatically. Content uses Archivo (--font-read); controls inherit Work Sans from the shell.
 
    Organisation, in order:
-     1  shell and panes            5  timedot: entry rows             9  dialogs
-     2  shared register            6  filter chips                    10 narrow windows, touch, motion
-     3  selection bar              7  notices and empty states
-     4  timeclock: session rows    8  diagnostics
-   The register is the journal viewer's register (views/journal.html: .txn rows, .day__pill, .jv__selbar, .jv-chip)
-   under the .tv- prefix: same page width and padding, type sizes, row density, hairlines, hover, selection and day pill.
-   Nothing here invents a look of its own; a state is shown in words, and colour only where it means something (an error).
+     1  shell and panes            4  timeclock: session rows         7  diagnostics
+     2  shared register            5  timedot: entry rows             8  dialogs
+     3  notices & filter chips     6  narrow windows, touch, motion
+   Shared primitives (.group-head, .selbar, .chip, .statusbar, .empty-state) live in components.css.
+   Nothing here invents a look of its own; states are shown in words, and colour only where semantic.
    ========================================================================== */
 
 /* ---------- 1. shell and panes ---------- */
@@ -25,12 +23,6 @@
 .tv .rawedit__text { flex: 1; min-width: 0; padding: .75rem; border: 0; resize: none; outline: none; font-family: var(--font-raw); font-size: .92rem; line-height: 1.55; white-space: pre; overflow: auto; background: transparent; tab-size: 4; }
 
 .tv__raw-issues { flex: none; max-height: 32%; overflow: auto; border-top: 1px solid var(--border); background: var(--surface-2); padding: .4rem .9rem .6rem; }
-.tv .statusbar { flex: none; display: flex; gap: 1.1rem; flex-wrap: wrap; align-items: center; padding: .28rem .9rem; font-size: .8rem; color: var(--text-muted); background: var(--sidebar-bg); border-top: 1px solid var(--border); }
-.tv .statusbar__spacer { flex: 1; }
-.tv .statusbar__warn { color: var(--danger); }
-.tv .statusbar__btn { padding: 0 .35rem; border-radius: 4px; color: inherit; font: inherit; }
-.tv .statusbar__btn:hover, .tv .statusbar__btn[aria-expanded="true"] { background: var(--hover); color: var(--text); }
-.tv .statusbar__btn.is-error { color: var(--danger); }
 .tv__page { max-width: 58rem; margin: 0 auto; padding: .8rem clamp(.85rem, 3vw, 2rem) 3rem; font-family: var(--font-read); }
 .tv [data-slot="content"] { min-width: 0; }
 
@@ -44,26 +36,12 @@
   overflow: clip;
 }
 
-/* full-width architectural sticky day header bar (matches journal.html) */
+/* sticky editorial day header bar (.group-head in components.css) */
 .tv-day { position: relative; }
-.tv-day__head {
-  position: sticky; top: var(--pinned-top, 0px); z-index: 3;
-  display: flex; align-items: center; gap: .55rem; width: 100%;
-  margin: 0; padding: .5rem 1.05rem;
-  background: var(--surface-2);
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  border-radius: 0;
-  box-shadow: none;
-  font-size: .84rem; font-weight: 650; color: var(--text);
-  letter-spacing: -.005em;
-}
-.tv-day + .tv-day .tv-day__head { border-top: 1px solid var(--border); }
-.tv-day__date { margin: 0; font-size: inherit; font-weight: inherit; color: inherit; white-space: nowrap; }
-.tv-day__count { margin-left: auto; font-size: .78rem; font-weight: 500; color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.tv-day__desc { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .82rem; font-weight: 450; color: var(--text-muted); padding-left: .55rem; border-left: 1px solid var(--border-strong); }
+.tv-day + .tv-day .group-head { border-top: 1px solid var(--border); }
+.tv-day__desc { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-read); font-size: .82rem; font-weight: 400; letter-spacing: normal; text-transform: none; color: var(--text-muted); padding-left: .55rem; border-left: 1px solid var(--border-strong); }
 .tv-day__spacer { display: block; flex: 1 1 auto; }
-.tv-day__total { font-size: .8rem; font-weight: 600; color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tv-day__total { font-size: .8rem; font-weight: 600; letter-spacing: normal; text-transform: none; color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tv-day__tools { display: flex; align-self: center; gap: 2px; margin: -.2rem -.35rem -.2rem .1rem; }
 .tv-day__tools .icon-btn { width: 1.75rem; height: 1.75rem; color: var(--text-muted); }
 .tv-day__tools .icon-btn:hover, .tv-day__tools .icon-btn:focus-visible { color: var(--text); }
@@ -81,7 +59,7 @@
   border-bottom-left-radius: calc(var(--radius) - 1px);
   border-bottom-right-radius: calc(var(--radius) - 1px);
 }
-.tv-row:focus-visible { outline: 2px solid transparent; box-shadow: inset 0 0 0 2px var(--accent); }
+.tv-row:focus-visible { outline: 2px solid transparent; box-shadow: inset 0 0 0 2px var(--text); }
 
 /* a row: clean ledger sheet row with static desktop control center and touch swipe-left drawer */
 .tv-row {
@@ -94,23 +72,23 @@
   content-visibility: auto; contain-intrinsic-size: auto 4.8rem;            /* keeps thousands of rows cheap to scroll */
 }
 .tv-row:hover { background: var(--hover); }
-.tv-row.is-running { background: color-mix(in srgb, var(--accent) 5%, transparent); }
-.tv-row.is-running:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
-.tv-row.is-selected { background: var(--accent-soft); }
+.tv-row.is-running { background: color-mix(in srgb, var(--text) 4%, transparent); }
+.tv-row.is-running:hover { background: color-mix(in srgb, var(--text) 7%, transparent); }
+.tv-row.is-selected { background: var(--selected); }
 .tv-row.is-running::before, .tv-row.is-selected::before, .tv-row.is-problem::before {
-  content: ""; position: absolute; inset-block: 0; inset-inline-start: 0; width: 2.5px; background: var(--accent);
+  content: ""; position: absolute; inset-block: 0; inset-inline-start: 0; width: 2px; background: var(--text);
 }
 .tv-row.is-problem::before { background: var(--danger); }
-.tv-row.is-selected::before { background: var(--accent); }
+.tv-row.is-selected::before { background: var(--text); }
 
 .tv-row__select { grid-area: sel; display: none; align-items: center; justify-content: center; min-width: 1.6rem; min-height: 1.6rem; cursor: pointer; }
 .tv-register.is-selecting .tv-row__select { display: flex; }
-.tv-row__select input { width: 1.1rem; height: 1.1rem; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.tv-row__select input { width: 1.1rem; height: 1.1rem; margin: 0; cursor: pointer; }
 .tv-register.is-selecting .tv-row { cursor: pointer; }
 .tv-register.is-selecting .tv-row__actions, .tv-register.is-selecting .tv-day__tools { display: none; }   /* editing one row while bulk-selecting is how people mis-tap */
 
 .tv-row__date { grid-area: date; display: flex; flex-direction: column; align-items: flex-start; line-height: 1.15; font-variant-numeric: tabular-nums; color: var(--text-muted); padding-top: .1rem; }
-.tv-row__day { font-size: .98rem; font-weight: 650; color: var(--text); }
+.tv-row__day { font-size: .98rem; font-weight: 600; color: var(--text); }
 .tv-row__wd { font-size: .7rem; text-transform: uppercase; letter-spacing: .04em; }
 .tv-row__main { grid-area: main; min-width: 0; display: flex; flex-direction: column; gap: .16rem; }
 .tv-row__head { display: flex; align-items: baseline; flex-wrap: wrap; gap: .15rem .55rem; min-width: 0; }
@@ -119,8 +97,8 @@
 .tv-row__desc { font-size: .88rem; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tv-row__comment { font-size: .83rem; color: var(--text-faint); font-style: italic; overflow-wrap: anywhere; }
 .tv-row__amount { grid-area: amt; display: flex; flex-direction: column; align-items: flex-end; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.tv-dur { font-weight: 650; font-size: .96rem; color: var(--text); }
-.tv-row.is-running .tv-dur { color: var(--accent); }
+.tv-dur { font-weight: 600; font-size: .96rem; color: var(--text); }
+.tv-row.is-running .tv-dur { color: var(--text); font-weight: 700; }
 .tv-row__sub { font-size: .75rem; color: var(--text-faint); }
 /* Desktop: static right-hand control center (always visible, standardized across all file types) */
 .tv-row__actions {
@@ -136,21 +114,10 @@
 }
 
 /* crisp uppercase state labels — understated, instantly scannable */
-.tv-status { font-family: var(--font-ui); font-size: .7rem; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; color: var(--text-muted); white-space: nowrap; }
-.tv-status--running { color: var(--accent); }
+.tv-status { font-family: var(--font-ui); font-size: .7rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-muted); white-space: nowrap; }
+.tv-status--running { color: var(--text); }
 .tv-status--warn { color: var(--warn); }
 .tv-status--error { color: var(--danger); }
-
-/* ---------- 3. selection bar (the journal's .jv__selbar) ---------- */
-.tv-selbar {
-  position: sticky; top: 0; z-index: 5; display: flex; align-items: center; flex-wrap: wrap; gap: .15rem .6rem;
-  margin-bottom: .6rem; padding: .35rem .45rem .35rem .85rem;
-  background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow-sm); font-size: .9rem;
-}
-.tv-selbar strong { font-weight: 650; font-variant-numeric: tabular-nums; }
-.tv-selbar__note { color: var(--text-muted); font-size: .84rem; }
-.tv-selbar__actions { margin-left: auto; display: flex; flex-wrap: wrap; gap: .15rem; }
-.tv-selbar .btn--danger:not(:disabled) { color: var(--danger); }
 
 /* ---------- 4. timeclock: session rows ---------- */
 .tv-row--clock {
@@ -174,7 +141,7 @@
 .tv-row__note { grid-area: note; min-width: 0; text-align: right; padding-top: .06rem; }
 .tv-notation {
   display: inline-block; max-width: 11rem; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom;
-  padding: .12rem .48rem; border-radius: 4px;
+  padding: .12rem .48rem; border-radius: var(--radius-xs);
   background: var(--surface-2); border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
   font-family: var(--font-raw); font-size: .84rem; letter-spacing: .06em; color: var(--text-muted); white-space: pre;
 }
@@ -184,39 +151,30 @@
 .tv-type + .tv-type::before { content: "·"; margin-right: .05rem; color: var(--text-faint); }
 .tv-type b { font-weight: 600; color: var(--text); }
 
-/* ---------- 6. filter chips (the journal's .jv-chip) ---------- */
+/* ---------- 6. filter chips & notices ---------- */
 .tv-chips { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin-bottom: .6rem; }
-.tv-fchip { display: inline-flex; align-items: center; gap: .3rem; max-width: 100%; padding: .15rem .35rem .15rem .65rem; border-radius: 999px; background: var(--selected); font-size: .85rem; }
-.tv-fchip button { display: inline-flex; width: 1.2rem; height: 1.2rem; align-items: center; justify-content: center; border-radius: 50%; color: var(--text-muted); }
-.tv-fchip button:hover, .tv-fchip button:focus-visible { background: var(--border-strong); color: var(--text); }
-.tv-fchip .icon { width: .75em; height: .75em; }
-.tv-chips__clear { font-size: .85rem; color: var(--text-muted); padding: .15rem .4rem; border-radius: 6px; }
+.tv-chips__clear { font-size: .85rem; color: var(--text-muted); padding: .15rem .4rem; border-radius: var(--radius-sm); }
 .tv-chips__clear:hover { color: var(--text); background: var(--hover); }
-
-/* ---------- 7. notices and empty states ---------- */
 .tv-notice { display: flex; flex-direction: column; gap: .4rem; margin-bottom: .6rem; }
-.tv-empty { text-align: center; color: var(--text-muted); padding: 2.6rem 1rem; border: 1px dashed var(--border-strong); border-radius: var(--radius); font-family: var(--font-read); }
-.tv-empty p { margin: 0; }
-.tv-empty__actions { display: flex; justify-content: center; flex-wrap: wrap; gap: .5rem; margin-top: .8rem; }
 
-/* ---------- 8. diagnostics ---------- */
+/* ---------- 7. diagnostics ---------- */
 .tv-note { font-size: .85rem; color: var(--text-muted); }
 /* ---------- issues ---------- */
 .tv-issues { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
 .tv-issues > summary { cursor: pointer; padding: .55rem .9rem; display: flex; gap: .6rem; align-items: center; font-weight: 600; list-style: none; border-radius: calc(var(--radius) - 1px); }
 .tv-issues[open] > summary { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
-.tv-issues > summary:focus-visible { outline: 2px solid transparent; box-shadow: inset 0 0 0 2px var(--accent); }
+.tv-issues > summary:focus-visible { outline: 2px solid transparent; box-shadow: inset 0 0 0 2px var(--text); }
 .tv-issues > summary::-webkit-details-marker { display: none; }
 .tv-issues > summary::before { content: "▸"; color: var(--text-faint); font-size: .8rem; }
 .tv-issues[open] > summary::before { content: "▾"; }
 .tv-issues__list { list-style: none; margin: 0; padding: 0 .4rem .5rem; display: flex; flex-direction: column; }
 .tv-issue { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .6rem; align-items: baseline; padding: .4rem .5rem; border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); font-size: .9rem; }
-.tv-issue__sev { font-size: .7rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; padding: .05rem .4rem; border-radius: 999px; }
+.tv-issue__sev { font-size: .7rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; padding: .05rem .4rem; border-radius: var(--radius-xs); }
 .tv-issue__sev--error { background: var(--danger-soft); color: var(--danger); }
 .tv-issue__sev--warning { background: var(--warn-soft); color: var(--warn); }
 .tv-issue__sev--info { background: var(--info-soft); color: var(--info); }
 .tv-issue__msg { overflow-wrap: anywhere; }
-.tv-issue__go { font-size: .82rem; color: var(--text-muted); padding: .1rem .5rem; border-radius: 6px; border: 1px solid var(--border); white-space: nowrap; }
+.tv-issue__go { font-size: .82rem; color: var(--text-muted); padding: .1rem .5rem; border-radius: var(--radius-sm); border: 1px solid var(--border); white-space: nowrap; }
 .tv-issue__go:hover { color: var(--text); background: var(--hover); }
 .tv-issues__more { padding: .3rem .9rem .6rem; }
 
@@ -250,7 +208,6 @@
 }
 @media (max-width: 560px) {
   .tv__page { padding: .6rem .65rem 2.5rem; }
-  .tv-day__head { padding: .48rem .8rem; gap: .4rem; }
   .tv-day__desc { display: none; }
   .tv-row { --row-pad-x: .8rem; padding-block: .72rem; column-gap: .55rem; }
   .tv-form__grid { grid-template-columns: 1fr; }

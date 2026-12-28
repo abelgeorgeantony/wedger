@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon" };
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".woff2": "font/woff2" };
 
 export function serve() {
   const server = http.createServer((req, res) => {
@@ -60,7 +60,7 @@ export async function openApp(browser, url, { viewport = { width: 1400, height: 
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
-  await page.route(/fonts\.(googleapis|gstatic)\.com|cdn\.jsdelivr\.net/, (r) => r.abort());
+  await page.route(/cdn\.jsdelivr\.net/, (r) => r.abort());
   await page.addInitScript((files) => {
     if (localStorage.getItem("__seeded")) return;
     for (const [n, c] of Object.entries(files)) localStorage.setItem(`hledger_vfs_guest_${n}`, JSON.stringify({ content: c, modifiedTime: new Date().toISOString() }));

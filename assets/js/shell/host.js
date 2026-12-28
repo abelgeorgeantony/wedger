@@ -23,6 +23,22 @@ import {
 } from "./github-sync-engine.js";
 import { inputFormatOf } from "./time-format.js";
 import { timeReportNotes } from "./time-report-notes.js";
+import {
+  basename,
+  dirname,
+  joinPath,
+  parentFolders,
+  normalizePath,
+  normalizeFolderPath,
+  validatePath,
+  validateFolderPath,
+  validateSegmentName,
+  suffixedPath,
+  parseIncludeDirectives,
+  resolveIncludePath,
+  rewriteIncludesForMove,
+  isJournalSyntaxExt,
+} from "./paths.js";
 
 /* ------------------------------------------------------------------ settings */
 const SCHEMA = {
@@ -76,6 +92,19 @@ class Settings extends Emitter {
     if (name === "theme") {
       const dark = v === "dark" || (v === "system" && !!globalThis.matchMedia?.("(prefers-color-scheme: dark)").matches);
       document.documentElement.classList.toggle("dark-mode", dark);
+      const color = dark ? "#1e2128" : "#f0f0f2";
+      let meta = document.querySelector?.('meta[name="theme-color"]');
+      if (!meta && document.head && document.createElement) {
+        meta = document.createElement("meta");
+        meta.name = "theme-color";
+        document.head.append(meta);
+      }
+      if (meta) {
+        meta.removeAttribute?.("media");
+        meta.setAttribute("content", color);
+      }
+      const iosBar = document.querySelector?.('meta[name="apple-mobile-web-app-status-bar-style"]');
+      if (iosBar) iosBar.setAttribute("content", dark ? "black" : "default");
     }
     if (name === "fontSize") document.documentElement.style.setProperty("--base-font-size", `${v}px`);
   }
@@ -103,28 +132,13 @@ class Settings extends Emitter {
 }
 
 /* --------------------------------------------------------------------- files */
-const KNOWN_EXTS = [".journal", ".timeclock", ".timedot", ".csv", ".rules"];
-const MAX_FILENAME = 100;
-
-/** Builds `<base><suffix><ext>` truncated to MAX_FILENAME so duplicate/import names never exceed the length cap. */
-function suffixedName(name, suffix, exists) {
-  const ext = extOf(name);
-  const rawBase = name.slice(0, name.length - ext.length);
-  const fit = (tag) => {
-    const maxBase = Math.max(1, MAX_FILENAME - ext.length - tag.length);
-    return `${rawBase.slice(0, maxBase)}${tag}${ext}`;
-  };
-  let candidate = fit(suffix), n = 2;
-  while (exists(candidate)) candidate = fit(`${suffix}-${n++}`);
-  return candidate;
-}
-
 /** Files live in localStorage (per signed-in user, see storage.js) and are mirrored into the engine. */
 class Files extends Emitter {
   #items = new Map();
+  #folders = new Set();
 
   /** (Re)reads everything from this user's local store. */
-  load({ silent = false } = {}) {
+  load({ silent = false, workspaceChanged = false } = {}) {
     this.#items.clear();
     for (const name of StorageManager.listLocalFiles()) {
       const meta = StorageManager.getLocalFileMetadata(name);
@@ -137,7 +151,16 @@ class Files extends Emitter {
         remoteSha: meta.remoteSha ?? null,
       });
     }
-    if (!silent) this.emit("changed", { kind: "reload" });
+    this.#folders = new Set(
+      (StorageManager.listLocalFolders?.() ?? [])
+        .map((f) => normalizeFolderPath(f))
+        .filter((f) => f && !validateFolderPath(f, { allowEmpty: false, existingPaths: this.#items.keys() })),
+    );
+    if (!silent) this.emit("changed", workspaceChanged ? { kind: "reload", workspaceChanged: true } : { kind: "reload" });
+  }
+
+  #persistFolders() {
+    StorageManager.saveLocalFolders?.([...this.#folders]);
   }
 
   list() {
@@ -149,22 +172,111 @@ class Files extends Emitter {
   get(name) { const f = this.#items.get(name); return f ? { ...f } : null; }
   exists(name) { return this.#items.has(name); }
 
-  /** Appends `fallbackExt` when no known extension is present. */
-  normalize(raw, fallbackExt = ".journal") {
-    const name = (raw ?? "").trim();
-    if (!name) return "";
-    return KNOWN_EXTS.some((e) => name.toLowerCase().endsWith(e)) ? name : `${name}${fallbackExt}`;
+  /** Sorted list of all non-empty folder paths currently present in the workspace (implicit from files + explicit empty folders). */
+  folders() {
+    const out = new Set();
+    for (const name of this.#items.keys()) {
+      for (const f of parentFolders(name)) out.add(f);
+    }
+    for (const f of this.#folders) {
+      out.add(f);
+      for (const anc of parentFolders(f)) out.add(anc);
+    }
+    return [...out].sort((a, b) => a.localeCompare(b));
   }
-  /** Returns an error message, or null when the name is acceptable. */
+
+  folderExists(folder) {
+    const clean = normalizeFolderPath(folder);
+    return !!clean && this.folders().includes(clean);
+  }
+
+  /** Creates an empty folder (persisted locally until populated or deleted). */
+  createFolder(folder) {
+    const clean = normalizeFolderPath(folder);
+    const err = validateFolderPath(clean, { allowEmpty: false, existingPaths: this.#items.keys() });
+    if (err) throw new Error(err);
+    if (this.folderExists(clean)) throw new Error(`A folder named "${clean}" already exists.`);
+    this.#folders.add(clean);
+    this.#persistFolders();
+    try { localStorage.setItem("wedger_seen_user", "1"); } catch { /* ignore */ }
+    this.emit("changed", { kind: "folder", folder: clean });
+    return clean;
+  }
+
+  /** Updates explicit empty-folder records when a folder is renamed or moved. */
+  renameFolderMeta(oldFolder, newFolder) {
+    const cleanOld = normalizeFolderPath(oldFolder);
+    const cleanNew = normalizeFolderPath(newFolder);
+    if (!cleanOld || !cleanNew || cleanOld === cleanNew) return;
+    const prefix = `${cleanOld}/`;
+    const next = new Set();
+    let touched = false;
+    for (const f of this.#folders) {
+      if (f === cleanOld) { next.add(cleanNew); touched = true; }
+      else if (f.startsWith(prefix)) { next.add(`${cleanNew}/${f.slice(prefix.length)}`); touched = true; }
+      else next.add(f);
+    }
+    if (touched) {
+      this.#folders = next;
+      this.#persistFolders();
+      this.emit("changed", { kind: "folder", folder: cleanNew, oldFolder: cleanOld });
+    }
+  }
+
+  /** Removes explicit empty-folder records at or beneath `folder`. */
+  removeFolderMeta(folder) {
+    const clean = normalizeFolderPath(folder);
+    if (!clean) return;
+    const prefix = `${clean}/`;
+    let touched = false;
+    for (const f of [...this.#folders]) {
+      if (f === clean || f.startsWith(prefix)) {
+        this.#folders.delete(f);
+        touched = true;
+      }
+    }
+    if (touched) {
+      this.#persistFolders();
+      this.emit("changed", { kind: "folder", folder: clean });
+    }
+  }
+
+  /** All file paths living inside `folder` (recursive). */
+  inFolder(folder) {
+    const clean = normalizeFolderPath(folder);
+    if (!clean) return [];
+    const prefix = `${clean}/`;
+    return [...this.#items.keys()].filter((p) => p.startsWith(prefix)).sort((a, b) => a.localeCompare(b));
+  }
+
+  /** Finds workspace journals whose `include` directives resolve to `targetPath`. */
+  findIncludeReferrers(targetPath, { getContent = null } = {}) {
+    const out = [];
+    for (const [file, rec] of this.#items.entries()) {
+      if (file === targetPath || !isJournalSyntaxExt(file)) continue;
+      const src = getContent ? getContent(file) : rec.content;
+      const matches = [];
+      for (const d of parseIncludeDirectives(src)) {
+        if (d.isGlob) continue;
+        const res = resolveIncludePath(file, d.rawTarget);
+        if (res.ok && res.path === targetPath) matches.push(d);
+      }
+      if (matches.length) out.push({ file, matches });
+    }
+    return out.sort((a, b) => a.file.localeCompare(b.file));
+  }
+
+  /** Normalizes a relative path and appends `fallbackExt` when no known extension is present. */
+  normalize(raw, fallbackExt = ".journal") {
+    return normalizePath(raw, fallbackExt);
+  }
+  /** Returns an error message, or null when the relative file path is acceptable. */
   validateName(name, { ignore = null } = {}) {
-    if (!name) return "Filename cannot be empty.";
-    if (/[\\/]/.test(name)) return "Filename cannot contain slashes.";
-    if (/['":<>|?*]/.test(name)) return "Filename cannot contain quotes, colons, or any of < > | ? *.";
-    if (name.startsWith(".")) return "Filename cannot start with a dot.";
-    if (name.length > MAX_FILENAME) return "Filename is too long.";
-    if (!KNOWN_EXTS.includes(extOf(name))) return `Use one of: ${KNOWN_EXTS.join(", ")}`;
-    if (name !== ignore && this.#items.has(name)) return `A file named "${name}" already exists.`;
-    return null;
+    return validatePath(name, { ignore, existingPaths: this.#items.keys() });
+  }
+  /** Returns an error message, or null when the folder path is acceptable. */
+  validateFolder(folder, { allowEmpty = true } = {}) {
+    return validateFolderPath(folder, { allowEmpty, existingPaths: this.#items.keys() });
   }
 
   #persist(name, content, forcedTime = null, meta = null) {
@@ -222,7 +334,7 @@ class Files extends Emitter {
   duplicate(name) {
     const f = this.#items.get(name);
     if (!f) throw new Error(`"${name}" was not found.`);
-    const copy = suffixedName(name, "-copy", (c) => this.#items.has(c));
+    const copy = suffixedPath(name, "-copy", (c) => this.#items.has(c));
     return this.create(copy, f.content);
   }
 
@@ -252,6 +364,19 @@ function workspaceKeyOf(owner, repoName, branch, folder = "") {
   return `${String(owner).toLowerCase()}/${String(repoName).toLowerCase()}@${branch}${folder ? `/${folder}` : ""}`;
 }
 
+function clearWorkspaceDrafts(ws) {
+  if (!ws || typeof localStorage === "undefined") return;
+  const prefix = `wedger_txn_draft:add:${ws}:`;
+  try {
+    const keys = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(prefix)) keys.push(k);
+    }
+    for (const k of keys) localStorage.removeItem(k);
+  } catch { /* storage blocked */ }
+}
+
 class Auth extends Emitter {
   #provider = null;       // "github" | null
   #user = null;
@@ -263,6 +388,7 @@ class Auth extends Emitter {
   get repo() { return this.#provider === "github" ? GitHubSync.repo : null; }
   get expired() { return this.#provider === "github" && !!GitHubSync.expired; }
   get tokenExpiresAt() { return this.#provider === "github" ? GitHubSync.tokenExpiresAt : null; }
+  get workspaceId() { return StorageManager.currentUserEmail || "guest"; }
 
   init() {
     // Clean up any legacy Google session key left behind from older versions.
@@ -286,6 +412,7 @@ class Auth extends Emitter {
       if (prevWs && prevWs !== nextWs && prevWs !== "guest") {
         StorageManager.clearUserFiles(prevWs);
         clearPendingState(prevWs);
+        clearWorkspaceDrafts(prevWs);
       }
       sync.reset();
     }
@@ -304,7 +431,7 @@ class Auth extends Emitter {
     try { localStorage.setItem("wedger_seen_user", "1"); } catch { /* ignore */ }
     StorageManager.cleanupDanglingFiles();
     if (!sameWorkspace) {
-      files.load();
+      files.load({ workspaceChanged: true });
       sync.hydrateGitHub({ fromRestore: !announce });
     } else {
       // Reconnecting or updating token on the same workspace: keep all local files & staged changes!
@@ -334,7 +461,7 @@ class Auth extends Emitter {
     this.#provider = null;
     this.#user = null;
     sync.reset();
-    files.load();
+    files.load({ workspaceChanged: true });
     this.emit("changed", null);
   }
 
@@ -395,6 +522,46 @@ class Auth extends Emitter {
     });
   }
 
+  /** Guards leaving Guest mode when open tabs still hold unsaved changes (e.g. auto-save off or storage full). */
+  async #guardGuestLeave(targetLabel) {
+    if (!editors?.hasUnsavedTabs?.()) return true;
+    const errEl = h("div", { class: "banner banner--error", role: "alert", hidden: true, style: "margin-top:.7rem;" });
+    let d;
+    const cancelBtn = h("button", { class: "btn", type: "button", onclick: () => d.close(false) }, "Cancel");
+    const discardBtn = h("button", { class: "btn btn--danger-solid", type: "button", onclick: () => d.close(true) }, "Discard & continue");
+    const saveBtn = h("button", { class: "btn btn--primary", type: "button" }, "Save & continue");
+
+    saveBtn.addEventListener("click", async () => {
+      errEl.hidden = true;
+      cancelBtn.disabled = true;
+      discardBtn.disabled = true;
+      saveBtn.disabled = true;
+      saveBtn.textContent = "Saving…";
+      try {
+        const savedAll = editors?.saveAllFiles ? await editors.saveAllFiles() : true;
+        if (savedAll) { d.close(true); return; }
+        errEl.textContent = "Couldn't save one or more open guest files. Discard those edits to continue, or cancel to keep them open.";
+        errEl.hidden = false;
+      } catch (err) {
+        errEl.textContent = err?.message || "Couldn't save open guest files.";
+        errEl.hidden = false;
+      } finally {
+        cancelBtn.disabled = false;
+        discardBtn.disabled = false;
+        saveBtn.disabled = false;
+        saveBtn.textContent = "Save & continue";
+      }
+    });
+
+    const body = h("div", { class: "dialog__body" },
+      h("h2", { class: "dialog__title" }, `Save local edits before connecting to ${targetLabel}?`),
+      h("p", { class: "dialog__message" }, "You have unsaved edits in open local tabs. Save them to this device first (you can import them into GitHub afterwards) or discard them to continue."),
+      errEl);
+    const actionsEl = h("div", { class: "dialog__actions" }, cancelBtn, discardBtn, saveBtn);
+    d = overlays.showDialog(h("div", {}, body, actionsEl), { label: "Unsaved local edits" });
+    return (await d.done) === true;
+  }
+
   /** Connects a verified GitHub token + repo/branch/folder and begins syncing. */
   async connectGitHub(config) {
     const cleanBranch = String(config?.branch ?? "").trim();
@@ -404,7 +571,14 @@ class Auth extends Emitter {
     const prevKey = curRepo ? workspaceKeyOf(curRepo.owner, curRepo.name, curRepo.branch, curRepo.folder || "") : null;
     const isSameWorkspace = !!prevKey && prevKey === nextKey;
 
-    if (this.#user && !isSameWorkspace) {
+    if (!this.#user) {
+      // Flush pending Guest auto-saves into "guest" storage before switching workspaces.
+      editors?.flushAutoSavesSync?.();
+      if (editors?.hasUnsavedTabs?.()) {
+        const ok = await this.#guardGuestLeave(`${config.owner}/${config.repoName}`);
+        if (!ok) return null;
+      }
+    } else if (!isSameWorkspace) {
       const ok = await this.#guardWorkspaceSwitch(`${config.owner}/${config.repoName}`);
       if (!ok) return null;
     }
@@ -440,7 +614,7 @@ class Auth extends Emitter {
         h("p", { class: "dialog__message" }, `Local copies on this device and your saved token will be removed. Your repository (${repoName}) stays untouched on GitHub.`),
         h("p", { class: "dialog__message", style: "margin-top:.55rem;font-size:.84rem;color:var(--text-muted);" },
           "Note: Signing out does not revoke your Personal Access Token on GitHub. ",
-          h("a", { href: "https://github.com/settings/personal-access-tokens", target: "_blank", rel: "noopener noreferrer", style: "color:var(--accent);" }, "Revoke it in GitHub Settings ↗"),
+          h("a", { href: "https://github.com/settings/personal-access-tokens", target: "_blank", rel: "noopener noreferrer", class: "link" }, "Revoke it in GitHub Settings ↗"),
           " if you no longer need it."));
       const actions = h("div", { class: "dialog__actions" },
         h("button", { class: "btn", type: "button", onclick: () => d.close(false) }, "Cancel"),
@@ -541,7 +715,7 @@ class Auth extends Emitter {
     const revokeNote = showRevokeNote
       ? h("p", { style: "margin:.7rem 0 0;font-size:.8rem;color:var(--text-muted);font-family:var(--font-read);" },
         "Signing out removes your token from this browser only. ",
-        h("a", { href: "https://github.com/settings/personal-access-tokens", target: "_blank", rel: "noopener noreferrer", style: "color:var(--accent);" }, "Revoke it on GitHub ↗"))
+        h("a", { href: "https://github.com/settings/personal-access-tokens", target: "_blank", rel: "noopener noreferrer", class: "link" }, "Revoke it on GitHub ↗"))
       : null;
 
     const body = h("div", { class: "dialog__body" },
@@ -579,12 +753,13 @@ class Auth extends Emitter {
   /** Copies guest files into the signed-in account. Returns the names they ended up with. */
   importGuestFiles(names) {
     if (!this.#user) return [];
+    const guestMap = new Map(this.guestFiles().map((f) => [f.name, f]));
     const done = [];
     for (const name of names) {
-      const g = this.guestFiles().find((f) => f.name === name);
+      const g = guestMap.get(name);
       if (!g) continue;
-      const target = files.exists(name) ? suffixedName(name, "-guest", (c) => files.exists(c)) : name;
       try {
+        const target = files.exists(name) ? suffixedPath(name, "-guest", (c) => files.exists(c)) : name;
         files.create(target, g.content);                // stages the file for the next GitHub commit
         StorageManager.deleteGuestFile(name);           // only removed after the copy is saved
         done.push(target);
@@ -600,6 +775,7 @@ class Auth extends Emitter {
     if (ws && ws !== "guest") {
       StorageManager.clearUserFiles(ws);
       clearPendingState(ws);
+      clearWorkspaceDrafts(ws);
     }
     GitHubSync.logout();
     StorageManager.setUser("guest");
@@ -607,7 +783,7 @@ class Auth extends Emitter {
     this.#provider = null;
     this.#user = null;
     sync.reset();
-    files.load();
+    files.load({ workspaceChanged: true });
     this.emit("changed", null);
     overlays.toast(message, tone);
   }
@@ -623,6 +799,7 @@ class Sync extends Emitter {
   #queue = new Set();               // names with content changes remote hasn't seen yet
   #ghRenames = new Map();           // GitHub: currentName -> { from, baseSha } (persisted)
   #ghDeletes = new Map();           // GitHub: remoteName -> baseSha|null (persisted)
+  #ghReplacedDeletes = new Map();   // GitHub: remoteName -> baseSha|null temporarily covered by a local rename/recreate (persisted)
   #conflicts = new Map();           // GitHub: name -> { kind, name, remoteName, remotePath, remoteSha, baseSha, remoteContent, localContent }
   #ghInflightUpserts = new Map();   // GitHub: name -> content currently being pushed
   #ghInflightRenames = new Map();   // GitHub: origName -> currentName renamed while push in flight
@@ -688,7 +865,7 @@ class Sync extends Emitter {
   attach() {
     this.#scheduler = new GitHubSyncScheduler({
       hasOpenModal: () => typeof document !== "undefined" && !!document.querySelector("dialog[open]"),
-      hasUnsavedTabs: () => !!editors?.tabs?.some((t) => t.dirty),
+      hasUnsavedTabs: () => editors?.hasUnsavedTabs?.() === true,
       hasSyntaxError: () => {
         const staged = [];
         for (const name of this.#queue) {
@@ -785,6 +962,7 @@ class Sync extends Emitter {
     this.#lastPersistedDirtyAt = firstDirtyAt;
     savePendingState(ws, {
       deletes: this.#ghDeletes,
+      replacedDeletes: this.#ghReplacedDeletes,
       renames: this.#ghRenames,
       firstDirtyAt,
       refEtag: this.#refEtag,
@@ -806,6 +984,7 @@ class Sync extends Emitter {
     const ws = GitHubSync.workspaceId();
     const persisted = loadPendingState(ws);
     this.#ghDeletes.clear();
+    this.#ghReplacedDeletes.clear();
     this.#ghRenames.clear();
     this.#queue.clear();
     this.#refEtag = persisted.refEtag ?? null;
@@ -813,6 +992,11 @@ class Sync extends Emitter {
 
     for (const d of persisted.deletes) {
       if (d?.name) this.#ghDeletes.set(d.name, d.baseSha ?? null);
+    }
+    for (const d of persisted.replacedDeletes ?? []) {
+      if (!d?.name) continue;
+      if (files.exists(d.name)) this.#ghReplacedDeletes.set(d.name, d.baseSha ?? null);
+      else if (!this.#ghDeletes.has(d.name)) this.#ghDeletes.set(d.name, d.baseSha ?? null);
     }
     for (const [to, info] of Object.entries(persisted.renames)) {
       const from = info?.from;
@@ -906,7 +1090,7 @@ class Sync extends Emitter {
 
   reset() {
     this.#queue.clear();
-    this.#ghRenames.clear(); this.#ghDeletes.clear(); this.#conflicts.clear();
+    this.#ghRenames.clear(); this.#ghDeletes.clear(); this.#ghReplacedDeletes.clear(); this.#conflicts.clear();
     this.#ghInflightUpserts.clear(); this.#ghInflightRenames.clear(); this.#ghInflightDeleted.clear();
     this.#errors.clear(); this.lastSync = null; this.loadError = null;
     this.#refEtag = null; this.#lastPersistedDirtyAt = null; this.#restoredPendingCount = 0; this.#hasSubfolders = false;
@@ -924,12 +1108,27 @@ class Sync extends Emitter {
     let changed = false;
     if (ev.kind === "create" || ev.kind === "write") {
       changed = true;
+      const hadPendingDelete = this.#ghDeletes.has(ev.name);
+      const displacedDelSha = hadPendingDelete ? (this.#ghDeletes.get(ev.name) ?? null) : null;
       this.#ghDeletes.delete(ev.name);
       this.#ghInflightDeleted.delete(ev.name);
       this.#errors.delete(ev.name);
-      const f = files.get(ev.name);
-      // Undo-aware: if user reverted edits back to exact committed blob SHA (and not renamed), unstage automatically!
-      if (ev.kind === "write" && f && f.remoteSha && !this.#ghRenames.has(ev.name) && !isContentChanged(f.content, f.remoteSha)) {
+      let f = files.get(ev.name);
+      if (ev.kind === "create" && hadPendingDelete && f) {
+        if (displacedDelSha) {
+          // Recreating a path whose remote deletion hasn't been committed yet: inherit its remote baseline
+          // so deleting it again before push restores #ghDeletes and conflict checks compare against its true base SHA.
+          const remotePath = toRepoPath(ev.name, GitHubSync.repo?.folder || "");
+          files.setMeta(ev.name, { remoteId: remotePath, remoteSha: displacedDelSha });
+          StorageManager.updateLocalRemoteMeta(ev.name, { remoteId: remotePath, remoteSha: displacedDelSha, dirty: true });
+          f = files.get(ev.name);
+        } else {
+          // Legacy staged delete without a base SHA: remember it so deleting the recreated file restores the delete.
+          this.#ghReplacedDeletes.set(ev.name, null);
+        }
+      }
+      // Undo-aware: if file content matches its committed blob SHA (and not renamed), unstage automatically!
+      if (f && f.remoteSha && !this.#ghRenames.has(ev.name) && !this.#ghReplacedDeletes.has(ev.name) && !isContentChanged(f.content, f.remoteSha)) {
         this.#queue.delete(ev.name);
         const remotePath = f.remoteId || toRepoPath(ev.name, GitHubSync.repo?.folder || "");
         StorageManager.markLocalSynced(ev.name, remotePath, new Date().toISOString(), {
@@ -945,6 +1144,12 @@ class Sync extends Emitter {
       this.#errors.delete(ev.oldName);
       const prevRename = this.#ghRenames.get(ev.oldName);
       this.#ghRenames.delete(ev.oldName);
+      if (this.#ghReplacedDeletes.has(ev.oldName)) {
+        // The file that was covering a staged remote delete at ev.oldName just moved away -> restore that delete!
+        const vacatedSha = this.#ghReplacedDeletes.get(ev.oldName);
+        this.#ghReplacedDeletes.delete(ev.oldName);
+        if (!this.#ghDeletes.has(ev.oldName)) this.#ghDeletes.set(ev.oldName, vacatedSha);
+      }
       if (this.#conflicts.has(ev.oldName)) {
         const c = this.#conflicts.get(ev.oldName);
         this.#conflicts.delete(ev.oldName);
@@ -969,11 +1174,17 @@ class Sync extends Emitter {
       if (remoteOrigin && remoteOrigin !== ev.name) {
         this.#ghRenames.set(ev.name, { from: remoteOrigin, baseSha: originBaseSha });
       }
-      this.#ghDeletes.delete(ev.name);
+      if (this.#ghDeletes.has(ev.name)) {
+        // Destination path already exists on GitHub (was staged for delete): keep its remote baseline
+        // in #ghReplacedDeletes so moving or deleting this file later never loses the remote deletion.
+        const destBaseSha = this.#ghDeletes.get(ev.name);
+        this.#ghDeletes.delete(ev.name);
+        if (remoteOrigin !== ev.name) this.#ghReplacedDeletes.set(ev.name, destBaseSha);
+      }
       this.#ghInflightDeleted.delete(ev.name);
       const f = files.get(ev.name);
       // Rename-back undo awareness: if renamed back to its committed remote name with unchanged content, unstage!
-      if (f && f.remoteSha && !this.#ghRenames.has(ev.name) && !isContentChanged(f.content, f.remoteSha)) {
+      if (f && f.remoteSha && !this.#ghRenames.has(ev.name) && !this.#ghReplacedDeletes.has(ev.name) && !isContentChanged(f.content, f.remoteSha)) {
         this.#queue.delete(ev.name);
         const remotePath = f.remoteId || toRepoPath(ev.name, GitHubSync.repo?.folder || "");
         StorageManager.markLocalSynced(ev.name, remotePath, new Date().toISOString(), {
@@ -1003,6 +1214,11 @@ class Sync extends Emitter {
       const originBaseSha = prevRename ? prevRename.baseSha : (ev.remoteSha ?? null);
       if (remoteOrigin) {
         this.#ghDeletes.set(remoteOrigin, originBaseSha);
+      }
+      if (this.#ghReplacedDeletes.has(ev.name)) {
+        const displacedSha = this.#ghReplacedDeletes.get(ev.name);
+        this.#ghReplacedDeletes.delete(ev.name);
+        if (!this.#ghDeletes.has(ev.name)) this.#ghDeletes.set(ev.name, displacedSha);
       }
       this.#scheduler?.noteActivity();
     }
@@ -1077,6 +1293,11 @@ class Sync extends Emitter {
           return false;
         }
         if (name !== remoteName && files.exists(name)) StorageManager.deleteLocalFile(name);
+        if (name !== remoteName && this.#ghReplacedDeletes.has(name)) {
+          const vacatedSha = this.#ghReplacedDeletes.get(name);
+          this.#ghReplacedDeletes.delete(name);
+          if (!this.#ghDeletes.has(name)) this.#ghDeletes.set(name, vacatedSha);
+        }
         this.#conflicts.delete(name);
         this.#errors.delete(name);
         this.#ghRenames.delete(name);
@@ -1100,6 +1321,7 @@ class Sync extends Emitter {
       this.#conflicts.delete(name);
       this.#errors.delete(name);
       this.#ghRenames.delete(name);
+      this.#ghReplacedDeletes.delete(name);
       this.#queue.delete(name);
       files.load();
       editors?.reloadFile?.(name);
@@ -1140,8 +1362,8 @@ class Sync extends Emitter {
         return true;
       }
 
-      // Standard edit conflict -> save GitHub version as `<name>-github.<ext>` locally WITHOUT pushing immediately!
-      const copyName = suffixedName(name, "-github", (cand) => files.exists(cand));
+      // Standard edit conflict -> save GitHub version as `<dir>/<name>-github.<ext>` locally WITHOUT pushing immediately!
+      const copyName = suffixedPath(name, "-github", (cand) => files.exists(cand));
       const cur = files.get(name);
       const localContent = editors?.getUnsavedContent?.(name) ?? cur?.content ?? null;
       let createdCopy = false;
@@ -1160,6 +1382,7 @@ class Sync extends Emitter {
       }
       this.#conflicts.delete(name);
       this.#errors.delete(name);
+      if (this.#ghReplacedDeletes.has(name)) this.#ghReplacedDeletes.set(name, c.remoteSha);
       if (cur) {
         files.load({ silent: true });
         files.setMeta(name, { remoteId: c.remotePath, remoteSha: c.remoteSha });
@@ -1197,6 +1420,9 @@ class Sync extends Emitter {
     }
     this.#conflicts.delete(name);
     this.#errors.delete(name);
+    if (!isRenamedConflict && this.#ghReplacedDeletes.has(name)) {
+      this.#ghReplacedDeletes.set(name, c.remoteSha);
+    }
     if (isRenamedConflict) {
       this.#ghRenames.set(name, { from: remoteName, baseSha: c.remoteSha });
     }
@@ -1447,6 +1673,7 @@ class Sync extends Emitter {
           if (curRen && committedRenames.get(name) === curRen.from) {
             this.#ghRenames.delete(name);
           }
+          this.#ghReplacedDeletes.delete(name);
           this.#errors.delete(name);
         }
 
@@ -1534,6 +1761,7 @@ class Sync extends Emitter {
         const out = await this.#withAuth(() => GitHubSync.syncAll(StorageManager, {
           pendingDeletes: this.#ghDeletes,
           pendingRenames: this.#ghRenames,
+          replacedDeletes: this.#ghReplacedDeletes,
           prefetchedHead,
           isDirtyFile: (name) => editors?.isFileDirty?.(name) === true,
           getUnsavedContent: (name) => editors?.getUnsavedContent?.(name) ?? null,
@@ -1544,12 +1772,16 @@ class Sync extends Emitter {
         for (const c of out.conflicts) this.#conflicts.set(c.name, c);
         for (const delName of out.resolvedDeletes ?? []) {
           this.#ghDeletes.delete(delName);
+          this.#ghReplacedDeletes.delete(delName);
         }
         for (const r of out.results) {
           if (r.status === "error") this.#errors.set(r.name, r.error ?? "Couldn't download it from GitHub.");
           else this.#errors.delete(r.name);
           if (r.status === "synced_local_newer") this.#queue.add(r.name);
-          else if (r.status === "synced") this.#queue.delete(r.name);
+          else if (r.status === "synced") {
+            this.#queue.delete(r.name);
+            this.#ghReplacedDeletes.delete(r.name);
+          }
         }
         if (out.etag) this.#refEtag = out.etag;
         this.#hasSubfolders = !!out.hasSubfolders;
@@ -1636,7 +1868,7 @@ class Reports extends Emitter {
     try {
       const source = text ?? files.get(entry.file)?.content;
       if (source == null) throw new Error(`"${entry.file}" no longer exists.`);
-      let result = await engine.report(entry.type, source, { query: entry.query, forecast: entry.forecast, format: entry.format, ...(entry.options ? { options: entry.options } : {}) });
+      let result = await engine.report(entry.type, source, { query: entry.query, forecast: entry.forecast, format: entry.format, filePath: entry.file, ...(entry.options ? { options: entry.options } : {}) });
       if (entry._run !== runId || !this.entries.includes(entry)) return;
       if (result?.ok !== false && entry.format !== "journal" && result?.meta) {
         // What the reader must know about a time report (running sessions, rounding, the engine's clock).
@@ -1667,38 +1899,398 @@ const reports = new Reports();
 let editors = null;
 
 function download(name, content, type = "text/plain") {
+  const safeName = basename(String(name ?? "").replaceAll("\\", "/")) || "download.txt";
   const url = URL.createObjectURL(new Blob([content], { type: `${type};charset=utf-8` }));
-  const a = Object.assign(document.createElement("a"), { href: url, download: name });
+  const a = Object.assign(document.createElement("a"), { href: url, download: safeName });
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+const liveContentOf = (name) => editors?.getUnsavedContent?.(name) ?? files.get(name)?.content ?? "";
+
+/** Rewrites `include` references across workspace journals after one or more file path moves. */
+async function updateIncludesAfterMoves(moves) {
+  if (!moves.length) return { updatedFiles: 0, updatedRefs: 0 };
+  const oldToNew = new Map(moves);
+  const newToOld = new Map(moves.map(([o, n]) => [n, o]));
+  const existsAfter = (p) => files.exists(p);
+  const candidates = [];
+
+  for (const { name: file } of files.list()) {
+    if (!isJournalSyntaxExt(file)) continue;
+    const origPath = newToOld.get(file) ?? file;
+    const content = liveContentOf(file);
+    const { text: nextText, count } = rewriteIncludesForMove(content, origPath, file, oldToNew, existsAfter);
+    if (count > 0 && nextText !== content) candidates.push({ file, origPath });
+  }
+  if (!candidates.length) return { updatedFiles: 0, updatedRefs: 0 };
+
+  let updatedFiles = 0;
+  let updatedRefs = 0;
+  for (const { file, origPath } of candidates) {
+    if (editors?.isFileDirty?.(file)) {
+      const saved = await editors.saveFile?.(file);
+      if (saved === false) continue;
+    }
+    const fresh = files.get(file);
+    if (!fresh) continue;
+    const { text: nextText, count } = rewriteIncludesForMove(fresh.content, origPath, file, oldToNew, existsAfter);
+    if (count > 0 && nextText !== fresh.content) {
+      files.write(file, nextText);
+      editors?.reloadFile?.(file);
+      updatedFiles++;
+      updatedRefs += count;
+    }
+  }
+  return { updatedFiles, updatedRefs };
+}
+
+/** Tactile VS Code-style folder picker modal (also lets users create a new folder on the spot). */
+async function pickFolder({ title = "Move to folder", currentFolder = "", excludeFolder = null } = {}) {
+  const cleanCur = normalizeFolderPath(currentFolder);
+  const cleanExcl = excludeFolder ? normalizeFolderPath(excludeFolder) : null;
+  const isDisallowed = (folder) => {
+    if (folder === cleanCur) return "current";
+    if (cleanExcl && (folder === cleanExcl || folder.startsWith(`${cleanExcl}/`))) return "inside";
+    return null;
+  };
+
+  let selected = cleanCur === "" ? null : "";
+  let d;
+  const listEl = h("div", { class: "folder-picker__list", role: "listbox", "aria-label": "Destination folder" });
+  const moveBtn = h("button", { class: "btn btn--primary", type: "button", disabled: true, onclick: () => d.close(selected) }, "Move here");
+
+  const paint = () => {
+    const all = ["", ...files.folders()];
+    if (selected != null && (isDisallowed(selected) || (selected !== "" && !files.folderExists(selected)))) {
+      selected = null;
+    }
+    if (selected == null) {
+      selected = all.find((f) => !isDisallowed(f)) ?? null;
+    }
+    listEl.replaceChildren(...all.map((folder) => {
+      const reason = isDisallowed(folder);
+      const depth = folder ? folder.split("/").length : 0;
+      const isSel = selected === folder;
+      const label = folder ? basename(folder) : "Workspace root";
+      const sub = reason === "current" ? "current" : "";
+      return h("button", {
+        type: "button",
+        role: "option",
+        class: `folder-picker__item${isSel ? " is-selected" : ""}`,
+        style: `--depth:${depth}`,
+        disabled: !!reason,
+        "aria-selected": String(isSel),
+        title: folder ? `${folder}/` : "Workspace root",
+        onclick: () => { selected = folder; paint(); },
+        ondblclick: () => { if (!reason) d.close(folder); },
+      },
+        h("span", { class: `icon ${folder ? "icon--folder" : "icon--dropdown"}`, "aria-hidden": "true" }),
+        h("span", { class: "folder-picker__name" }, label),
+        sub && h("span", { class: "folder-picker__tag" }, sub));
+    }));
+    moveBtn.disabled = selected == null;
+  };
+
+  const newFolderBtn = h("button", {
+    class: "btn btn--small", type: "button",
+    onclick: async () => {
+      const baseParent = selected != null ? selected : "";
+      const raw = await overlays.prompt({
+        title: baseParent ? `New folder in ${baseParent}/` : "New folder",
+        label: "Folder name",
+        placeholder: "e.g. 2026",
+        confirmLabel: "Create",
+        validate: (v) => {
+          const seg = String(v ?? "").trim();
+          const segErr = validateSegmentName(seg, "Folder name");
+          if (segErr) return segErr;
+          const target = joinPath(baseParent, seg);
+          if (files.folderExists(target)) return `A folder named "${target}" already exists.`;
+          return validateFolderPath(target, { allowEmpty: false, existingPaths: files.list().map((f) => f.name) });
+        },
+      });
+      if (raw == null) return;
+      try {
+        const created = files.createFolder(joinPath(baseParent, String(raw).trim()));
+        selected = created;
+        paint();
+      } catch (err) {
+        overlays.toast(err?.message ?? "Couldn't create folder.", "error");
+      }
+    },
+  }, "+ New folder");
+
+  paint();
+  const body = h("div", { class: "dialog__body" },
+    h("div", { class: "folder-picker__head" },
+      h("h2", { class: "dialog__title" }, title),
+      newFolderBtn),
+    listEl);
+  const actionsEl = h("div", { class: "dialog__actions" },
+    h("button", { class: "btn", type: "button", onclick: () => d.close(null) }, "Cancel"),
+    moveBtn);
+  d = overlays.showDialog(h("div", {}, body, actionsEl), { label: title });
+  const res = await d.done;
+  return typeof res === "string" ? res : null;
+}
+
 const actions = {
-  async rename(name) {
-    const ext = extOf(name);
-    const next = await overlays.prompt({
-      title: "Rename file", label: "New filename", value: name, confirmLabel: "Rename",
-      validate: (v) => files.validateName(files.normalize(v, ext), { ignore: name }),
-    });
-    if (next == null) return null;
-    const final = files.normalize(next, ext);
-    if (final !== name) {
-      try { files.rename(name, final); }
-      catch (err) { overlays.toast(err?.message || `Couldn't rename "${name}".`, "error"); return null; }
+  /** Renames or moves `oldName` to `newPath` and offers to update any affected `include` directives. */
+  async renameTo(oldName, newPath) {
+    const ext = extOf(oldName);
+    const final = files.normalize(newPath, ext);
+    if (!final || final === oldName) return oldName;
+    const err = files.validateName(final, { ignore: oldName });
+    if (err) { overlays.toast(err, "error"); return null; }
+
+    const referrers = files.findIncludeReferrers(oldName, { getContent: liveContentOf });
+    const movedFolder = dirname(oldName) !== dirname(final);
+    const ownOutgoing = movedFolder && isJournalSyntaxExt(oldName)
+      ? rewriteIncludesForMove(
+        liveContentOf(oldName),
+        oldName,
+        final,
+        new Map([[oldName, final]]),
+        (p) => p === final || (p !== oldName && files.exists(p)),
+      ).count
+      : 0;
+
+    try { files.rename(oldName, final); }
+    catch (err2) { overlays.toast(err2?.message || `Couldn't rename "${oldName}".`, "error"); return null; }
+
+    if (referrers.length || ownOutgoing > 0) {
+      const names = referrers.slice(0, 4).map((r) => r.file).join(", ");
+      const extra = referrers.length > 4 ? ` and ${referrers.length - 4} more` : "";
+      const parts = [];
+      if (referrers.length) parts.push(`${referrers.length} ${referrers.length === 1 ? "file includes" : "files include"} “${oldName}” (${names}${extra}).`);
+      if (ownOutgoing) parts.push(`“${final}” has ${ownOutgoing} relative ${ownOutgoing === 1 ? "include" : "includes"} that may need updating for its new folder.`);
+      const shouldUpdate = await overlays.confirm({
+        title: "Update include directives?",
+        message: `${parts.join(" ")} Update those include paths automatically so your journals keep loading?`,
+        confirmLabel: "Update includes",
+      });
+      if (shouldUpdate) {
+        const { updatedFiles } = await updateIncludesAfterMoves([[oldName, final]]);
+        if (updatedFiles) overlays.toast(`Updated include paths in ${updatedFiles} ${updatedFiles === 1 ? "file" : "files"}.`, "ok");
+      }
     }
     return final;
   },
+
+  /** Basename-only rename inside the file's current folder (never asks for slashes). */
+  async rename(name) {
+    const ext = extOf(name);
+    const dir = dirname(name);
+    const base = basename(name);
+    const next = await overlays.prompt({
+      title: "Rename file",
+      label: "New filename",
+      value: base,
+      confirmLabel: "Rename",
+      validate: (v) => {
+        const raw = String(v ?? "").trim();
+        if (!raw) return "Filename cannot be empty.";
+        if (/[\\/]/.test(raw)) return "Use “Move to…” or drag and drop in the sidebar to change folders.";
+        const candidateBase = files.normalize(raw, ext);
+        const segErr = validateSegmentName(candidateBase, "Filename");
+        if (segErr) return segErr;
+        return files.validateName(joinPath(dir, candidateBase), { ignore: name });
+      },
+    });
+    if (next == null) return null;
+    const candidateBase = files.normalize(String(next).trim(), ext);
+    return this.renameTo(name, joinPath(dir, candidateBase));
+  },
+
+  /** Moves a file into `targetFolder` ("" for workspace root). */
+  async moveFile(name, targetFolder) {
+    const destDir = normalizeFolderPath(targetFolder);
+    const dest = joinPath(destDir, basename(name));
+    if (dest === name) return name;
+    return this.renameTo(name, dest);
+  },
+
+  /** Opens the folder picker to move a file. */
+  async moveFileDialog(name) {
+    const target = await pickFolder({ title: `Move “${basename(name)}” to…`, currentFolder: dirname(name) });
+    if (target == null) return null;
+    return this.moveFile(name, target);
+  },
+
   async remove(name) {
-    const msg = !auth.user
+    const referrers = files.findIncludeReferrers(name, { getContent: liveContentOf });
+    const baseMsg = !auth.user
       ? "This removes the file from this device. It can't be undone."
       : "This removes the file from this device and queues its deletion for your next GitHub commit. (Older versions remain in Git history on GitHub.)";
+    const refWarn = referrers.length
+      ? `\n\nWarning: ${referrers.slice(0, 4).map((r) => r.file).join(", ")}${referrers.length > 4 ? ` and ${referrers.length - 4} more` : ""} ${referrers.length === 1 ? "includes" : "include"} this file and will fail to load until the include line is removed.`
+      : "";
     const ok = await overlays.confirm({
       title: `Delete ${name}?`,
-      message: msg,
+      message: `${baseMsg}${refWarn}`,
       confirmLabel: "Delete", danger: true,
     });
     if (ok) files.remove(name);
     return ok;
+  },
+
+  /** Renames or moves an entire folder (both files and any empty subfolders inside it). */
+  async renameFolderTo(oldFolder, nextFolder) {
+    const cleanOld = normalizeFolderPath(oldFolder);
+    const cleanNext = normalizeFolderPath(nextFolder);
+    if (!cleanOld || !cleanNext || cleanOld === cleanNext) return cleanOld;
+    if (cleanNext.startsWith(`${cleanOld}/`)) {
+      overlays.toast("You can't move a folder into itself.", "error");
+      return null;
+    }
+    const members = files.inFolder(cleanOld);
+    const memberSet = new Set(members);
+    const outsideFiles = files.list().map((f) => f.name).filter((p) => !memberSet.has(p));
+    const fErr = validateFolderPath(cleanNext, { allowEmpty: false, existingPaths: outsideFiles });
+    if (fErr) { overlays.toast(fErr, "error"); return null; }
+
+    // Check target folder collision for empty folders too
+    if (!members.length && files.folderExists(cleanNext)) {
+      overlays.toast(`A folder named "${cleanNext}" already exists.`, "error");
+      return null;
+    }
+
+    const outsideSet = new Set(outsideFiles);
+    const moves = members.map((p) => [p, `${cleanNext}/${p.slice(cleanOld.length + 1)}`]);
+    for (const [, dest] of moves) {
+      const pErr = validatePath(dest, { existingPaths: outsideSet });
+      if (pErr) { overlays.toast(pErr, "error"); return null; }
+    }
+
+    const externalRefs = new Set();
+    for (const [oldP] of moves) {
+      for (const r of files.findIncludeReferrers(oldP, { getContent: liveContentOf })) {
+        if (!memberSet.has(r.file)) externalRefs.add(r.file);
+      }
+    }
+    try {
+      for (const [oldP, newP] of moves) files.rename(oldP, newP);
+      files.renameFolderMeta(cleanOld, cleanNext);
+    } catch (err) {
+      overlays.toast(err?.message || `Couldn't move folder "${cleanOld}".`, "error");
+      return null;
+    }
+
+    const oldToNew = new Map(moves);
+    let outgoingRefs = 0;
+    for (const [oldP, newP] of moves) {
+      if (!isJournalSyntaxExt(newP)) continue;
+      outgoingRefs += rewriteIncludesForMove(liveContentOf(newP), oldP, newP, oldToNew, (p) => files.exists(p)).count;
+    }
+    if (moves.length && (externalRefs.size || outgoingRefs > 0)) {
+      const refList = [...externalRefs];
+      const parts = [];
+      if (refList.length) {
+        parts.push(`${refList.length} ${refList.length === 1 ? "file includes" : "files include"} files from “${cleanOld}/” (${refList.slice(0, 4).join(", ")}${refList.length > 4 ? "…" : ""}).`);
+      }
+      if (outgoingRefs > 0) {
+        parts.push(`“${cleanNext}/” has ${outgoingRefs} relative ${outgoingRefs === 1 ? "include" : "includes"} that ${outgoingRefs === 1 ? "needs" : "need"} updating for its new location.`);
+      }
+      const shouldUpdate = await overlays.confirm({
+        title: "Update include directives?",
+        message: `${parts.join(" ")} Update include paths automatically so your journals keep loading?`,
+        confirmLabel: "Update includes",
+      });
+      if (shouldUpdate) {
+        const { updatedFiles } = await updateIncludesAfterMoves(moves);
+        if (updatedFiles) overlays.toast(`Updated include paths in ${updatedFiles} ${updatedFiles === 1 ? "file" : "files"}.`, "ok");
+      }
+    }
+    return cleanNext;
+  },
+
+  /** Folder-name-only rename inside its current parent folder. */
+  async renameFolder(oldFolder) {
+    const cleanOld = normalizeFolderPath(oldFolder);
+    if (!cleanOld || !files.folderExists(cleanOld)) return null;
+    const parent = dirname(cleanOld);
+    const currentSeg = basename(cleanOld);
+    const members = files.inFolder(cleanOld);
+    const memberSet = new Set(members);
+    const outside = new Set(files.list().map((f) => f.name).filter((p) => !memberSet.has(p)));
+
+    const next = await overlays.prompt({
+      title: "Rename folder",
+      label: "New folder name",
+      value: currentSeg,
+      confirmLabel: "Rename",
+      validate: (v) => {
+        const seg = String(v ?? "").trim();
+        const segErr = validateSegmentName(seg, "Folder name");
+        if (segErr) return segErr;
+        const cleanNext = joinPath(parent, seg);
+        if (cleanNext === cleanOld) return null;
+        const fErr = validateFolderPath(cleanNext, { allowEmpty: false, existingPaths: outside });
+        if (fErr) return fErr;
+        if (!members.length && files.folderExists(cleanNext)) return `A folder named "${cleanNext}" already exists.`;
+        for (const p of members) {
+          const dest = `${cleanNext}/${p.slice(cleanOld.length + 1)}`;
+          const pErr = validatePath(dest, { existingPaths: outside });
+          if (pErr) return pErr;
+        }
+        return null;
+      },
+    });
+    if (next == null) return null;
+    const cleanNext = joinPath(parent, String(next).trim());
+    return this.renameFolderTo(cleanOld, cleanNext);
+  },
+
+  /** Moves an entire folder into `targetParentFolder` ("" for workspace root). */
+  async moveFolder(oldFolder, targetParentFolder) {
+    const cleanOld = normalizeFolderPath(oldFolder);
+    const cleanParent = normalizeFolderPath(targetParentFolder);
+    const dest = joinPath(cleanParent, basename(cleanOld));
+    if (dest === cleanOld) return cleanOld;
+    return this.renameFolderTo(cleanOld, dest);
+  },
+
+  /** Opens the folder picker to move a folder. */
+  async moveFolderDialog(folder) {
+    const clean = normalizeFolderPath(folder);
+    const target = await pickFolder({ title: `Move “${basename(clean)}/” to…`, currentFolder: dirname(clean), excludeFolder: clean });
+    if (target == null) return null;
+    return this.moveFolder(clean, target);
+  },
+
+  async removeFolder(folder) {
+    const clean = normalizeFolderPath(folder);
+    const members = files.inFolder(clean);
+    if (!members.length) {
+      if (!files.folderExists(clean)) return false;
+      files.removeFolderMeta(clean);
+      return true;
+    }
+    const memberSet = new Set(members);
+    const externalRefs = new Set();
+    for (const p of members) {
+      for (const r of files.findIncludeReferrers(p, { getContent: liveContentOf })) {
+        if (!memberSet.has(r.file)) externalRefs.add(r.file);
+      }
+    }
+    const baseMsg = !auth.user
+      ? `This removes all ${members.length} ${members.length === 1 ? "file" : "files"} inside “${clean}/” from this device. It can't be undone.`
+      : `This removes all ${members.length} ${members.length === 1 ? "file" : "files"} inside “${clean}/” from this device and queues their deletion for your next GitHub commit.`;
+    const refList = [...externalRefs];
+    const refWarn = refList.length
+      ? `\n\nWarning: ${refList.slice(0, 4).join(", ")}${refList.length > 4 ? ` and ${refList.length - 4} more` : ""} ${refList.length === 1 ? "includes" : "include"} files in this folder and will fail to load.`
+      : "";
+    const ok = await overlays.confirm({
+      title: `Delete folder ${clean}/?`,
+      message: `${baseMsg}${refWarn}`,
+      confirmLabel: `Delete ${members.length} ${members.length === 1 ? "file" : "files"}`,
+      danger: true,
+    });
+    if (!ok) return false;
+    for (const p of members) files.remove(p);
+    files.removeFolderMeta(clean);
+    return true;
   },
   duplicate(name) {
     try {
@@ -1712,7 +2304,7 @@ const actions = {
   },
   export(name) {
     const f = files.get(name);
-    if (f) download(name, f.content);
+    if (f) download(basename(name), f.content);
   },
 };
 
@@ -1762,9 +2354,14 @@ export const host = {
   open: (uri, opts) => editors.open(uri, opts),
   close: (uri) => editors.closeByUri(uri),
   isFileDirty: (name) => editors?.isFileDirty?.(name) ?? false,
+  saveFile: (name) => editors?.saveFile?.(name) ?? Promise.resolve(true),
+  saveAllFiles: () => editors?.saveAllFiles?.() ?? Promise.resolve(true),
+  flushAutoSavesSync: () => editors?.flushAutoSavesSync?.(),
   reloadFile: (name) => editors?.reloadFile?.(name),
   /** Opens the locator's file and shows that exact record (Activity uses this). Resolves { ok } or { ok:false, reason, message }. */
   reveal: (locator) => editors.reveal(`file:${locator.file}`, locator),
+  /** Opens `file` and reveals a 1-based line range (in Raw view, or Rendered view if `raw: false` and supported). */
+  revealLine: (file, line, endLine = line, { raw = true } = {}) => editors.revealLine(`file:${file}`, { line, endLine, raw }),
 };
 
 

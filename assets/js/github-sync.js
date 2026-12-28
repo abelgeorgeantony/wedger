@@ -8,8 +8,11 @@
 
 const API_BASE = "https://api.github.com";
 const API_VERSION = "2022-11-28";
-const SYNCED_EXTENSIONS = [".journal", ".timeclock", ".timedot", ".csv", ".rules"];
+const SYNCED_EXTENSIONS = [".journal", ".hledger", ".prices", ".timeclock", ".timedot", ".csv", ".rules"];
 const SESSION_KEY = "wedger_github_session";
+const MAX_REMOTE_PATH_LENGTH = 200;
+const MAX_REMOTE_SEGMENT_LENGTH = 100;
+const SKIPPED_REMOTE_DIRS = new Set(["node_modules", "__pycache__"]);
 
 function storageGet(storage, key) {
   try { return storage?.getItem(key) ?? null; } catch { return null; }
@@ -141,6 +144,21 @@ export function toRepoPath(filename, folder = "") {
 function isSyncedFilename(name) {
   const lower = String(name ?? "").toLowerCase();
   return SYNCED_EXTENSIONS.some((ext) => lower.endsWith(ext));
+}
+
+function isSyncedRemotePath(relPath) {
+  const p = String(relPath ?? "");
+  if (!p || p.length > MAX_REMOTE_PATH_LENGTH || p.includes("\\") || p.startsWith("/") || p.endsWith("/")) return false;
+  if (!isSyncedFilename(p)) return false;
+  const segs = p.split("/");
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i];
+    if (!seg || seg === "." || seg === ".." || seg.startsWith(".")) return false;
+    if (i < segs.length - 1 && SKIPPED_REMOTE_DIRS.has(seg)) return false;
+    if (seg.length > MAX_REMOTE_SEGMENT_LENGTH) return false;
+    if (/['":<>|?*\x00-\x1f\x7f]/.test(seg)) return false;
+  }
+  return true;
 }
 
 function encodePathSegments(path) {
@@ -630,26 +648,55 @@ export const GitHubSync = {
       curTreeSha = sub.sha;
     }
 
-    const { data } = await apiRequest(token, `${base}/git/trees/${curTreeSha}`, { signal });
+    const { data } = await apiRequest(token, `${base}/git/trees/${curTreeSha}?recursive=1`, { signal });
     const out = new Map();
-    let hasSubfolders = false;
-    for (const entry of data?.tree || []) {
-      if (entry.type === "tree") {
-        hasSubfolders = true;
-        continue;
-      }
-      // Skip non-blobs, symlinks (120000), and git submodules (160000) so we never corrupt them.
-      if (entry.type !== "blob" || entry.mode === "120000" || entry.mode === "160000") continue;
-      if (!isSyncedFilename(entry.path)) continue;
-      out.set(entry.path, {
-        name: entry.path,
-        path: toRepoPath(entry.path, folder),
+    const recordBlob = (relPath, entry) => {
+      if (entry.type !== "blob" || entry.mode === "120000" || entry.mode === "160000") return;
+      if (!isSyncedRemotePath(relPath)) return;
+      out.set(relPath, {
+        name: relPath,
+        path: toRepoPath(relPath, folder),
         sha: entry.sha,
         size: entry.size ?? 0,
       });
+    };
+
+    if (!data?.truncated) {
+      for (const entry of data?.tree || []) {
+        recordBlob(entry.path, entry);
+      }
+      out.truncated = false;
+      out.hasSubfolders = false;
+      out.folderExists = true;
+      return out;
     }
-    out.truncated = !!data?.truncated;
-    out.hasSubfolders = hasSubfolders;
+
+    // Fallback when ?recursive=1 hits GitHub's 100k-entry cap: bounded BFS skipping dotfolders & node_modules.
+    const queue = [{ sha: curTreeSha, prefix: "" }];
+    const MAX_TREE_FETCHES = 40;
+    let fetches = 0;
+    let hitCap = false;
+    while (queue.length) {
+      if (fetches >= MAX_TREE_FETCHES) { hitCap = true; break; }
+      const { sha, prefix } = queue.shift();
+      fetches++;
+      const res = await apiRequest(token, `${base}/git/trees/${sha}`, { signal });
+      if (res.data?.truncated) hitCap = true;
+      for (const entry of res.data?.tree || []) {
+        const seg = String(entry.path ?? "");
+        if (!seg || seg.startsWith(".") || SKIPPED_REMOTE_DIRS.has(seg)) continue;
+        const rel = prefix ? `${prefix}/${seg}` : seg;
+        if (entry.type === "tree") {
+          if (rel.length <= MAX_REMOTE_PATH_LENGTH - 4 && !/['":<>|?*\x00-\x1f\x7f]/.test(seg)) {
+            queue.push({ sha: entry.sha, prefix: rel });
+          }
+        } else {
+          recordBlob(rel, entry);
+        }
+      }
+    }
+    out.truncated = hitCap;
+    out.hasSubfolders = false;
     out.folderExists = true;
     return out;
   },
@@ -712,7 +759,7 @@ export const GitHubSync = {
    * Respects staged local deletes & renames — and detects delete/modify or rename/modify
    * conflicts when another device modified the remote file since it was deleted/renamed.
    */
-  async syncAll(store, { pendingDeletes = null, pendingRenames = null, prefetchedHead = null, isDirtyFile = null, getUnsavedContent = null } = {}) {
+  async syncAll(store, { pendingDeletes = null, pendingRenames = null, replacedDeletes = null, prefetchedHead = null, isDirtyFile = null, getUnsavedContent = null } = {}) {
     const syncWorkspace = store.currentUserEmail;
     const head = await this.getBranchHead({ prefetchedHead });
     if (store.currentUserEmail !== syncWorkspace) return null;
@@ -723,6 +770,7 @@ export const GitHubSync = {
     const hasSubfolders = !!remoteMap.hasSubfolders;
 
     const delMap = normalizePendingDeletesMap(pendingDeletes);
+    const replacedDelMap = normalizePendingDeletesMap(replacedDeletes);
     const { originToInfo: renameOriginMap, targets: renameTargets } = normalizePendingRenamesMaps(pendingRenames);
 
     const results = [];
@@ -731,6 +779,9 @@ export const GitHubSync = {
     if (!truncated) {
       for (const delName of delMap.keys()) {
         if (!remoteMap.has(delName)) resolvedDeletes.push(delName);
+      }
+      for (const delName of replacedDelMap.keys()) {
+        if (!remoteMap.has(delName) && !delMap.has(delName)) resolvedDeletes.push(delName);
       }
     }
 
@@ -823,7 +874,8 @@ export const GitHubSync = {
 
           if (local.dirty === true || isOpenDirty) {
             // Did remote change since we last synced this file?
-            const baseSha = local.remoteSha ?? null;
+            // If this local path replaced a staged delete (e.g. delete b -> rename a to b), check remote b against b's base SHA.
+            const baseSha = replacedDelMap.has(remote.name) ? replacedDelMap.get(remote.name) : (local.remoteSha ?? null);
             if (baseSha && baseSha === remote.sha) {
               // Remote untouched since our last sync -> safe local edit to push.
               return { id: remote.path, sha: remote.sha, name: remote.name, status: "synced_local_newer", content: effectiveLocal };

@@ -1,13 +1,16 @@
 /* special/create-file.js — the "Create file" wizard.
- * Creates the file, opens it in the viewer, then closes its own tab. */
+ * Creates the file (in root, or in the folder chosen from the sidebar), opens it in the viewer, then closes its own tab. */
 import { h, extOf, fileUri } from "../js/shell/core.js";
+import { KNOWN_EXTS, joinPath, normalizeFolderPath } from "../js/shell/paths.js";
 import { templatesFor, resolveTemplate, previewOf as previewTemplate, detectDefaultCurrency } from "../js/shell/templates.js";
 
 const BLANK_TEMPLATE = { id: "blank", name: "Blank", description: "Start empty", types: ["*"], content: "" };
-const KNOWN_EXTS = [".journal", ".timeclock", ".timedot", ".csv", ".rules"];
 
-export async function mount({ root, view, host, assets }) {
+export async function mount({ root, view, host, assets, params }) {
   const infoEl = root.querySelector('[data-slot="type-info"]');
+  const destPill = root.querySelector('[data-slot="dest-pill"]');
+  const destFolderEl = root.querySelector('[data-slot="dest-folder"]');
+  const clearFolderBtn = root.querySelector('[data-act="clear-folder"]');
   const form = root.querySelector('[data-slot="form"]');
   const grid = root.querySelector('[data-slot="templates"]');
   const errorEl = root.querySelector('[data-slot="error"]');
@@ -15,11 +18,24 @@ export async function mount({ root, view, host, assets }) {
   const year = String(new Date().getFullYear());
   const currencyField = root.querySelector('[data-slot="currency-field"]');
   const currencyInput = form.elements.currency;
+  let targetFolder = normalizeFolderPath(params?.folder ?? "");
   let selected = "blank";
   let templates = [BLANK_TEMPLATE];
   let creating = false;
   let disposed = false;
   let currencyTouched = false;
+
+  const paintDest = () => {
+    if (!destPill) return;
+    destPill.hidden = !targetFolder;
+    if (destFolderEl) destFolderEl.textContent = targetFolder ? `${targetFolder}/` : "";
+  };
+  clearFolderBtn?.addEventListener("click", () => {
+    targetFolder = "";
+    paintDest();
+    showError(null);
+    form.elements.name.focus();
+  });
 
   form.elements.name.placeholder = `household-${year}`;
   const defaultCurrency = () => host.settings.get("defaultCommodity") || detectDefaultCurrency();
@@ -65,13 +81,19 @@ export async function mount({ root, view, host, assets }) {
     const ext = form.elements.ext.value;
     const base = form.elements.name.value.trim();
     if (!base) { showError("Give the file a name."); form.elements.name.focus(); return; }
+    if (/[\\/]/.test(base)) {
+      showError("File name cannot contain slashes. Create or move files into folders from the sidebar.");
+      form.elements.name.focus();
+      return;
+    }
     const typedExt = extOf(base);
-    if (KNOWN_EXTS.includes(typedExt) && typedExt !== ext) {
+    if (KNOWN_EXTS.includes(typedExt) && typedExt !== ext && !(ext === ".journal" && typedExt === ".hledger")) {
       showError(`“${base}” ends with ${typedExt}, which doesn't match the selected type (${ext}). Change the type or remove the extension.`);
       form.elements.name.focus();
       return;
     }
-    const name = base.toLowerCase().endsWith(ext) ? base : `${base}${ext}`;
+    const withExt = typedExt && KNOWN_EXTS.includes(typedExt) ? base : `${base}${ext}`;
+    const name = host.files.normalize(targetFolder ? joinPath(targetFolder, withExt) : withExt, ext);
     const err = host.files.validateName(name);
     if (err) { showError(err); form.elements.name.focus(); return; }
 
@@ -89,6 +111,7 @@ export async function mount({ root, view, host, assets }) {
     }
   });
 
+  paintDest();
   paintInfo();
   form.elements.name.focus();
 
@@ -106,6 +129,15 @@ export async function mount({ root, view, host, assets }) {
   }
   if (!disposed) renderTemplates();
 
-  return { dispose() { disposed = true; offSetting(); } };
+  return {
+    onParams(nextParams) {
+      if (nextParams && "folder" in nextParams) {
+        targetFolder = normalizeFolderPath(nextParams.folder);
+        paintDest();
+        showError(null);
+        form.elements.name.focus();
+      }
+    },
+    dispose() { disposed = true; offSetting(); },
+  };
 }
-

@@ -7,8 +7,9 @@
  * Search, filters, sort, selection and "Add transaction" live ONLY in the menu bar (Filters, Sort and
  * Transactions are three independent menus). Filters and sort apply the moment they change.
  */
-import { h, icon, parseUri, extOf, debounce } from "../core.js";
+import { h, icon, parseUri, fileUri, extOf, debounce } from "../core.js";
 import { fileLinkEl, resolveWorkspaceFile } from "../file-icons.js";
+import { basename, dirname, isJournalExt, isJournalSyntaxExt, resolveIncludePath, collectIncludeGraph, KNOWN_EXTS } from "../paths.js";
 import { initMenubar } from "../menubar.js";
 import { fmtDate, fmtDateLong, fmtDayParts, txnMaxAbs, isNegativeText, extractJournalCommodities, parseTxnText } from "../format.js";
 import { compileQuery, stepRange } from "../find.js";
@@ -59,7 +60,7 @@ export default {
 
     /* ------------------------------------------------------------ state */
     const name = () => parseUri(view.uri).path;
-    const isJournal = () => extOf(name()) === ".journal";
+    const isJournal = () => isJournalExt(name());
     let savedText = host.files.get(name())?.content ?? "";
     let text = savedText;
     let mode = isJournal() ? host.settings.get("defaultView") : "raw";
@@ -82,11 +83,57 @@ export default {
     let token = 0;                        // discards out-of-date engine answers
     let loadState = "idle";               // idle | loading | ok | engine-error | parse-error
     let loadError = "";
+    let includeGraph = { resolved: new Set(), missing: [], hasGlob: false, selfInclude: false };
     let rawMatches = 0;
     let disposed = false;
+    let lastSaveFailed = false;
+    const isTabActive = () => (typeof view.isActive === "function" ? view.isActive() : true);
     const isDirty = () => text !== savedText;
-    // With auto-save on, "unsaved" lasts under a second, so the tab doesn't flash a dot (or nag on close).
-    const markDirty = () => view.setDirty(isDirty() && !host.settings.get("autoSave"));
+    // With auto-save on, "unsaved" lasts under a second, so the tab doesn't flash a dot (unless a save failed).
+    const markDirty = () => view.setDirty(isDirty() && (!host.settings.get("autoSave") || lastSaveFailed));
+
+    const computeIncludeGraph = () => {
+      if (!isJournalSyntaxExt(name())) return { resolved: new Set(), missing: [], hasGlob: false, selfInclude: false };
+      return collectIncludeGraph(name(), (p) => host.files.get(p)?.content, { rootText: text });
+    };
+
+    const resolveRawInclude = (rawTarget) => {
+      const res = resolveIncludePath(name(), rawTarget);
+      if (!res.ok) return { status: "invalid", reason: res.reason };
+      if (host.files.exists(res.path)) return { status: "exists", path: res.path };
+      const err = host.files.validateName(res.path);
+      if (!err) return { status: "creatable", path: res.path };
+      return { status: "invalid", path: res.path, reason: err };
+    };
+
+    async function handleRawIncludeClick(rawTarget) {
+      const info = resolveRawInclude(rawTarget);
+      if (info.status === "exists") {
+        host.open(fileUri(info.path));
+        return;
+      }
+      if (info.status === "creatable") {
+        const ok = await host.dialogs.confirm({
+          title: `Create ${info.path}?`,
+          message: `“${info.path}” doesn't exist yet. Create an empty file and open it?`,
+          confirmLabel: "Create & open",
+        });
+        if (!ok || disposed) return;
+        try {
+          if (!host.files.exists(info.path)) host.files.create(info.path, "");
+          host.open(fileUri(info.path));
+        } catch (err) {
+          host.notify(err?.message ?? `Couldn't create "${info.path}".`, "error");
+        }
+        return;
+      }
+      const msg = info.reason === "escapes-root"
+        ? `“${rawTarget}” points outside this workspace.`
+        : info.reason === "absolute"
+          ? `“${rawTarget}” is an absolute path; use a path relative to this file.`
+          : `Can't open “${rawTarget}”: ${info.reason}`;
+      host.notify(msg, "info");
+    }
 
     /* ------------------------------------------------------------- raw pane */
     // The textarea stays as the value bridge; CodeMirror is the editor. Programmatic `ta.value = x` replaces the document
@@ -95,7 +142,9 @@ export default {
     const editor = createBoundEditor(ta, {
       dispatchInput: true, resetHistoryOnSet: true, lineWrapping: false,
       lineNumbers: !!host.settings.get("lineNumbers"),
-      language: isJournal() ? "journal" : null,
+      language: isJournalSyntaxExt(name()) ? "journal" : null,
+      resolveInclude: isJournalSyntaxExt(name()) ? resolveRawInclude : null,
+      onIncludeClick: isJournalSyntaxExt(name()) ? handleRawIncludeClick : null,
       onSelection: () => updatePos(),
     });
     const lineCount = () => editor.view.state.doc.lines;
@@ -123,11 +172,22 @@ export default {
 
     /* ------------------------------------------------------------ saving */
     function save() {
-      if (!isDirty()) return true;
+      autosave.cancel();
+      if (!isDirty()) {
+        if (lastSaveFailed) { lastSaveFailed = false; markDirty(); renderStatus(); }
+        return true;
+      }
       if (!host.files.exists(name())) return false;
       try { host.files.write(name(), text); }
-      catch (err) { host.notify(err.message, "error"); return false; }
+      catch (err) {
+        lastSaveFailed = true;
+        markDirty();
+        renderStatus();
+        host.notify(err.message, "error");
+        return false;
+      }
       savedText = text;
+      lastSaveFailed = false;
       markDirty();
       renderStatus();
       return true;
@@ -167,27 +227,60 @@ export default {
     slot("status-sync")?.addEventListener("click", () => { if (host.auth.user) host.open("wedger:cloud-sync"); });
 
     /* ---------------------------------------------------------------- data */
-    const decorate = (data) => data.map((t, index) => {
-      const rawText = t.rawText ?? "";
-      const comment = typeof t.comment === "string" && t.comment.trim()
-        ? t.comment.trim().split(/\r?\n/)[0].trim()
-        : (parseTxnText(rawText)?.comment ?? "");
-      return {
-        id: t.id ?? index, index, date: String(t.date ?? ""), date2: t.date2 ?? null,
-        status: normStatus(t.status), code: String(t.code ?? ""), description: String(t.description ?? ""),
-        comment,
-        postings: (t.postings ?? []).map((p) => ({ account: String(p.account ?? ""), amount: p.amount == null ? "" : String(p.amount) })),
-        rawText, maxAbs: 0,
-        sourceSpan: t.sourceSpan ?? null,
-        isGenerated: !!t.isGenerated,
-        isModified: !!t.isModified,
-        editable: t.editable !== false, blockedReason: t.blockedReason ?? null, source: t.source ?? null,
-      };
-    }).map((t) => ({ ...t, maxAbs: txnMaxAbs(t) }));
+    const decorate = (data) => {
+      const rootName = name();
+      const canMultiFile = host.engine.supports?.("multi-file-mutations") === true;
+      return data.map((t, index) => {
+        const rawText = t.rawText ?? "";
+        const comment = typeof t.comment === "string" && t.comment.trim()
+          ? t.comment.trim().split(/\r?\n/)[0].trim()
+          : (parseTxnText(rawText)?.comment ?? "");
+        const rawSource = t.source && t.source !== "input" ? String(t.source).trim() : null;
+        const cleanSource = rawSource ? rawSource.replaceAll("\\", "/").replace(/^(?:\.\/|\/)+/, "") : null;
+        const sourceFile = !cleanSource || cleanSource === rootName
+          ? null
+          : resolveWorkspaceFile(cleanSource, host, { fromFile: rootName });
+        const isIncluded = !!cleanSource && cleanSource !== rootName && sourceFile !== rootName;
+        const isGenerated = !!t.isGenerated;
+        let editable = t.editable !== false;
+        let blockedReason = t.blockedReason ?? null;
+
+        if (isGenerated) {
+          editable = false;
+          blockedReason = blockedReason ?? "Generated by a forecast rule; edit the periodic (~) rule in Raw view.";
+        } else if (isIncluded) {
+          if (canMultiFile && sourceFile && isJournalExt(sourceFile)) {
+            editable = true;
+            blockedReason = null;
+          } else if (sourceFile && !isJournalExt(sourceFile)) {
+            editable = false;
+            blockedReason = `Comes from ${sourceFile}. Open that file to edit it.`;
+          } else {
+            editable = false;
+            blockedReason = blockedReason ?? `Comes from ${sourceFile ?? rawSource} and can't be edited here.`;
+          }
+        }
+
+        return {
+          id: t.id ?? index, index, date: String(t.date ?? ""), date2: t.date2 ?? null,
+          status: normStatus(t.status), code: String(t.code ?? ""), description: String(t.description ?? ""),
+          comment,
+          postings: (t.postings ?? []).map((p) => ({ account: String(p.account ?? ""), amount: p.amount == null ? "" : String(p.amount) })),
+          rawText, maxAbs: 0,
+          sourceSpan: t.sourceSpan ?? null,
+          isGenerated,
+          isModified: !!t.isModified,
+          isIncluded,
+          sourceFile,
+          editable, blockedReason, source: t.source ?? null,
+        };
+      }).map((t) => ({ ...t, maxAbs: txnMaxAbs(t) }));
+    };
 
     async function refreshData() {
       if (!isJournal()) return;
       const mine = ++token;
+      includeGraph = computeIncludeGraph();
       // The journal is being re-read: every id, every report and the selection belong to the OLD text.
       selected.clear(); anchorId = null; busy = false; shownRows = [];
       loadState = "loading"; drawState(); updateSelectionUI();
@@ -197,8 +290,10 @@ export default {
       const snapForecast = forecast;
       const res = await host.engine.transactions(name(), snapshot, { forecast: snapForecast });
       if (mine !== token) return;
+      includeGraph = computeIncludeGraph();
       if (!res.ok) { loadState = "parse-error"; loadError = res.error; txns = []; txnsText = null; txnsForecast = null; byId = new Map(); drawState(); renderStatus(); settleLoad(); return; }
       txns = decorate(res.data); txnsText = snapshot; txnsForecast = snapForecast;
+      for (const t of txns) if (t.isIncluded && t.sourceFile) includeGraph.resolved.add(t.sourceFile);
       byId = new Map(txns.map((t) => [String(t.id), t]));
       loadState = "ok";
       drawState(); drawHeading(); drawList(); renderStatus();
@@ -209,6 +304,12 @@ export default {
     const loadWaiters = [];
     const settleLoad = () => { for (const wake of loadWaiters.splice(0)) wake(); };
     const whenSettled = () => new Promise((resolve) => loadWaiters.push(resolve));
+    function whenInitialReady() {
+      if (disposed || !isJournal() || mode !== "rendered") return Promise.resolve();
+      if (loadState === "ok" || loadState === "parse-error" || loadState === "engine-error") return Promise.resolve();
+      if (loadState === "idle") refreshData();
+      return whenSettled();
+    }
 
     /* ---------------------------------------------------------- state card */
     function drawState() {
@@ -228,10 +329,50 @@ export default {
             h("button", { class: "btn btn--primary", type: "button", onclick: () => { host.engine.retry().catch(() => { }); refreshData(); } }, "Retry"),
             h("button", { class: "btn", type: "button", onclick: () => setMode("raw") }, "Edit raw text")));
       } else {
-        el.append(h("div", { class: "banner banner--error", role: "alert" }, h("strong", {}, "hledger couldn't read this journal."), h("pre", {}, loadError)),
+        const graph = computeIncludeGraph();
+        const creatable = [];
+        const seenCreate = new Set();
+        const hints = [];
+        if (graph.selfInclude) hints.push(`“${name()}” includes itself. Remove the self-include line in Raw text.`);
+        for (const m of graph.missing) {
+          if (m.resolvedPath && !seenCreate.has(m.resolvedPath)) {
+            const vErr = host.files.validateName(m.resolvedPath);
+            if (!vErr) {
+              seenCreate.add(m.resolvedPath);
+              creatable.push(m.resolvedPath);
+            } else {
+              const ext = extOf(m.resolvedPath);
+              if (ext && !KNOWN_EXTS.includes(ext)) {
+                hints.push(`Included file “${m.rawTarget}” uses an unsupported extension (${ext}). Wedger supports ${KNOWN_EXTS.join(", ")}.`);
+              } else {
+                hints.push(`Included path “${m.rawTarget}” is not valid in this workspace (${vErr}).`);
+              }
+            }
+          } else if (m.reason === "escapes-root") {
+            hints.push(`Included path “${m.rawTarget}” points outside this workspace folder.`);
+          } else if (m.reason === "absolute") {
+            hints.push(`Included path “${m.rawTarget}” is an absolute path; use a path relative to this journal.`);
+          }
+        }
+        el.append(
+          h("div", { class: "banner banner--error", role: "alert" }, h("strong", {}, "hledger couldn't read this journal."), h("pre", {}, loadError)),
+          ...hints.map((msg) => h("div", { class: "banner banner--info", role: "status" }, msg)),
           h("div", { class: "jv__state-actions" },
-            h("button", { class: "btn btn--primary", type: "button", onclick: () => setMode("raw") }, "Fix it in raw text"),
-            h("button", { class: "btn", type: "button", onclick: () => host.open("wedger:help", { params: { topic: "journals/checks-and-errors" } }) }, "Help with errors")));
+            ...creatable.slice(0, 4).map((p) => h("button", {
+              class: "btn btn--primary", type: "button",
+              onclick: () => {
+                try {
+                  if (!host.files.exists(p)) host.files.create(p, "");
+                  host.notify(`Created ${p}`, "ok");
+                  refreshData();
+                } catch (err) {
+                  host.notify(err?.message ?? `Couldn't create "${p}".`, "error");
+                }
+              },
+            }, `Create ${p}`)),
+            h("button", { class: creatable.length ? "btn" : "btn btn--primary", type: "button", onclick: () => setMode("raw") }, "Fix it in raw text"),
+            h("button", { class: "btn", type: "button", onclick: () => host.open("wedger:help", { params: { topic: "journals/checks-and-errors" } }) }, "Help with errors")),
+        );
       }
     }
 
@@ -283,9 +424,9 @@ export default {
       }).sort(SORTS[sort]);
     }
 
-    const lockLabel = (t) => (t.source && t.source !== "input" ? `From ${t.source}` : (t.isGenerated || /forecast/i.test(t.blockedReason ?? "")) ? "Forecast" : null);
+    const lockLabel = (t) => (t.isIncluded ? `From ${t.sourceFile ?? t.source}` : (t.isGenerated || /forecast/i.test(t.blockedReason ?? "")) ? "Forecast" : null);
 
-    const isOwnTxn = (t) => (!t.source || t.source === "input") && !t.isGenerated;
+    const isOwnTxn = (t) => !t.isIncluded && !t.isGenerated;
     const findRawSpan = (t) => {
       if (!isOwnTxn(t)) return null;
       const sp = t.sourceSpan;
@@ -335,30 +476,48 @@ export default {
       }, icon(iconName), h("span", {}, label));
     }
 
+    function openIncludedTxn(t, { raw = false } = {}) {
+      if (!t.sourceFile) return;
+      const sp = t.sourceSpan;
+      if (sp && Number.isInteger(sp.startLine) && sp.startLine >= 1 && typeof host.revealLine === "function") {
+        host.revealLine(t.sourceFile, sp.startLine, sp.endLine ?? sp.startLine, { raw });
+      } else {
+        host.open(fileUri(t.sourceFile));
+      }
+    }
+
     function rowMenu(anchor, t) {
       const items = [
         { label: "Duplicate transaction…", onSelect: () => duplicateTxn(t) },
       ];
       if (findRawSpan(t)) {
         items.push({ label: "Show in Raw view", onSelect: () => showTxnInRaw(t) });
+      } else if (t.isIncluded && t.sourceFile) {
+        items.push({
+          label: t.sourceSpan?.startLine ? `Show in ${t.sourceFile} (Raw)` : `Open ${t.sourceFile}`,
+          onSelect: () => openIncludedTxn(t, { raw: true }),
+        });
       }
       host.dialogs.menu(anchor, items);
     }
 
     function txnRow(t) {
       const isSel = selected.has(t.id);
-      const note = !t.editable ? lockLabel(t) : null;
-      const blocked = !t.editable ? (t.blockedReason ?? "Can't be changed here") : "";
+      const note = (t.isIncluded || !t.editable) ? lockLabel(t) : null;
+      const blocked = !t.editable ? (t.blockedReason ?? "Can't be changed here") : (t.isIncluded ? `From ${t.sourceFile ?? t.source} (edits save to that file)` : "");
       const long = longDate(t.date), parts = fmtDayParts(t.date);
       const statusBadge = t.status === "*"
         ? h("span", { class: "txn__status txn__status--cleared", title: "Cleared (*)", "aria-label": "Cleared" }, "*")
         : t.status === "!"
           ? h("span", { class: "txn__status txn__status--pending", title: "Pending (!)", "aria-label": "Pending" }, "!")
           : null;
-      const sourceFile = !t.editable && t.source && t.source !== "input" ? resolveWorkspaceFile(t.source, host) : null;
+      const sourceFile = t.isIncluded ? t.sourceFile : null;
       const noteNode = !note ? null
         : sourceFile
-          ? h("span", { class: "txn__note", title: blocked }, "From ", fileLinkEl(sourceFile, host, { className: "txn__source-link", stopPropagation: true }))
+          ? h("span", { class: "txn__note", title: blocked }, "From ", fileLinkEl(sourceFile, host, {
+            className: "txn__source-link", stopPropagation: true, fromFile: name(),
+            onOpen: () => openIncludedTxn(t, { raw: false }),
+          }))
           : h("span", { class: "txn__note", title: blocked }, note);
       return h("article", { class: `txn${isSel ? " is-selected" : ""}${t.editable ? "" : " is-locked"}`, dataset: { id: t.id } },
         selectMode && h("label", { class: "txn__select" },
@@ -408,7 +567,7 @@ export default {
       if (query.trim()) items.push(["Search", query.trim(), "Clear the search", () => { clearSearch(); }]);
       if (sort !== DEFAULT_SORT) items.push(["Sort", SORT_LABELS[sort], "Reset the sort order", () => { setSort(DEFAULT_SORT); }]);
       chips.hidden = !items.length;
-      chips.replaceChildren(...items.map(([label, value, aria, remove]) => h("span", { class: "jv-chip" }, `${label}: ${value}`,
+      chips.replaceChildren(...items.map(([label, value, aria, remove]) => h("span", { class: "chip chip--interactive" }, `${label}: ${value}`,
         h("button", { type: "button", "aria-label": aria, onclick: remove }, icon("close")))),
         ...(items.length > 1 ? [h("button", { class: "jv__chips-clear", type: "button", title: "Clear all filters, the search and the sort order", onclick: resetAll }, "Reset all")] : []));
       // The Filters badge counts the filter fields in force. Search and sort have their own chips and are never counted here.
@@ -426,17 +585,31 @@ export default {
       el.textContent = issues.join("\n");
     }
 
-    /** Quiet notices above the list: ignored filters, and transactions that can't be edited here. */
+    /** Quiet notices above the list: ignored filters, unsaved included files, and locked transactions. */
     function drawNotice() {
       const el = slot("list-notice");
       const { issues } = effectiveFilters();
       const locked = txns.filter((t) => !t.editable);
       el.replaceChildren(...issues.map((m) => h("div", { class: "banner banner--warn", role: "status" }, m)));
+      const dirtyIncluded = [...includeGraph.resolved].filter((p) => p !== name() && host.isFileDirty?.(p));
+      if (dirtyIncluded.length) {
+        const linked = dirtyIncluded.flatMap((p, i) => (i ? [", ", fileLinkEl(p, host)] : [fileLinkEl(p, host)]));
+        el.append(h("div", { class: "banner banner--info", role: "status" },
+          h("span", {}, "Included ", dirtyIncluded.length === 1 ? "file " : "files ", ...linked, dirtyIncluded.length === 1 ? " has" : " have", " unsaved changes."),
+          h("span", { class: "banner__actions" },
+            h("button", {
+              class: "btn btn--small", type: "button",
+              onclick: async () => {
+                for (const p of dirtyIncluded) await host.saveFile?.(p);
+                refreshData();
+              },
+            }, "Save & refresh"))));
+      }
       if (locked.length) {
         const everyone = locked.length === txns.length && locked.every((t) => !t.source);
         el.append(h("div", { class: "banner banner--info", role: "status" },
           everyone ? h("span", {}, locked[0].blockedReason)
-            : h("span", {}, `${locked.length} ${locked.length === 1 ? "transaction comes" : "transactions come"} from included files or forecast rules and can't be edited or deleted here.`)));
+            : h("span", {}, `${locked.length} ${locked.length === 1 ? "transaction comes" : "transactions come"} from forecast rules or read-only included files and can't be edited or deleted here.`)));
       }
       el.hidden = !el.childElementCount;
     }
@@ -467,7 +640,7 @@ export default {
       }
       const frag = document.createDocumentFragment();
       if (grouped) {
-        // One pill per day, sticky while that day's rows are under it. Each row also carries its own date rail.
+        // One sticky editorial group header per day while that day's rows are under it.
         const counts = new Map();
         for (const t of rows) counts.set(t.date, (counts.get(t.date) ?? 0) + 1);
         let day = null, lastDate = null;
@@ -475,8 +648,9 @@ export default {
           if (t.date !== lastDate) {
             const n = counts.get(t.date);
             day = h("section", { class: "day" },
-              h("h2", { class: "day__pill" }, longDate(t.date),
-                h("span", { class: "day__count" }, `${n} ${n === 1 ? "transaction" : "transactions"}`)));
+              h("h2", { class: "group-head" },
+                h("span", { class: "group-head__title" }, longDate(t.date)),
+                h("span", { class: "group-head__meta" }, `${n} ${n === 1 ? "transaction" : "transactions"}`)));
             frag.append(day); lastDate = t.date;
           }
           day.append(txnRow(t));
@@ -626,6 +800,7 @@ export default {
         savedText = prevSaved; text = prevText;
         host.notify(err.message, "error"); return false;
       }
+      lastSaveFailed = false;
       ta.value = text;
       markDirty();
       renderStatus();
@@ -658,17 +833,50 @@ export default {
       if (row) revealElement(row);
     }
 
+    /** Ensures any included files about to be mutated have no unsaved edits in another open tab. */
+    async function ensureIncludedFilesSaved(targetFiles) {
+      const dirty = [...new Set(targetFiles)].filter((f) => f && f !== name() && host.isFileDirty?.(f));
+      if (!dirty.length) return { ok: true, refreshed: false };
+      const listText = dirty.join(", ");
+      const ok = await host.dialogs.confirm({
+        title: `Save unsaved changes in ${dirty.length === 1 ? dirty[0] : `${dirty.length} included files`}?`,
+        message: `${listText} ${dirty.length === 1 ? "has" : "have"} unsaved edits in an open tab. Save ${dirty.length === 1 ? "it" : "them"} first so your edits aren't overwritten.`,
+        confirmLabel: "Save & continue",
+      });
+      if (!ok) return { ok: false, refreshed: false };
+      for (const f of dirty) {
+        const saved = await host.saveFile?.(f);
+        if (saved === false) {
+          host.notify(`Couldn't save "${f}". Save it manually and try again.`, "error");
+          return { ok: false, refreshed: false };
+        }
+      }
+      await refreshData();
+      return { ok: true, refreshed: true };
+    }
+
+    async function commitIncluded(targetFile, newText) {
+      if (!host.files.exists(targetFile)) { host.notify(`"${targetFile}" no longer exists.`, "error"); return false; }
+      refreshSoon.cancel();
+      try { host.files.write(targetFile, newText); }
+      catch (err) { host.notify(err.message, "error"); return false; }
+      host.reloadFile?.(targetFile);
+      await refreshData();
+      return true;
+    }
+
     async function addTxn({ duplicateFrom = null } = {}) {
       if (busy || !(await guardFresh())) return;
       let snap = text;
       let snapForecast = forecast;
       let lastAddedId = null;
       const { commodities, descriptions } = dialogContext();
+      const wsId = host.auth?.workspaceId || (host.auth?.user ? `${host.auth.provider}:${host.auth.user.subtitle || host.auth.user.login || "signed-in"}` : "guest");
       await host.dialogs.openTemplate("dialogs/add-transaction.html", {
         controller: "dialogs/add-transaction.js", wide: true, label: duplicateFrom ? "Duplicate transaction" : "Add transaction",
         params: {
-          ...(duplicateFrom ? { txn: duplicateFrom, duplicate: true } : { draftKey: `add:${name()}` }),
-          accounts: host.engine.accounts(text, { forecast }),
+          ...(duplicateFrom ? { txn: duplicateFrom, duplicate: true } : { draftKey: `add:${wsId}:${name()}` }),
+          accounts: host.engine.accounts(text, { forecast, filePath: name() }),
           defaultCommodity: host.settings.get("defaultCommodity"),
           numberGrouping: host.settings.get("numberGrouping"),
           commodities,
@@ -679,7 +887,7 @@ export default {
             }
             const prevOwn = txns.filter(isOwnTxn);
             const prevIds = new Set(prevOwn.map((x) => x.id));
-            const res = await host.engine.addTransaction(snap, txnText, { forecast: snapForecast });
+            const res = await host.engine.addTransaction(snap, txnText, { forecast: snapForecast, filePath: name() });
             if (!res.ok) return { error: res.error, fromEngine: true };
             if (text !== snap || forecast !== snapForecast) {
               return { error: "The journal changed while checking the transaction. Close the dialog and try again.", fromEngine: false };
@@ -703,15 +911,27 @@ export default {
 
     async function editTxn(t) {
       if (busy || !(await guardFresh())) return;
+      const editingIncluded = t.isIncluded && !!t.sourceFile;
+      if (editingIncluded) {
+        const clean = await ensureIncludedFilesSaved([t.sourceFile]);
+        if (!clean.ok) return;
+        if (clean.refreshed) {
+          host.notify(`Saved ${t.sourceFile} and refreshed the register. Click Edit again to edit the latest version.`, "info");
+          return;
+        }
+      }
       const snap = text;
       const snapForecast = forecast;
+      const targetFile = editingIncluded ? t.sourceFile : null;
+      const snapIncludedText = targetFile ? host.files.get(targetFile)?.content : null;
       let revealedId = null;
       const { commodities, descriptions } = dialogContext();
       await host.dialogs.openTemplate("dialogs/add-transaction.html", {
         controller: "dialogs/add-transaction.js", wide: true, label: "Edit transaction",
         params: {
           txn: t,
-          accounts: host.engine.accounts(text, { forecast }),
+          targetFile,
+          accounts: host.engine.accounts(text, { forecast, filePath: name() }),
           defaultCommodity: host.settings.get("defaultCommodity"),
           numberGrouping: host.settings.get("numberGrouping"),
           commodities,
@@ -720,14 +940,26 @@ export default {
             if (text !== snap || txnsText !== snap || forecast !== snapForecast || txnsForecast !== snapForecast) {
               return { error: "The journal changed while you were editing. Close this dialog and open the transaction again.", fromEngine: false };
             }
-            const res = await host.engine.updateTransaction(snap, t.id, txnText, { forecast: snapForecast });
+            if (targetFile && (host.isFileDirty?.(targetFile) || host.files.get(targetFile)?.content !== snapIncludedText)) {
+              return { error: `“${targetFile}” changed while you were editing. Close this dialog and try again.`, fromEngine: false };
+            }
+            const res = targetFile
+              ? await host.engine.updateTransactionInFile(snap, t.id, txnText, { forecast: snapForecast, filePath: name() })
+              : await host.engine.updateTransaction(snap, t.id, txnText, { forecast: snapForecast, filePath: name() });
             if (!res.ok) return { error: res.error, fromEngine: true };
             if (text !== snap || forecast !== snapForecast) {
               return { error: "The journal changed while saving. Close this dialog and open the transaction again.", fromEngine: false };
             }
-            if (!(await commit(res.text))) return { error: "Couldn't save the file.", fromEngine: false };
-            revealedId = byId.has(String(t.id)) ? t.id : null;
-            host.notify("Transaction updated", "ok");
+            if (targetFile) {
+              const dest = resolveWorkspaceFile(res.file, host, { fromFile: name() }) || targetFile;
+              if (!(await commitIncluded(dest, res.text))) return { error: `Couldn't save "${dest}".`, fromEngine: false };
+              revealedId = byId.has(String(t.id)) ? t.id : null;
+              host.notify(`Transaction updated in ${dest}`, "ok");
+            } else {
+              if (!(await commit(res.text))) return { error: "Couldn't save the file.", fromEngine: false };
+              revealedId = byId.has(String(t.id)) ? t.id : null;
+              host.notify("Transaction updated", "ok");
+            }
             if (res.warnings?.length) host.notify(res.warnings.join(" "), "info");
             return null;
           },
@@ -738,62 +970,171 @@ export default {
 
     async function deleteTxn(t) {
       if (busy || !(await guardFresh())) return;
+      const targetFile = t.isIncluded && t.sourceFile ? t.sourceFile : null;
+      if (targetFile) {
+        const clean = await ensureIncludedFilesSaved([targetFile]);
+        if (!clean.ok) return;
+        if (clean.refreshed) {
+          host.notify(`Saved ${targetFile} and refreshed the register. Click Delete again to confirm.`, "info");
+          return;
+        }
+      }
       const snap = text;
       const snapForecast = forecast;
+      const snapIncludedText = targetFile ? host.files.get(targetFile)?.content : null;
       const ok = await host.dialogs.confirm({
-        title: "Delete this transaction?", message: `“${t.description || "(no description)"}” on ${fmtDate(t.date)} will be removed from the file.`,
+        title: "Delete this transaction?",
+        message: `“${t.description || "(no description)"}” on ${fmtDate(t.date)} will be removed from ${targetFile ?? "the file"}.`,
         confirmLabel: "Delete", danger: true,
       });
       if (!ok) return;
       if (busy || text !== snap || txnsText !== snap || forecast !== snapForecast || txnsForecast !== snapForecast) {
         host.notify("The journal changed while you were deciding. Try again.", "error"); return;
       }
+      if (targetFile && (host.isFileDirty?.(targetFile) || host.files.get(targetFile)?.content !== snapIncludedText)) {
+        host.notify(`“${targetFile}” changed while you were deciding. Try again.`, "error"); return;
+      }
       busy = true; updateSelectionUI();
       try {
-        const res = await host.engine.deleteTransaction(snap, t.id, { forecast: snapForecast });
+        const res = targetFile
+          ? await host.engine.deleteTransactionsInFile(snap, [t.id], { forecast: snapForecast, filePath: name() })
+          : await host.engine.deleteTransaction(snap, t.id, { forecast: snapForecast, filePath: name() });
         if (!res.ok) { host.notify(`Couldn't delete it: ${res.error}`, "error"); return; }
         if (text !== snap || forecast !== snapForecast) {
           host.notify("The journal changed while deleting. Nothing was saved.", "error"); return;
         }
-        if (!(await commit(res.text))) return;
-        host.notify("Transaction deleted", "ok");
+        if (targetFile) {
+          const dest = resolveWorkspaceFile(res.file, host, { fromFile: name() }) || targetFile;
+          if (!(await commitIncluded(dest, res.text))) return;
+          host.notify(`Transaction deleted from ${dest}`, "ok");
+        } else {
+          if (!(await commit(res.text))) return;
+          host.notify("Transaction deleted", "ok");
+        }
       } finally {
         busy = false;
         updateSelectionUI();
       }
     }
 
-    /** One confirmation, ONE engine operation, one save, one refresh, one notification. */
+    /** One confirmation, atomic per-file engine operations, clean save & refresh. */
     async function deleteSelected() {
       if (busy || !(await guardFresh())) return;
-      const snap = text;
-      const snapForecast = forecast;
       const targets = visibleSelected();                                  // only what the list shows
       if (!targets.length) { host.notify("Nothing is selected in the current list.", "info"); return; }
       if (targets.some((t) => !t.editable)) { host.notify("Some selected transactions can't be deleted here.", "error"); return; }
+
+      const ownerOf = (t) => (t.isIncluded && t.sourceFile ? t.sourceFile : name());
+      const touchedIncluded = [...new Set(targets.filter((t) => t.isIncluded && t.sourceFile).map((t) => t.sourceFile))];
+      if (touchedIncluded.length) {
+        const clean = await ensureIncludedFilesSaved(touchedIncluded);
+        if (!clean.ok) return;
+        if (clean.refreshed) {
+          host.notify("Saved included files and refreshed the register. Re-select and delete to proceed.", "info");
+          return;
+        }
+      }
+
+      const snap = text;
+      const snapForecast = forecast;
+      const byFile = new Map();
+      for (const t of targets) {
+        const owner = ownerOf(t);
+        if (!byFile.has(owner)) byFile.set(owner, []);
+        byFile.get(owner).push(t);
+      }
       const n = targets.length;
       const named = targets.slice(0, PREVIEW_NAMES).map((t) => `“${t.description || "(no description)"}” (${fmtDate(t.date)})`).join(", ");
       const hiddenSel = selected.size - n;
+      const fileSummary = byFile.size > 1
+        ? ` (${[...byFile.entries()].map(([f, list]) => `${list.length} from ${f}`).join(", ")})`
+        : touchedIncluded.length === 1 ? ` from ${touchedIncluded[0]}` : " from the file";
       const ok = await host.dialogs.confirm({
         title: `Delete ${n} selected ${n === 1 ? "transaction" : "transactions"}?`,
-        message: `${named}${n > PREVIEW_NAMES ? ` and ${n - PREVIEW_NAMES} more` : ""} will be removed from the file. Only the ${n === 1 ? "transaction" : "transactions"} shown in the list ${n === 1 ? "is" : "are"} deleted.${hiddenSel ? ` ${hiddenSel} more ${hiddenSel === 1 ? "is" : "are"} selected but hidden by the current filters or search, and ${hiddenSel === 1 ? "stays" : "stay"} in the file.` : ""}`,
+        message: `${named}${n > PREVIEW_NAMES ? ` and ${n - PREVIEW_NAMES} more` : ""} will be removed${fileSummary}. Only the ${n === 1 ? "transaction" : "transactions"} shown in the list ${n === 1 ? "is" : "are"} deleted.${hiddenSel ? ` ${hiddenSel} more ${hiddenSel === 1 ? "is" : "are"} selected but hidden by the current filters or search, and ${hiddenSel === 1 ? "stays" : "stay"} in the file.` : ""}`,
         confirmLabel: `Delete ${n}`, danger: true,
       });
       if (!ok) return;                                                    // cancelled: nothing changed
       if (text !== snap || txnsText !== snap || forecast !== snapForecast || txnsForecast !== snapForecast) {
         host.notify("The journal changed while you were deciding. Select again.", "error"); return;
       }
-      busy = true; updateSelectionUI();
-      try {
-        const res = await host.engine.deleteTransactions(snap, targets.map((t) => t.id), { forecast: snapForecast });
-        if (!res.ok) { host.notify(`Couldn't delete the selected transactions: ${res.error}`, "error"); return; }   // saved journal untouched
-        if (text !== snap || forecast !== snapForecast) {
-          host.notify("The journal changed while deleting. Nothing was saved.", "error"); return;
+
+      // Single-file fast path (root OR one included file).
+      if (byFile.size === 1) {
+        const [onlyFile, list] = [...byFile.entries()][0];
+        const isRoot = onlyFile === name();
+        busy = true; updateSelectionUI();
+        try {
+          const res = isRoot
+            ? await host.engine.deleteTransactions(snap, list.map((t) => t.id), { forecast: snapForecast, filePath: name() })
+            : await host.engine.deleteTransactionsInFile(snap, list.map((t) => t.id), { forecast: snapForecast, filePath: name() });
+          if (!res.ok) { host.notify(`Couldn't delete the selected transactions: ${res.error}`, "error"); return; }
+          if (text !== snap || forecast !== snapForecast) {
+            host.notify("The journal changed while deleting. Nothing was saved.", "error"); return;
+          }
+          const savedOk = isRoot
+            ? await commit(res.text)
+            : await commitIncluded(resolveWorkspaceFile(res.file, host, { fromFile: name() }) || onlyFile, res.text);
+          if (!savedOk) return;
+          selectMode = false;
+          drawList();
+          host.notify(`${res.deleted ?? n} ${(res.deleted ?? n) === 1 ? "transaction" : "transactions"} deleted${isRoot ? "" : ` from ${onlyFile}`}`, "ok");
+        } finally {
+          busy = false;
+          updateSelectionUI();
         }
-        if (!(await commit(res.text))) return;                              // save failed: commit already said so
+        return;
+      }
+
+      // Multi-file bulk delete: snapshot per-file content matchers so IDs stay exact after each file commit.
+      const plan = [...byFile.entries()].map(([file, list]) => {
+        const fileTxns = txns.filter((x) => ownerOf(x) === file);
+        const matchSpecs = list.map((t) => {
+          const key = journalMatchKey(t);
+          const same = fileTxns.filter((x) => journalMatchKey(x) === key);
+          return { key, ordinal: same.indexOf(t), total: same.length, initialId: t.id };
+        });
+        return { file, matchSpecs };
+      });
+
+      busy = true; updateSelectionUI();
+      let deletedTotal = 0;
+      try {
+        for (let step = 0; step < plan.length; step++) {
+          const { file, matchSpecs } = plan[step];
+          const isRoot = file === name();
+          let ids;
+          if (step === 0) {
+            ids = matchSpecs.map((m) => m.initialId);
+          } else {
+            const fileTxns = txns.filter((x) => ownerOf(x) === file);
+            ids = [];
+            for (const m of matchSpecs) {
+              const same = fileTxns.filter((x) => journalMatchKey(x) === m.key);
+              if (same.length !== m.total || !same[m.ordinal]) {
+                host.notify(`Stopped after deleting ${deletedTotal} transactions because “${file}” changed unexpectedly.`, "error");
+                return;
+              }
+              ids.push(same[m.ordinal].id);
+            }
+          }
+          const curSnap = text;
+          const res = isRoot
+            ? await host.engine.deleteTransactions(curSnap, ids, { forecast: snapForecast, filePath: name() })
+            : await host.engine.deleteTransactionsInFile(curSnap, ids, { forecast: snapForecast, filePath: name() });
+          if (!res.ok) {
+            host.notify(`Couldn't delete from ${file}: ${res.error}${deletedTotal ? ` (${deletedTotal} already deleted)` : ""}`, "error");
+            return;
+          }
+          const savedOk = isRoot
+            ? await commit(res.text)
+            : await commitIncluded(resolveWorkspaceFile(res.file, host, { fromFile: name() }) || file, res.text);
+          if (!savedOk) return;
+          deletedTotal += res.deleted ?? ids.length;
+        }
         selectMode = false;
         drawList();
-        host.notify(`${res.deleted ?? n} ${(res.deleted ?? n) === 1 ? "transaction" : "transactions"} deleted`, "ok");
+        host.notify(`${deletedTotal} ${deletedTotal === 1 ? "transaction" : "transactions"} deleted across ${plan.length} files`, "ok");
       } finally {
         busy = false;
         updateSelectionUI();
@@ -810,7 +1151,7 @@ export default {
     function renderRecent() {
       const list = readRecent(), box = $("[data-slot=recent]", bar);
       $("[data-slot=recent-group]", bar).hidden = !list.length;
-      box.replaceChildren(...list.map((q) => h("button", { class: "chip", type: "button", onclick: () => { const i = $("[name=search]", bar); i.value = q; i.dispatchEvent(new Event("input")); } }, q)));
+      box.replaceChildren(...list.map((q) => h("button", { class: "chip chip--interactive", type: "button", onclick: () => { const i = $("[name=search]", bar); i.value = q; i.dispatchEvent(new Event("input")); } }, q)));
     }
 
     const searchInput = $("[name=search]", bar);
@@ -902,8 +1243,8 @@ export default {
     function clearSearch() {
       query = ""; searchInput.value = "";
       recompile();
-      $("[data-slot=search-count]", bar).textContent = "";
-      if (mode === "rendered") drawList(); else countRaw();
+      if (mode === "rendered") drawList();
+      else { countRaw(); paintSearchCount(); }
     }
     function resetAll() {                                                       // the one action that clears everything, and says so
       applyFilterSoon.cancel();
@@ -948,7 +1289,7 @@ export default {
     bar.addEventListener("click", (e) => {
       const rep = e.target.closest("[data-report]");
       if (rep) { runReport(rep.dataset.report); return; }
-      if (e.target.closest("[data-file-action=download]")) { menu.close(); host.download(name(), text); return; }
+      if (e.target.closest("[data-file-action=download]")) { menu.close(); host.download(basename(name()), text); return; }
       const act = e.target.closest("[data-act]")?.dataset.act;
       if (!act || e.target.closest("button")?.disabled) return;
       if (act === "add-txn") { menu.close(); addTxn(); return; }
@@ -961,7 +1302,7 @@ export default {
     $("[name=forecast]", bar).addEventListener("change", (e) => { forecast = e.target.checked; if (mode === "rendered") refreshData(); });
 
     /* ------------------------------------------------------------ view mode */
-    function setMode(next) {
+    function setMode(next, { initial = false } = {}) {
       if (next === "rendered" && !isJournal()) next = "raw";
       mode = next;
       $("[data-pane=rendered]").hidden = mode !== "rendered";
@@ -972,8 +1313,12 @@ export default {
       if (mode === "raw") setSelectMode(false);                 // the list is hidden: selection mode would be invisible
       if (searchInput.value) searchInput.dispatchEvent(new Event("input"));
       menu.close();
-      if (mode === "rendered") { if (!txnsFresh()) refreshData(); drawList(); }
-      else { ta.value = text; showEditor(); updatePos(); countRaw(); paintSearchCount(); }
+      if (mode === "rendered") {
+        if (!txnsFresh() && (!initial || isTabActive())) refreshData();
+        drawList();
+      } else {
+        ta.value = text; showEditor(); updatePos(); countRaw(); paintSearchCount();
+      }
       renderStatus();
       updateSelectionUI();
     }
@@ -1028,10 +1373,24 @@ export default {
       }
       runSearch.flushIfPending();
       applyFilterSoon.flushIfPending();
+      const matchesOrigin = (x) => {
+        if (x.isGenerated) return false;
+        if (loc.includedFrom) {
+          if (!x.isIncluded) return false;
+          const rawClean = x.source ? String(x.source).trim().replaceAll("\\", "/").replace(/^(?:\.\/|\/)+/, "") : null;
+          return x.sourceFile === loc.includedFrom || rawClean === loc.includedFrom;
+        }
+        return isOwnTxn(x);
+      };
       let t = byId.get(String(loc.id));
-      if (!t || !isOwnTxn(t) || journalMatchKey(t) !== loc.match.key) {   // ids belong to one engine read (e.g. forecasts shift them): re-find by content
-        const same = txns.filter((x) => isOwnTxn(x) && !/forecast/i.test(x.blockedReason ?? "") && journalMatchKey(x) === loc.match.key);
-        if (same.length !== loc.match.total) return { ok: false, reason: same.length ? "ambiguous" : "missing", message: "This view can't tell which transaction you meant (turn off forecast transactions, or open the file in Raw view)." };
+      if (!t || !matchesOrigin(t) || journalMatchKey(t) !== loc.match.key) {   // ids belong to one engine read (e.g. forecasts shift them): re-find by content
+        const same = txns.filter((x) => matchesOrigin(x) && !/forecast/i.test(x.blockedReason ?? "") && journalMatchKey(x) === loc.match.key);
+        if (same.length !== loc.match.total) {
+          const msg = loc.includedFrom
+            ? `This view can't find the included transaction from ${loc.includedFrom} (that included file may have changed).`
+            : "This view can't tell which transaction you meant (turn off forecast transactions, or open the file in Raw view).";
+          return { ok: false, reason: same.length ? "ambiguous" : "missing", message: msg };
+        }
         t = same[Math.min(loc.match.ordinal, same.length - 1)];
       }
       if (!shownRows.some((r) => r.id === t.id)) {                       // this file's own filters or search are hiding it
@@ -1045,24 +1404,75 @@ export default {
       return { ok: true };
     }
 
+    /** Jumps to a 1-based line range, either in Raw view (`raw: true`) or the matching Rendered transaction (`raw: false`). */
+    async function revealLine({ line, endLine = line, raw = true } = {}) {
+      if (disposed) return { ok: false, reason: "unavailable", message: "This file was closed." };
+      if (!Number.isInteger(line) || line < 1) return { ok: false, reason: "missing", message: "Invalid line number." };
+      if (raw || !isJournal()) return revealRawLine(line, endLine);
+      if (mode !== "rendered") setMode("rendered");
+      while (loadState === "loading" || loadState === "idle" || (loadState === "ok" && !txnsFresh())) {
+        if (loadState === "idle" || (loadState === "ok" && !txnsFresh())) refreshData();
+        await whenSettled();
+        if (disposed) return { ok: false, reason: "unavailable", message: "This file was closed." };
+      }
+      if (loadState !== "ok") return revealRawLine(line, endLine);
+      const hit = txns.find((t) => {
+        if (!isOwnTxn(t)) return false;
+        const sp = findRawSpan(t);
+        return sp && line >= sp.startLine && line <= sp.endLine;
+      });
+      if (!hit) return revealRawLine(line, endLine);
+      if (!shownRows.some((r) => r.id === hit.id)) {
+        applyFilterSoon.cancel(); filters = {}; syncFilterForm(); drawFilterIssues(); clearSearch();
+      }
+      const row = slot("list").querySelector(`.txn[data-id="${CSS.escape(String(hit.id))}"]`);
+      if (!row) return revealRawLine(line, endLine);
+      revealElement(row);
+      return { ok: true };
+    }
+
     /* --------------------------------------------------------------- wiring */
-    const INCLUDE_RE = /^[ \t]*!?include[ \t]/m;
+    const INCLUDE_RE = /^!?include[ \t]/m;
+    const isRelevantIncludeChange = (ev) => {
+      if (ev.kind === "reload") return INCLUDE_RE.test(text);
+      const graph = (includeGraph.resolved.size || includeGraph.missing.length || includeGraph.hasGlob)
+        ? includeGraph
+        : (INCLUDE_RE.test(text) ? computeIncludeGraph() : includeGraph);
+      const changed = [ev.name, ev.oldName].filter(Boolean);
+      if (graph.hasGlob) return true;
+      if (changed.some((p) => graph.resolved.has(p))) return true;
+      if (changed.some((p) => graph.missing.some((m) => m.resolvedPath === p))) return true;
+      return false;
+    };
     const offs = [
       host.files.on("changed", (ev) => {
-        if (ev.kind === "rename" && ev.name === name()) drawHeading();
+        if (ev.kind === "rename" && ev.name === name()) {
+          drawHeading();
+          if (dirname(ev.oldName ?? "") !== dirname(ev.name) && isJournal() && INCLUDE_RE.test(text)) {
+            txnsText = null;
+            includeGraph = computeIncludeGraph();
+            if (mode === "rendered" && (isTabActive() || loadState !== "idle")) refreshSoon();
+          }
+        }
         if (ev.kind === "meta" || ev.name === name() || ev.kind === "reload") {
           const f = host.files.get(name());
           if (f && f.content !== savedText && !isDirty()) {      // changed elsewhere (sync, another tab): adopt it
-            savedText = text = f.content; ta.value = text;
+            savedText = text = f.content; lastSaveFailed = false; ta.value = text;
             selected.clear(); anchorId = null; updateSelectionUI();   // ids from the old text must never be acted on
-            if (mode === "rendered") refreshSoon();
-            else if (query.trim()) { countRaw(); paintSearchCount(); }
+            if (mode === "rendered") {
+              if (isTabActive() || loadState !== "idle") refreshSoon();
+            } else if (query.trim()) { countRaw(); paintSearchCount(); }
           }
         }
-        // If another file changed and this journal uses `include`, re-read so included transactions stay fresh.
-        if (ev.kind !== "meta" && ev.name !== name() && isJournal() && INCLUDE_RE.test(text)) {
+        // Keep Raw view include Open/Create widgets accurate as workspace files appear/disappear.
+        if (ev.kind !== "meta" && isJournalSyntaxExt(name())) editor.refreshDecorations?.();
+        // If an included (or previously missing) file changed, re-read so included transactions stay fresh.
+        if (ev.kind !== "meta" && ev.name !== name() && isJournal() && isRelevantIncludeChange(ev)) {
           txnsText = null;
-          if (mode === "rendered") refreshSoon();
+          if (mode === "rendered") {
+            if (isTabActive()) refreshSoon();
+            else if (loadState === "parse-error") loadState = "idle";
+          }
         }
         renderStatus();
       }),
@@ -1071,7 +1481,7 @@ export default {
       host.settings.on("lineNumbers", applyLineNumbers),
       bindShortcutHints(bar),                                  // Add transaction / Search hints follow the live bindings
       host.engine.on("progress", (msg) => { const p = $("[data-slot=progress]"); if (p) p.textContent = msg; }),
-      host.engine.on("status", (s) => { if (s === "ready" && mode === "rendered" && loadState !== "ok") refreshData(); }),
+      host.engine.on("status", (s) => { if (s === "ready" && mode === "rendered" && loadState !== "ok" && (isTabActive() || loadState !== "idle")) refreshData(); }),
     ];
 
     const flushNow = () => { if (host.settings.get("autoSave") && host.files.exists(name())) autosave.flush(); };
@@ -1080,10 +1490,11 @@ export default {
       const f = host.files.get(name());
       if (!f) return;
       savedText = text = f.content;
+      lastSaveFailed = false;
       ta.value = text;
       markDirty();
       selected.clear(); anchorId = null; updateSelectionUI();
-      if (mode === "rendered") refreshSoon();
+      if (mode === "rendered" && (isTabActive() || loadState !== "idle")) refreshSoon();
       renderStatus();
     };
     const onHidden = () => { if (document.visibilityState === "hidden") flushNow(); };
@@ -1094,29 +1505,40 @@ export default {
 
     applyLineNumbers();
     syncFilterForm(); syncSortForm(); drawFilterIssues();
-    setMode(mode);
+    setMode(mode, { initial: true });
     renderStatus();
     updateSelectionUI();
 
     /** Small, explicit surface for the keyboard-shortcut service (see keyboard-shortcuts.js). */
     return {
+      whenInitialReady,
       canAddTransaction: canAdd,
       addTransaction() { if (!canAdd()) return; menu.close(); return addTxn(); },
       reveal,
+      revealLine,
       canFocusSearch: () => true,
       focusSearch() { menu.open("search", { focusFirst: true }); searchInput.focus({ preventScroll: true }); searchInput.select(); },
       canToggleView: () => isJournal(),
       toggleView() { if (!isJournal()) return; setMode(mode === "rendered" ? "raw" : "rendered"); },
-      onShow() { syncMenuUI(); showEditor(); if (mode === "raw") { editor.focus(); updatePos(); } },
+      onShow() {
+        syncMenuUI();
+        showEditor();
+        if (mode === "raw") { editor.focus(); updatePos(); editor.refreshDecorations?.(); }
+        else {
+          if (isJournal() && (loadState === "idle" || (loadState === "ok" && !txnsFresh()))) refreshData();
+          if (loadState === "ok") drawNotice();
+        }
+      },
       onHide() { menu.close(); },
       getText: () => text,
+      isDirty: () => isDirty(),
       save,
       flush: flushNow,
       reloadFromStore,
       hasParseError: () => isJournal() && loadState === "parse-error",
-      dispose() {
+      dispose({ discard = false } = {}) {
         disposed = true; settleLoad();
-        if (host.settings.get("autoSave") && host.files.exists(name())) autosave.flush(); else autosave.cancel();
+        if (!discard && host.settings.get("autoSave") && host.files.exists(name())) autosave.flush(); else autosave.cancel();
         offs.forEach((off) => off()); menu.dispose(); rowSwipe.dispose(); resizeWatch?.disconnect(); editor.destroy(); refreshSoon.cancel(); runSearch.cancel(); applyFilterSoon.cancel(); token++;
       },
     };
