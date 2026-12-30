@@ -24,10 +24,8 @@ export function mount({ root, params, close }) {
 
   slot("title").textContent = edit ? "Edit entry" : duplicate ? "Duplicate entry" : "Add entry";
   slot("subtitle").textContent = edit
-    ? `${posting.date ? formatDateLong(posting.date) : "Unreadable date"}. Only the parts you change are rewritten; the rest of the line stays as it is.`
-    : duplicate
-      ? "Prefilled from the selected entry. Adjust the date, time, or details before adding."
-      : "Adds a line under that day in the file. A new day heading is created if the date isn't there yet.";
+    ? (posting.date ? formatDateLong(posting.date) : "Unreadable date")
+    : "";
   slot("submit").textContent = edit ? "Save changes" : "Add entry";
   slot("again-row").hidden = edit;
   const knownAccounts = new Set(accounts);
@@ -46,7 +44,7 @@ export function mount({ root, params, close }) {
     const extraLines = posting.comment.split("\n").length - 1;
     const note = document.createElement("p");
     note.className = "field__hint";
-    note.textContent = `${extraLines} additional comment ${extraLines === 1 ? "line stays" : "lines stay"} untouched in the file. Edit them in Raw view if needed.`;
+    note.textContent = `${extraLines} comment ${extraLines === 1 ? "line" : "lines"} preserved (edit in Raw view)`;
     f.comment.after(note);
   }
 
@@ -70,7 +68,7 @@ export function mount({ root, params, close }) {
           knownAccounts.add(account);
           fillDatalist(accountsList, [...knownAccounts].sort((a, b) => a.localeCompare(b)));
         }
-        status.textContent = `Added ${added} ${added === 1 ? "entry" : "entries"}. Add another, or press Done to finish.`;
+        status.textContent = `Added ${added}.`;
         root.querySelector("[data-act=cancel]").textContent = "Done";             // what was added is already saved; nothing is pending
         f.account.value = ""; f.comment.value = ""; amount.input.value = ""; amount.refresh();
         f.account.focus();

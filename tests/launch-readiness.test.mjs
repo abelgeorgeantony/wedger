@@ -13,11 +13,10 @@ globalThis.location = { protocol: "file:", hostname: "localhost" };
 const { resolveLibBases, CDN_LIB_BASE } = await import("../assets/js/shell/engine.js");
 const { makeZip, readZip, crc32 } = await import("../assets/js/shell/zip.js");
 const { normalizeImportFilename, uniqueImportName } = await import("../assets/js/shell/import-utils.js");
-const { detectDefaultCurrency, resolveTemplate } = await import("../assets/js/shell/templates.js");
 const { buildSampleWorkspace, SAMPLE_MAIN_FILE } = await import("../assets/js/shell/sample-workspace.js");
 const { parseTimeclock } = await import("../assets/js/shell/timeclock.js");
 const { parseTimedot } = await import("../assets/js/shell/timedot.js");
-const { parseTxnText, buildTransactionText, needsRawEditing } = await import("../assets/js/shell/format.js");
+const { detectDefaultCurrency, parseTxnText, buildTransactionText, needsRawEditing } = await import("../assets/js/shell/format.js");
 
 const readRepo = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
 
@@ -170,27 +169,14 @@ test("normalizeImportFilename handles .hledger, .prices, .ledger, .j, .rules, do
   assert.equal(uniqueImportName("a.journal", (n) => taken.has(n)), "a-imported-2.journal");
 });
 
-/* ---------------------------------------------------------------- templates & currency */
-test("detectDefaultCurrency and currency-agnostic templates resolve cleanly with zero leftover placeholders", () => {
+/* ---------------------------------------------------------------- locale currency */
+test("detectDefaultCurrency maps BCP-47 locales cleanly", () => {
   assert.equal(detectDefaultCurrency("en-IN"), "₹");
   assert.equal(detectDefaultCurrency("de-DE"), "€");
   assert.equal(detectDefaultCurrency("en-GB"), "£");
   assert.equal(detectDefaultCurrency("ja-JP"), "¥");
   assert.equal(detectDefaultCurrency("en-US"), "$");
   assert.equal(detectDefaultCurrency(""), "$");
-
-  const templates = JSON.parse(readRepo("assets/special/templates.json"));
-  for (const t of templates) {
-    for (const cur of ["", "$", "€", "USD", "₹"]) {
-      const text = resolveTemplate(t, 2026, cur);
-      assert.ok(!text.includes("{{currency}}"), `${t.id} leftover {{currency}}`);
-      assert.ok(!text.includes("{{year}}"), `${t.id} leftover {{year}}`);
-      if (t.id !== "blank" && cur === "EUR") assert.ok(text.includes("EUR "));
-    }
-  }
-  const freelance = templates.find((t) => t.id === "freelance");
-  assert.doesNotMatch(freelance.content, /liabilities:gst/);
-  assert.match(freelance.content, /liabilities:tax/);
 });
 
 /* ---------------------------------------------------------------- sample workspace */

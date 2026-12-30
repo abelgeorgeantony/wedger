@@ -26,7 +26,7 @@ Wedger is organized into a **left sidebar** for files and tools, and a **workben
   "source": "shell:#sidebar-left",
   "caption": "Left sidebar controls",
   "callouts": [
-    { "target": "#new-file-btn", "text": "Create a new file from a template" },
+    { "target": "#new-file-btn", "text": "Create a new file" },
     { "target": "#import-file-btn", "text": "Import a file or bank CSV" },
     { "target": "#files-list", "text": "Your saved files (click to open, right-click or use the menu for actions)" },
     { "target": "#activity-btn", "text": "Open the Activity calendar and feed" },

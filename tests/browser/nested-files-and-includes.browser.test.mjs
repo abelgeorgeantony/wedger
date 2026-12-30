@@ -61,18 +61,86 @@ describe("Nested folders & include workflows (Browser E2E)", () => {
       const folder2026 = page.locator('#files-list button.sidebar__folder-row[data-folder="2026"]');
       await folder2026.waitFor({ state: "visible" });
 
-      // 4. Create file inside 2026 via folder quick action: Create file has NO folder input, shows Creating in 2026/ pill, and rejects slashes
+      // 3b. Selecting the empty folder 2026 and pressing Ctrl+Alt+N pre-selects 2026; Cancel leaves storage untouched
+      await page.keyboard.press("Control+Alt+N");
+      await page.waitForSelector("dialog.dialog[open] #nf-name");
+      assert.equal(await page.locator("#nf-folder").inputValue(), "2026");
+      await page.locator('dialog.dialog[open] [data-act="cancel"]').click();
+      await page.waitForSelector("dialog.dialog[open]", { state: "detached" });
+
+      // 4. Create file inside 2026 via folder quick action: preview sits right next to title,
+      //    prefix + placeholder matches preview, inline New folder works, and invalid chars are rejected
       await page.locator('.sidebar__folder[data-folder="2026"] > .sidebar__folder-head').hover();
       await page.locator('.sidebar__folder[data-folder="2026"] button[aria-label="New file in 2026"]').click();
-      await page.waitForSelector("#cf-name");
-      assert.equal(await page.locator("#cf-folder").count(), 0, "Create file must not have a folder path input");
-      assert.equal(await page.locator('[data-slot="dest-folder"]').textContent(), "2026/");
-      await page.locator("#cf-name").fill("bad/path");
-      await page.locator('form[data-slot="form"] button[type="submit"]').click();
-      assert.match(await page.locator('[data-slot="error"]').textContent(), /cannot contain slashes/i);
-      await page.locator("#cf-name").fill("feb");
-      await page.locator('form[data-slot="form"] button[type="submit"]').click();
+      await page.waitForSelector("dialog.dialog[open] #nf-name");
+      assert.equal(await page.locator("#nf-folder").inputValue(), "2026");
+      const headGap = await page.evaluate(() => {
+        const t = document.querySelector("dialog.dialog[open] .nf__head .dialog__title").getBoundingClientRect();
+        const p = document.querySelector("dialog.dialog[open] .nf__head [data-slot='preview']").getBoundingClientRect();
+        return Math.round(p.left - t.right);
+      });
+      assert.ok(headGap >= 0 && headGap <= 24, `expected preview right next to New file title, got gap=${headGap}px`);
+      assert.equal(await page.locator('dialog.dialog[open] [data-slot="name-prefix"]').textContent(), "2026/");
+      assert.equal(await page.locator("#nf-name").getAttribute("placeholder"), "untitled.journal");
+      assert.equal(await page.locator('dialog.dialog[open] [data-slot="preview-path"]').textContent(), "2026/untitled.journal");
+
+      // Inline New folder inside the modal: Escape closes only the inline panel, Add creates & selects folder
+      await page.locator('dialog.dialog[open] [data-act="toggle-new-folder"]').click();
+      await page.locator("#nf-new-folder-name").waitFor({ state: "visible" });
+      await page.locator("#nf-new-folder-name").fill("drafts");
+      await page.locator("#nf-new-folder-name").press("Escape");
+      await page.locator("#nf-new-folder-name").waitFor({ state: "hidden" });
+      assert.equal(await page.locator("dialog.dialog[open]").count(), 1, "Escape inside inline folder bar must keep New file dialog open");
+
+      await page.locator('dialog.dialog[open] [data-act="toggle-new-folder"]').click();
+      await page.locator("#nf-new-folder-name").fill("q0");
+      await page.locator("#nf-new-folder-name").press("Enter");
+      await page.locator("#nf-new-folder-name").waitFor({ state: "hidden" });
+      assert.equal(await page.locator("#nf-folder").inputValue(), "2026/q0");
+      assert.equal(await page.locator('dialog.dialog[open] [data-slot="name-prefix"]').textContent(), "2026/q0/");
+      assert.equal(await page.locator('dialog.dialog[open] [data-slot="preview-path"]').textContent(), "2026/q0/untitled.journal");
+      await page.locator("#nf-folder").selectOption("2026");
+
+      await page.locator("#nf-name").fill("bad*glob");
+      await page.locator('dialog.dialog[open] [data-slot="submit"]').click();
+      assert.match(await page.locator('dialog.dialog[open] [data-slot="error"]').textContent(), /brackets|cannot contain/i);
+      await page.locator("#nf-name").fill("feb");
+      await page.locator('dialog.dialog[open] [data-slot="submit"]').click();
+      await page.waitForSelector("dialog.dialog[open]", { state: "detached" });
       await page.waitForSelector('#files-list button.sidebar__row[data-uri="file:2026/feb.journal"]');
+
+      // 4b. Nested shorthand via Ctrl+N: active tab is 2026/feb.journal, so Folder pre-selects 2026; typing q1/mar creates 2026/q1/mar.journal
+      await page.keyboard.press("Control+Alt+N");
+      await page.waitForSelector("dialog.dialog[open] #nf-name");
+      assert.equal(await page.locator("#nf-folder").inputValue(), "2026");
+      await page.locator("#nf-name").fill("q1/mar");
+      assert.equal(await page.locator('dialog.dialog[open] [data-slot="preview-path"]').textContent(), "2026/q1/mar.journal");
+      assert.match(await page.locator('dialog.dialog[open] [data-slot="preview-note"]').textContent(), /Creates folder 2026\/q1\//);
+      await page.locator("#nf-name").press("Enter");
+      await page.waitForSelector("dialog.dialog[open]", { state: "detached" });
+      await page.waitForSelector('#files-list button.sidebar__row[data-uri="file:2026/q1/mar.journal"]');
+
+      // 4c. Welcome page "New file" button and sidebar header "+" button both open the New file modal
+      await page.locator("#file-tab-options-btn").click();
+      await page.getByRole("menuitem", { name: "Open Welcome" }).click();
+      await page.waitForSelector('.sf-welcome [data-action="new-file"]');
+      await page.locator('.sf-welcome [data-action="new-file"]').click();
+      await page.waitForSelector("dialog.dialog[open] #nf-name");
+      await page.locator("#nf-folder").selectOption("");
+      await page.locator("#nf-name").fill("notes/budget");
+      await page.locator("#nf-name").press("Enter");
+      await page.waitForSelector("dialog.dialog[open]", { state: "detached" });
+      await page.waitForSelector('#files-list button.sidebar__row[data-uri="file:notes/budget.journal"]');
+
+      // Sidebar header "+" opens modal pre-selected to active file's parent folder (notes)
+      await page.locator("#new-file-btn").click();
+      await page.waitForSelector("dialog.dialog[open] #nf-name");
+      assert.equal(await page.locator("#nf-folder").inputValue(), "notes");
+      await page.locator('dialog.dialog[open] [data-ext=".timeclock"]').click();
+      await page.locator("#nf-name").fill("work");
+      await page.locator("#nf-name").press("Enter");
+      await page.waitForSelector("dialog.dialog[open]", { state: "detached" });
+      await page.waitForSelector('#files-list button.sidebar__row[data-uri="file:notes/work.timeclock"]');
 
       // 5. Move main.journal into 2026 via the file's ⋮ -> Move to… folder picker
       const mainMenuBtn = page.locator('#files-list .sidebar__file[data-name="main.journal"] .sidebar__file-menu');

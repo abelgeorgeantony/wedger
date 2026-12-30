@@ -51,18 +51,6 @@
       "controller": "special/welcome.js"
     },
     {
-      "viewType": "wedger.createFile",
-      "id": "create-file",
-      "renderer": "special",
-      "title": "Create file",
-      "selector": {
-        "uri": "wedger:create-file"
-      },
-      "priority": 10,
-      "template": "special/create-file.html",
-      "controller": "special/create-file.js"
-    },
-    {
       "viewType": "wedger.importFile",
       "id": "import-file",
       "renderer": "special",

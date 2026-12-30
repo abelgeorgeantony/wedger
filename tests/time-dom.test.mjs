@@ -116,7 +116,7 @@ if (!jsdom) {
     set(root, "account", "x"); set(root, "sd", "2026-11-20"); set(root, "st", "12:00"); set(root, "ed", "2026-11-20"); set(root, "et", "11:00");
     assert.equal(root.querySelector("[data-slot=summary]").classList.contains("is-error"), true);
     await submit(root);
-    assert.equal(calls.length, 0); assert.match(err(root, "et").textContent, /end is before the start/i);
+    assert.equal(calls.length, 0); assert.match(err(root, "et").textContent, /end is before (the )?start/i);
     t.diagnostic('add session: a negative duration is explained and never submitted');
 
     set(root, "sd", "2026-02-30"); await submit(root);
@@ -209,7 +209,7 @@ if (!jsdom) {
     await submit(root);
     assert.equal(calls.length, 1); assert.deepEqual(calls[0], { date: "2026-11-23", account: "a", quantityText: "1h", comment: "" });
     assert.deepEqual(closed, [], "stays open for the next entry");
-    assert.match(root.querySelector("[data-slot=status]").textContent, /Added 1 entry/);
+    assert.match(root.querySelector("[data-slot=status]").textContent, /Added 1\./);
     assert.equal(root.querySelector("[name=account]").value, ""); assert.equal(root.querySelector("[data-act=cancel]").textContent, "Done");
     assert.equal(root.querySelector("[name=date]").value, "2026-11-23", "the date is kept");
     root.querySelector("[name=again]").checked = false; set(root, "account", "b"); amt.value = "2"; fire(amt, "input");
@@ -550,7 +550,7 @@ if (!jsdom) {
     // the empty state names files, not journals
     host.files.list = () => [];
     listeners.forEach((cb) => cb());
-    assert.match(document.getElementById("files-list").textContent, /No files yet\. Create a file, or import one/);
+    assert.equal(document.getElementById("files-list").textContent.trim(), "No files yet.");
     t.diagnostic("sidebar icons, Files heading, fallback and empty state");
   });
 

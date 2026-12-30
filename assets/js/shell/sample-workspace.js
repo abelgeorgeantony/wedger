@@ -3,7 +3,7 @@
  * Pure content generator (`buildSampleWorkspace`) plus a non-destructive installer (`installSampleWorkspace`)
  * that creates missing sample files and opens `sample-finance.journal`.
  */
-import { detectDefaultCurrency } from "./templates.js";
+import { detectDefaultCurrency } from "./format.js";
 import { fileUri } from "./core.js";
 
 const pad = (n) => String(n).padStart(2, "0");

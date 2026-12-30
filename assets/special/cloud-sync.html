@@ -100,7 +100,7 @@
 
 <div data-show="signed-out" class="gs-card gs-signedout">
   <h2 class="sf__title" style="font-size:1.2rem">Not connected to GitHub</h2>
-  <p>Wedger works completely offline on this device. Connect a private GitHub repository to keep your plain-text journals and time logs synced across devices.</p>
+  <p>Connect a private GitHub repo to sync across devices.</p>
   <button class="btn btn--primary" type="button" data-action="sign-in"><span class="icon icon--github" aria-hidden="true"></span>Connect GitHub</button>
 </div>
 
@@ -136,7 +136,7 @@
     <div class="gs-status">
       <div>
         <div class="gs-status__main">Reconnect your GitHub token to resume syncing</div>
-        <div class="gs-status__sub">Your local files and uncommitted changes are safe on this device. Paste a fresh token to continue without losing anything.</div>
+        <div class="gs-status__sub">Local changes are safe. Paste a new token.</div>
       </div>
       <button class="btn btn--primary btn--small" type="button" data-act="reconnect-gh">Reconnect token</button>
     </div>
@@ -148,7 +148,7 @@
     <div class="gs-status">
       <div>
         <div class="gs-status__main" data-slot="expiring-main"></div>
-        <div class="gs-status__sub">Generate a fresh token before it expires so syncing keeps working smoothly.</div>
+        <div class="gs-status__sub">Replace before expiry to keep syncing.</div>
       </div>
       <button class="btn btn--small" type="button" data-act="reconnect-gh">Update token</button>
     </div>
@@ -159,7 +159,7 @@
     <div class="gs-status">
       <div>
         <div class="gs-status__main" data-slot="restored-main"></div>
-        <div class="gs-status__sub">Your edits stayed safe on this device. Push them below whenever you're ready.</div>
+        <div class="gs-status__sub">Local edits are safe.</div>
       </div>
       <div class="gs-account__actions">
         <button class="btn btn--primary btn--small" type="button" data-act="restored-commit" data-slot="restored-commit-btn">Commit &amp; push now</button>
@@ -171,7 +171,7 @@
   <section class="gs-card gs-card--warn" data-slot="conflicts-card" aria-labelledby="gs-conflicts-title" hidden>
     <h2 class="gs-card__title" id="gs-conflicts-title" style="color:var(--danger)">Sync conflicts</h2>
     <div class="gs-conflicts" data-slot="conflicts-list"></div>
-    <p class="gs-note">These files differ between this device and GitHub and can't be merged automatically. Compare and choose which version to keep — nothing is overwritten until you decide. <button type="button" class="link-btn" data-open="wedger:help" data-help-topic="cloud-sync/conflicts">Learn about conflicts</button></p>
+    <p class="gs-note">Compare and choose which version to keep. <button type="button" class="link-btn" data-open="wedger:help" data-help-topic="cloud-sync/conflicts">Learn about conflicts</button></p>
   </section>
 
   <section class="gs-card" aria-labelledby="gs-sync-title">
@@ -187,7 +187,7 @@
     <div class="gs-staged" data-slot="gh-commit-box" hidden>
       <ul class="gs-staged__list" data-slot="gh-staged-list" aria-label="Staged files"></ul>
       <form class="gs-commit-row" data-slot="gh-commit-form">
-        <input class="input" type="text" data-slot="gh-commit-msg" placeholder="Optional note (auto-generated if blank)" autocomplete="off">
+        <input class="input" type="text" data-slot="gh-commit-msg" placeholder="Commit message (optional)" autocomplete="off">
         <button class="btn btn--primary btn--small" type="submit" data-slot="gh-commit-btn">Commit &amp; push</button>
       </form>
     </div>
@@ -202,7 +202,6 @@
         <div class="gs-policy__row">
           <div>
             <strong>Auto-sync</strong>
-            <small data-slot="gh-mode-desc">Save changes to GitHub automatically after a quiet interval, or only when you click Commit &amp; push.</small>
           </div>
           <div class="seg" role="group" aria-label="GitHub sync mode" data-slot="gh-mode-seg">
             <button class="seg__btn" type="button" data-gh-mode="smart" aria-pressed="false">Automatic</button>
@@ -213,7 +212,7 @@
         <div class="gs-policy__row" data-slot="gh-interval-row">
           <div>
             <strong>Auto-sync interval</strong>
-            <small>Commits once you've paused typing for 90 seconds after this window.</small>
+            <small>Commits 90s after you stop typing</small>
           </div>
           <select class="select gs-policy__select" data-act="gh-interval" aria-label="GitHub auto-sync interval">
             <option value="5">Every 5 minutes</option>
@@ -226,7 +225,6 @@
         <div class="gs-policy__row">
           <div>
             <strong>Warn before closing tab</strong>
-            <small>Ask before leaving if you have uncommitted changes.</small>
           </div>
           <label class="switch"><input type="checkbox" role="switch" data-act="gh-warn-close" aria-label="Warn before closing tab with uncommitted GitHub changes"><span class="switch__track" aria-hidden="true"></span></label>
         </div>
@@ -243,7 +241,7 @@
       </div>
       <button class="btn" type="button" data-act="import-guest" data-slot="import-guest-btn">Add to GitHub</button>
     </div>
-    <p class="gs-note" data-slot="guest-note">These are saved on this device only.</p>
+    <p class="gs-note" data-slot="guest-note">Local only</p>
   </section>
 
   <section class="gs-card" aria-labelledby="gs-files-title">

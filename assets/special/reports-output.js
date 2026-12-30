@@ -324,13 +324,16 @@ export function mount({ root, host, menubar }) {
   function paintFilterOptions() {
     const entries = host.reports.entries;
     const types = [...new Map(entries.map((e) => [e.type, e.label])).entries()];
-    slot("type-filters", menubar).replaceChildren(...(types.length ? types.map(([type, label]) => h("label", { class: "menubar__check" },
-      h("input", { type: "checkbox", value: type, checked: view.types.has(type), onchange: (ev) => { ev.target.checked ? view.types.add(type) : view.types.delete(type); paint(); } }), ` ${label}`))
-      : [h("p", { class: "menubar__hint" }, "Nothing to filter yet.")]));
+    const typeFilters = slot("type-filters", menubar);
+    const typeGroup = typeFilters.closest(".menubar__group");
+    if (typeGroup) typeGroup.hidden = !types.length;
+    typeFilters.replaceChildren(...types.map(([type, label]) => h("label", { class: "menubar__check" },
+      h("input", { type: "checkbox", value: type, checked: view.types.has(type), onchange: (ev) => { ev.target.checked ? view.types.add(type) : view.types.delete(type); paint(); } }), ` ${label}`)));
     const sel = menubar.querySelector("[name=file]");
     const files = [...new Set(entries.map((e) => e.file))];
     sel.replaceChildren(h("option", { value: "" }, "All files"), ...files.map((f) => h("option", { value: f }, f)));
     sel.value = files.includes(view.file) ? view.file : "";
+    sel.disabled = !files.length;
   }
 
   function paintSearchHint(matchCount) {
@@ -338,7 +341,7 @@ export function mount({ root, host, menubar }) {
     if (!hint) return;
     hint.textContent = view.search.trim()
       ? `${matchCount} matching ${matchCount === 1 ? "report" : "reports"}`
-      : "Shows only reports whose output contains the text.";
+      : "";
   }
 
   function paintRail(list) {
@@ -429,7 +432,7 @@ export function mount({ root, host, menubar }) {
     const empty = slot("empty");
     empty.hidden = list.length > 0;
     empty.replaceChildren();
-    if (!all.length) empty.append(h("strong", {}, "No reports yet"), "Open a file and choose a report from its Reports menu. The output appears here.");
+    if (!all.length) empty.append(h("strong", {}, "No reports yet"), "Run a report from a file's Reports menu.");
     else if (!list.length) empty.append(h("strong", {}, "No reports match"), h("button", { class: "btn", type: "button", style: "margin-top:.8rem", onclick: resetAll }, "Reset filters & search"));
 
     const chips = slot("chips");

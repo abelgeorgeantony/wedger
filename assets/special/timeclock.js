@@ -21,6 +21,7 @@ import {
 } from "../js/shell/time-controls.js";
 import { bindShortcutHints } from "../js/shell/keyboard-shortcuts.js";
 import { bindRowSwipe } from "../js/shell/row-swipe.js";
+import { workspaceIndex } from "../js/shell/workspace-index.js";
 
 const NOUN = { one: "session", many: "sessions", Select: "Select sessions" };
 const DIALOG = "dialogs/timeclock-session.html", DIALOG_JS = "dialogs/timeclock-session.js";
@@ -250,7 +251,12 @@ export function mount({ root, view, host, menubar }) {
   const selActions = bindSelectionActions({ root, bar, menu: shell.menu, actions: { toggle: toggleMode, selectAll: selectAllVisible, clear: clearSelection, deleteSelected, exit: exitSelect } });
 
   /* ============================================================== actions */
-  const accounts = () => session.model.accounts;
+  const accounts = () => [
+    ...new Set([
+      ...session.model.accounts,
+      ...workspaceIndex.collectTimeAccounts({ activeFile: fileName(), ext: ".timeclock", files: host.files }),
+    ]),
+  ];
   const attempt = (fn) => { const r = session.applyAndSave(fn); return r.ok ? null : r.error; };       // the refusal text (or null) goes back into the dialog
 
   function startNow(account) {
@@ -401,7 +407,7 @@ export function mount({ root, view, host, menubar }) {
   const help = $b("[data-slot=search-help]");
   const paintSearchHelp = (rendered) => {
     search.setEnabled(rendered);
-    help.textContent = rendered ? "Matches account, description, comments, tags, dates, times and status." : "In Raw view, press Ctrl+F (⌘F) in the editor to search the text.";
+    help.textContent = rendered ? "" : "Use Ctrl+F / ⌘F in Raw view";
   };
   shell.on("mode", (m) => {
     const rendered = m === "rendered";

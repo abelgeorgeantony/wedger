@@ -1,6 +1,6 @@
 # Special files
 
-In Wedger almost everything is a file. Settings, Help, "Create file", "Import file",
+In Wedger almost everything is a file. Settings, Help, "Import file",
 GitHub sync, Activity, Reports output, `.timeclock`, and `.timedot` viewers
 all open as **tabs in the file viewer**, exactly like a journal does. None of
 them is hard-coded in `index.html`.
@@ -25,7 +25,6 @@ thing: `host.open("wedger:settings")`.
 | `file:work.timeclock`           | a timeclock file (special viewer)                                     |
 | `file:work.timedot`             | a timedot file (special viewer)                                       |
 | `wedger:welcome`            | Welcome                                 |
-| `wedger:create-file`        | Create file wizard                      |
 | `wedger:import-file`        | Import file wizard                      |
 | `wedger:cloud-sync`         | GitHub repository sync                  |
 | `wedger:settings`           | Settings                                |
@@ -65,8 +64,8 @@ tab never lingers.
 
 Templates can skip a controller for simple declarative actions:
 
-* `data-open="wedger:create-file"` — open another tab
-* `data-action="sign-in" | "sign-out" | "close"`
+* `data-open="wedger:import-file"` — open another tab
+* `data-action="new-file" | "sign-in" | "sign-out" | "close"`
 * `data-show="signed-in" | "signed-out"` — show only in that auth state
 
 ## Adding a new special file
@@ -96,3 +95,9 @@ Special files talk to the rest of the app exclusively through `host`:
 
 Serve the site over HTTP (`./start-server.sh`) rather than `file://` during
 development because templates and ES modules are fetched.
+
+## UI Copy Rules
+
+1. If the label or placeholder already explains the control, add **no** hint.
+2. When a hint is genuinely needed (non-obvious math, local-only storage, syntax), cap it at **≤ 8 words**, no full sentences, no parentheticals.
+3. Multi-step instructions belong in `assets/help/` with a single deep link from the UI.

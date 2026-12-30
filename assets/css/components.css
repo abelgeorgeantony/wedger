@@ -287,6 +287,7 @@ dialog.dialog::backdrop { background: rgba(10, 12, 18, .5); }
 .dialog__body { padding: 1.25rem 1.4rem .5rem; display: flex; flex-direction: column; gap: .8rem; }
 .dialog__title { font-size: 1.15rem; font-weight: 600; }
 .dialog__message { font-family: var(--font-read); color: var(--text-muted); }
+.dialog__message:empty { display: none; }
 .dialog__actions { display: flex; justify-content: flex-end; gap: .5rem; padding: .9rem 1.4rem 1.2rem; }
 
 /* ---------- folder picker modal (Move to…) ---------- */

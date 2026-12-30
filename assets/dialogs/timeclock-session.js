@@ -19,10 +19,10 @@ import {
 } from "../js/shell/time-format.js";
 
 const COPY = {
-  in: { title: "Clock in", subtitle: "Starts a session at the time below. Change the date or time to record a start in the past.", submit: "Clock in", busy: "Clocking in…" },
-  add: { title: "Add a past session", subtitle: "Records a finished session: a clock-in and a clock-out for the same account.", submit: "Add session", busy: "Adding…" },
-  duplicate: { title: "Duplicate session", subtitle: "Prefilled from the selected session. Adjust the date, time, or details before adding.", submit: "Add session", busy: "Adding…" },
-  edit: { title: "Edit session", subtitle: "Only the parts you change are rewritten; everything else on its lines stays as it is.", submit: "Save changes", busy: "Saving…" },
+  in: { title: "Clock in", subtitle: "", submit: "Clock in", busy: "Clocking in…" },
+  add: { title: "Add a past session", subtitle: "", submit: "Add session", busy: "Adding…" },
+  duplicate: { title: "Duplicate session", subtitle: "", submit: "Add session", busy: "Adding…" },
+  edit: { title: "Edit session", subtitle: "", submit: "Save changes", busy: "Saving…" },
 };
 
 export function mount({ root, params, close }) {
@@ -107,7 +107,7 @@ export function mount({ root, params, close }) {
     let b = null;
     if (hasEnd) { b = stamp("End", "ed", "et"); if (b.error) issues.push(b.error); else v.end = b.value; }
     if (a.wall != null && b?.wall != null && b.wall < a.wall) {
-      issues.push({ field: "et", message: "The end is before the start. If the session runs past midnight, set the end date to the next day." });
+      issues.push({ field: "et", message: "End is before start. For past-midnight sessions, advance the end date." });
     }
     return { v, issues, span: a.wall != null && b?.wall != null ? b.wall - a.wall : null, a, b };
   }

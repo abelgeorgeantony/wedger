@@ -16,11 +16,12 @@ export const isJournalSyntaxExt = (extOrPath) => {
 };
 export const MAX_SEGMENT_LENGTH = 100;
 export const MAX_PATH_LENGTH = 200;
+export const IGNORED_FOLDER_NAMES = new Set(["node_modules", "__pycache__"]);
 
-const ILLEGAL_CHARS_RE = /['":<>|?*]/;
+const ILLEGAL_CHARS_RE = /['":<>|?*[\]]/;
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 /** Characters disallowed inside a single path segment (shared with import sanitizers; preserves `&`). */
-export const SANITIZE_SEGMENT_RE = /[<>:"/\\|?*'\x00-\x1f\x7f]/g;
+export const SANITIZE_SEGMENT_RE = /[<>:"/\\|?*[\]'\x00-\x1f\x7f]/g;
 const COMMENT_START_RE = /^comment(?:\s|$)/;
 const COMMENT_END_RE = /^end[ \t]+comment(?:\s|$)/;
 const INCLUDE_LINE_RE = /^(!?include)([ \t]+)(.*)$/;
@@ -77,40 +78,71 @@ export function normalizePath(raw, fallbackExt = ".journal") {
   return KNOWN_EXTS.some((e) => base.toLowerCase().endsWith(e)) ? clean : `${clean}${fallbackExt}`;
 }
 
-export function validateSegmentName(seg, kind = "Name") {
+export function validateSegmentName(seg, kind = "Name", { isFolder = false } = {}) {
   const s = String(seg ?? "");
   if (!s) return `${kind} cannot be empty.`;
   if (s.includes("/") || s.includes("\\")) return `${kind} cannot contain slashes.`;
   if (s === "." || s === "..") return `${kind} cannot be "." or "..".`;
   if (s.startsWith(".")) return `${kind} cannot start with a dot.`;
-  if (ILLEGAL_CHARS_RE.test(s)) return `${kind} cannot contain quotes, colons, or any of < > | ? *.`;
+  if (/[ .]$/.test(s)) return `${kind} cannot end with a space or dot.`;
+  if ((isFolder || kind === "Folder name") && IGNORED_FOLDER_NAMES.has(s.toLowerCase())) {
+    return `${kind} "${s}" is reserved and skipped by sync.`;
+  }
+  if (ILLEGAL_CHARS_RE.test(s)) return `${kind} cannot contain quotes, colons, brackets, or any of < > | ? *.`;
   if (CONTROL_CHARS_RE.test(s)) return `${kind} contains control characters.`;
   if (s.length > MAX_SEGMENT_LENGTH) return `${kind} is too long.`;
   return null;
 }
 
-function validateSegment(seg, kind = "Segment") {
-  return validateSegmentName(seg, kind);
+function validateSegment(seg, kind = "Segment", opts) {
+  return validateSegmentName(seg, kind, opts);
 }
 
 /** Validates a folder path (empty string is allowed unless `allowEmpty: false`). */
-export function validateFolderPath(folder, { allowEmpty = true, existingPaths = null } = {}) {
+export function validateFolderPath(folder, { allowEmpty = true, ignore = null, existingPaths = null, existingFolders = null } = {}) {
   const raw = String(folder ?? "");
   if (!raw) return allowEmpty ? null : "Folder path cannot be empty.";
   if (raw.includes("\\")) return "Folder path cannot contain backslashes.";
   if (raw.startsWith("/") || raw.endsWith("/")) return "Folder path cannot start or end with a slash.";
-  if (raw.length > MAX_PATH_LENGTH - 12) return "Folder path is too long.";
+  if (raw.length > MAX_PATH_LENGTH) return "Folder path is too long.";
   const segs = raw.split("/");
   for (const seg of segs) {
-    const err = validateSegment(seg, "Folder name");
+    const err = validateSegment(seg, "Folder name", { isFolder: true });
     if (err) return err;
   }
   if (existingPaths) {
-    const set = existingPaths instanceof Set ? existingPaths : new Set(existingPaths);
+    const fileByLower = new Map();
+    for (const p of existingPaths) {
+      if (p) fileByLower.set(String(p).toLowerCase(), String(p));
+    }
     let prefix = "";
     for (const seg of segs) {
       prefix = prefix ? `${prefix}/${seg}` : seg;
-      if (set.has(prefix)) return `Cannot use folder "${prefix}" because a file with that name already exists.`;
+      const hit = fileByLower.get(prefix.toLowerCase());
+      if (hit) return `Cannot use folder "${prefix}" because a file with that name already exists.`;
+    }
+  }
+  if (existingFolders) {
+    const ignorePrefix = ignore ? `${ignore}/` : null;
+    const folderByLower = new Map();
+    for (const f of existingFolders) {
+      if (!f) continue;
+      if (ignore && (f === ignore || f.startsWith(ignorePrefix))) continue;
+      folderByLower.set(String(f).toLowerCase(), String(f));
+      for (const anc of parentFolders(f)) {
+        if (ignore && (anc === ignore || anc.startsWith(ignorePrefix))) continue;
+        if (!folderByLower.has(anc.toLowerCase())) folderByLower.set(anc.toLowerCase(), anc);
+      }
+    }
+    const exactHit = folderByLower.get(raw.toLowerCase());
+    if (exactHit) return `A folder named "${exactHit}" already exists.`;
+    let prefix = "";
+    for (let i = 0; i < segs.length - 1; i++) {
+      prefix = prefix ? `${prefix}/${segs[i]}` : segs[i];
+      const hit = folderByLower.get(prefix.toLowerCase());
+      if (hit && hit !== prefix) {
+        return `A folder named "${hit}" already exists (names differ only in case).`;
+      }
     }
   }
   return null;
@@ -118,9 +150,9 @@ export function validateFolderPath(folder, { allowEmpty = true, existingPaths = 
 
 /**
  * Validates a workspace relative file path. Returns an error message string, or null when valid.
- * Checks segment rules, extension allowlist, exact collisions, and file-vs-folder prefix collisions.
+ * Checks segment rules, extension allowlist, case-insensitive collisions, and file-vs-folder prefix collisions.
  */
-export function validatePath(path, { ignore = null, existingPaths = null, exists = null } = {}) {
+export function validatePath(path, { ignore = null, ignoreFolder = null, existingPaths = null, existingFolders = null, exists = null } = {}) {
   const raw = String(path ?? "");
   if (!raw) return "Filename cannot be empty.";
   if (raw.includes("\\")) return "Filename cannot contain backslashes.";
@@ -129,31 +161,65 @@ export function validatePath(path, { ignore = null, existingPaths = null, exists
   const segs = raw.split("/");
   for (let i = 0; i < segs.length; i++) {
     const isLast = i === segs.length - 1;
-    const err = validateSegment(segs[i], isLast ? "Filename" : "Folder name");
+    const err = validateSegment(segs[i], isLast ? "Filename" : "Folder name", { isFolder: !isLast });
     if (err) return err;
   }
   const base = segs[segs.length - 1];
   if (!KNOWN_EXTS.includes(extOf(base))) return `Use one of: ${KNOWN_EXTS.join(", ")}`;
 
-  const existingSet = existingPaths
-    ? (existingPaths instanceof Set ? existingPaths : new Set(existingPaths))
-    : null;
+  const rawLower = raw.toLowerCase();
+  const ignoreFolderPrefix = ignoreFolder ? `${ignoreFolder}/` : null;
+  const isIgnoredFolder = (f) => Boolean(ignoreFolder && (f === ignoreFolder || f.startsWith(ignoreFolderPrefix)));
+  const fileByLower = existingPaths ? new Map() : null;
+  const folderByLower = (existingPaths || existingFolders) ? new Map() : null;
 
-  if (raw !== ignore) {
-    const has = existingSet ? (p) => existingSet.has(p) : exists;
-    if (has?.(raw)) return `A file named "${raw}" already exists.`;
-  }
-
-  if (existingSet) {
-    for (const ancestor of parentFolders(raw)) {
-      if (ancestor !== ignore && existingSet.has(ancestor)) {
-        return `Cannot place a file inside "${ancestor}" because a file with that name already exists.`;
+  if (existingPaths) {
+    for (const p of existingPaths) {
+      if (!p || p === ignore) continue;
+      const s = String(p);
+      fileByLower.set(s.toLowerCase(), s);
+      for (const anc of parentFolders(s)) {
+        if (isIgnoredFolder(anc)) continue;
+        const al = anc.toLowerCase();
+        if (!folderByLower.has(al)) folderByLower.set(al, anc);
       }
     }
-    const asFolderPrefix = `${raw}/`;
-    for (const p of existingSet) {
-      if (p !== ignore && p.startsWith(asFolderPrefix)) {
-        return `Cannot name a file "${raw}" because a folder with that name already exists.`;
+  }
+  if (existingFolders) {
+    for (const f of existingFolders) {
+      if (!f || isIgnoredFolder(String(f))) continue;
+      const s = String(f);
+      const sl = s.toLowerCase();
+      if (!folderByLower.has(sl)) folderByLower.set(sl, s);
+      for (const anc of parentFolders(s)) {
+        if (isIgnoredFolder(anc)) continue;
+        const al = anc.toLowerCase();
+        if (!folderByLower.has(al)) folderByLower.set(al, anc);
+      }
+    }
+  }
+
+  if (fileByLower) {
+    const fileHit = fileByLower.get(rawLower);
+    if (fileHit) return `A file named "${fileHit}" already exists.`;
+    for (const ancestor of parentFolders(raw)) {
+      const ancFile = fileByLower.get(ancestor.toLowerCase());
+      if (ancFile) {
+        return `Cannot place a file inside "${ancFile}" because a file with that name already exists.`;
+      }
+    }
+  } else if (raw !== ignore && exists?.(raw)) {
+    return `A file named "${raw}" already exists.`;
+  }
+
+  if (folderByLower) {
+    if (folderByLower.has(rawLower)) {
+      return `Cannot name a file "${raw}" because a folder with that name already exists.`;
+    }
+    for (const ancestor of parentFolders(raw)) {
+      const existingFolder = folderByLower.get(ancestor.toLowerCase());
+      if (existingFolder && existingFolder !== ancestor) {
+        return `A folder named "${existingFolder}" already exists (names differ only in case).`;
       }
     }
   }

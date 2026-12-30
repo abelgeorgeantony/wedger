@@ -1,0 +1,243 @@
+<!-- Compact New file modal dialog. Controller: dialogs/new-file.js -->
+<style>
+  .nf__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .3rem .6rem;
+  }
+  .nf__head .dialog__title { flex: none; margin: 0; }
+  .nf__preview {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .2rem .45rem;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .nf__icon-slot {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+  }
+  .nf__chip {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+    max-width: 100%;
+    padding: .14rem .48rem;
+    border-radius: var(--radius-xs);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text);
+  }
+  .nf__chip.is-placeholder { color: var(--text-muted); }
+  .nf__chip .file-icon,
+  .nf__chip .icon {
+    width: .92rem;
+    height: .92rem;
+    vertical-align: 0;
+    opacity: .85;
+  }
+  .nf__path {
+    font-family: var(--font-raw);
+    font-size: .82rem;
+    line-height: 1.35;
+    color: inherit;
+    overflow-wrap: anywhere;
+  }
+  .nf__note {
+    font-family: var(--font-read);
+    font-size: .76rem;
+    color: var(--text-muted);
+  }
+
+  .nf__seg { width: 100%; }
+  .nf__seg .seg__btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: .4rem;
+    flex: 1 1 0;
+    text-align: center;
+    padding: .34rem .6rem;
+  }
+  .nf__seg .seg__btn .file-icon,
+  .nf__seg .seg__btn .icon {
+    width: .95rem;
+    height: .95rem;
+    vertical-align: 0;
+    opacity: .78;
+  }
+  .nf__seg .seg__btn[aria-pressed="true"] .file-icon,
+  .nf__seg .seg__btn[aria-pressed="true"] .icon { opacity: 1; }
+
+  .nf__folder-row {
+    display: flex;
+    align-items: stretch;
+    gap: .45rem;
+  }
+  .nf__folder-row .select { flex: 1 1 auto; min-width: 0; }
+  .nf__new-folder-btn {
+    flex: none;
+    padding: .45rem .72rem;
+    font-size: .88rem;
+  }
+  .nf__new-folder-btn .icon { width: 1em; height: 1em; }
+  .nf__new-folder-btn[aria-expanded="true"] {
+    background: var(--selected);
+    border-color: var(--text);
+  }
+
+  .nf__new-folder {
+    display: flex;
+    flex-direction: column;
+    gap: .35rem;
+    margin-top: .15rem;
+    padding: .5rem .55rem;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+  .nf__new-folder[hidden] { display: none; }
+  .nf__new-folder-row {
+    display: flex;
+    align-items: stretch;
+    flex-wrap: wrap;
+    gap: .4rem;
+  }
+  .nf__new-folder-row .nf__input-box { flex: 1 1 11rem; }
+  .nf__new-folder-actions {
+    display: inline-flex;
+    align-items: stretch;
+    gap: .3rem;
+    flex: none;
+  }
+
+  .nf__input-box {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-width: 0;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    font-family: var(--font-ui);
+    cursor: text;
+    transition: border-color .12s;
+  }
+  .nf__input-box:hover { border-color: var(--text-faint); }
+  .nf__input-box:focus-within {
+    outline: 2px solid var(--text);
+    outline-offset: -1px;
+    border-color: var(--text);
+  }
+  .nf__input-box.is-invalid {
+    border-color: var(--danger);
+    background: var(--danger-soft);
+  }
+  .nf__input-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    padding-left: .6rem;
+    color: var(--text-faint);
+    pointer-events: none;
+  }
+  .nf__input-icon .file-icon,
+  .nf__input-icon .icon {
+    width: .95rem;
+    height: .95rem;
+    vertical-align: 0;
+  }
+  .nf__prefix {
+    flex: 0 1 auto;
+    max-width: 55%;
+    padding: .45rem 0 .45rem .4rem;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    user-select: none;
+  }
+  .nf__prefix[hidden] { display: none; }
+  .nf__input {
+    flex: 1 1 5rem;
+    min-width: 0;
+    width: 100%;
+    padding: .45rem .65rem .45rem .4rem;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    outline: none;
+  }
+  .nf__input:focus,
+  .nf__input:focus-visible { outline: none; }
+  .nf__prefix:not([hidden]) + .nf__input { padding-left: 0; }
+</style>
+
+<form data-slot="form" novalidate autocomplete="off">
+  <div class="dialog__body">
+    <header class="nf__head">
+      <h2 class="dialog__title">New file</h2>
+      <div class="nf__preview" data-slot="preview" aria-live="polite">
+        <span class="nf__chip is-placeholder" data-slot="preview-chip">
+          <span class="nf__icon-slot" data-slot="preview-icon" aria-hidden="true"></span>
+          <code class="nf__path" data-slot="preview-path">untitled.journal</code>
+        </span>
+        <span class="nf__note" data-slot="preview-note" hidden></span>
+      </div>
+    </header>
+
+    <fieldset class="field">
+      <legend class="field__label">Type</legend>
+      <div class="seg nf__seg" role="group" aria-label="File type" data-slot="type">
+        <button class="seg__btn" type="button" data-ext=".journal" aria-pressed="true"><span class="nf__icon-slot" data-slot="type-icon" aria-hidden="true"></span><span>Journal</span></button>
+        <button class="seg__btn" type="button" data-ext=".timeclock" aria-pressed="false"><span class="nf__icon-slot" data-slot="type-icon" aria-hidden="true"></span><span>Timeclock</span></button>
+        <button class="seg__btn" type="button" data-ext=".timedot" aria-pressed="false"><span class="nf__icon-slot" data-slot="type-icon" aria-hidden="true"></span><span>Timedot</span></button>
+      </div>
+    </fieldset>
+
+    <div class="field">
+      <label class="field__label" for="nf-folder">Folder</label>
+      <div class="nf__folder-row">
+        <select class="select" id="nf-folder" name="folder"></select>
+        <button class="btn nf__new-folder-btn" type="button" data-act="toggle-new-folder" aria-expanded="false" aria-controls="nf-new-folder-panel">
+          <span class="icon icon--new-folder" aria-hidden="true"></span>
+          <span>New folder</span>
+        </button>
+      </div>
+      <div class="nf__new-folder" id="nf-new-folder-panel" data-slot="new-folder-panel" hidden>
+        <div class="nf__new-folder-row">
+          <div class="nf__input-box" data-slot="folder-box">
+            <span class="nf__input-icon" aria-hidden="true"><span class="icon icon--folder"></span></span>
+            <span class="nf__prefix" data-slot="folder-prefix" hidden></span>
+            <input class="nf__input" id="nf-new-folder-name" name="newFolder" type="text" placeholder="Folder name" aria-label="New folder name" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+          </div>
+          <div class="nf__new-folder-actions">
+            <button class="btn btn--small" type="button" data-act="create-folder">Add</button>
+            <button class="btn btn--ghost btn--small" type="button" data-act="cancel-folder">Cancel</button>
+          </div>
+        </div>
+        <p class="field__error" id="nf-folder-error" data-slot="folder-error" role="alert" hidden></p>
+      </div>
+    </div>
+
+    <div class="field">
+      <label class="field__label" for="nf-name">File name</label>
+      <div class="nf__input-box" data-slot="name-box">
+        <span class="nf__input-icon" data-slot="name-icon" aria-hidden="true"></span>
+        <span class="nf__prefix" data-slot="name-prefix" hidden></span>
+        <input class="nf__input" id="nf-name" name="name" type="text" placeholder="untitled.journal" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+      </div>
+      <p class="field__error" id="nf-error" data-slot="error" role="alert" hidden></p>
+    </div>
+  </div>
+
+  <div class="dialog__actions">
+    <button class="btn" type="button" data-act="cancel">Cancel</button>
+    <button class="btn btn--primary" type="submit" data-slot="submit">Create</button>
+  </div>
+</form>

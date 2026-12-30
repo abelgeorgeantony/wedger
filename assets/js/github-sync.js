@@ -6,13 +6,15 @@
 // and classic `repo` PATs, exact Git blob SHA-1 diffing, atomic multi-file commits,
 // unborn/empty repository bootstrapping, subfolder scoping, and two-way conflict detection.
 
+import {
+  MAX_PATH_LENGTH,
+  validatePath,
+  validateSegmentName,
+} from "./shell/paths.js";
+
 const API_BASE = "https://api.github.com";
 const API_VERSION = "2022-11-28";
-const SYNCED_EXTENSIONS = [".journal", ".hledger", ".prices", ".timeclock", ".timedot", ".csv", ".rules"];
 const SESSION_KEY = "wedger_github_session";
-const MAX_REMOTE_PATH_LENGTH = 200;
-const MAX_REMOTE_SEGMENT_LENGTH = 100;
-const SKIPPED_REMOTE_DIRS = new Set(["node_modules", "__pycache__"]);
 
 function storageGet(storage, key) {
   try { return storage?.getItem(key) ?? null; } catch { return null; }
@@ -141,24 +143,8 @@ export function toRepoPath(filename, folder = "") {
   return folder ? `${folder}/${filename}` : filename;
 }
 
-function isSyncedFilename(name) {
-  const lower = String(name ?? "").toLowerCase();
-  return SYNCED_EXTENSIONS.some((ext) => lower.endsWith(ext));
-}
-
 function isSyncedRemotePath(relPath) {
-  const p = String(relPath ?? "");
-  if (!p || p.length > MAX_REMOTE_PATH_LENGTH || p.includes("\\") || p.startsWith("/") || p.endsWith("/")) return false;
-  if (!isSyncedFilename(p)) return false;
-  const segs = p.split("/");
-  for (let i = 0; i < segs.length; i++) {
-    const seg = segs[i];
-    if (!seg || seg === "." || seg === ".." || seg.startsWith(".")) return false;
-    if (i < segs.length - 1 && SKIPPED_REMOTE_DIRS.has(seg)) return false;
-    if (seg.length > MAX_REMOTE_SEGMENT_LENGTH) return false;
-    if (/['":<>|?*\x00-\x1f\x7f]/.test(seg)) return false;
-  }
-  return true;
+  return validatePath(relPath) === null;
 }
 
 function encodePathSegments(path) {
@@ -684,10 +670,9 @@ export const GitHubSync = {
       if (res.data?.truncated) hitCap = true;
       for (const entry of res.data?.tree || []) {
         const seg = String(entry.path ?? "");
-        if (!seg || seg.startsWith(".") || SKIPPED_REMOTE_DIRS.has(seg)) continue;
         const rel = prefix ? `${prefix}/${seg}` : seg;
         if (entry.type === "tree") {
-          if (rel.length <= MAX_REMOTE_PATH_LENGTH - 4 && !/['":<>|?*\x00-\x1f\x7f]/.test(seg)) {
+          if (rel.length <= MAX_PATH_LENGTH - 4 && validateSegmentName(seg, "Folder name", { isFolder: true }) === null) {
             queue.push({ sha: entry.sha, prefix: rel });
           }
         } else {

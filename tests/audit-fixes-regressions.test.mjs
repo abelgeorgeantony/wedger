@@ -20,7 +20,6 @@ import { parseTimeclock, splitAtMidnight, editSession } from "../assets/js/shell
 import { parseTimedot, dotsFor, addDay, editPosting, analyzeTimedotLine } from "../assets/js/shell/timedot.js";
 import { planTimeImport } from "../assets/js/shell/time-import.js";
 import { peekCsv, suggestRules } from "../assets/special/import-file.js";
-import { resolveTemplate } from "../assets/js/shell/templates.js";
 import { buildModel, modelToSearchText } from "../assets/js/shell/report-model.js";
 import { sanitizeSvg } from "../assets/js/shell/report-view.js";
 import * as A from "../assets/js/shell/activity-model.js";
@@ -219,13 +218,6 @@ test("peekCsv handles mid-cell quotes and bare CR; suggestRules avoids duplicate
   const fields = fieldsLine.slice(7).split(",").map((s) => s.trim()).filter(Boolean);
   assert.equal(new Set(fields).size, fields.length, "no duplicate field names");
   assert.doesNotMatch(rules, /^currency /m, "omits default currency when currency column is mapped");
-});
-
-test("resolveTemplate uses defaultCommodity when set and keeps ₹ when empty", () => {
-  const tpl = { content: "commodity ₹1000.00\n{{year}}-01-01 Open\n    a  ₹0.00\n" };
-  assert.match(resolveTemplate(tpl, 2026, ""), /₹1000\.00/);
-  assert.match(resolveTemplate(tpl, 2026, "$"), /\$1000\.00/);
-  assert.match(resolveTemplate(tpl, 2026, "USD"), /USD 1000\.00/);
 });
 
 test("makeZip creates a valid PKZIP archive with UTF-8 flag", () => {

@@ -21,9 +21,8 @@ export function mount({ root, params, close }) {
   slot("title").textContent = edit ? "Edit day" : "Add day";
   slot("submit").textContent = edit ? "Save changes" : "Add day";
   slot("then-row").hidden = edit;
-  slot("subtitle").textContent = edit
-    ? `Changes the heading line only. ${(day.postings?.length ?? 0) === 1 ? "Its 1 entry stays" : `Its ${(day.postings?.length ?? 0)} entries stay`} with it.`
-    : "Adds a day heading to the file, in date order. You can add entries to it afterwards.";
+  const count = day?.postings?.length ?? 0;
+  slot("subtitle").textContent = edit ? `${count} ${count === 1 ? "entry" : "entries"}` : "";
   f.date.value = edit ? (day.date ?? "") : date;
   f.description.value = edit ? day.description : "";
 

@@ -1,7 +1,7 @@
 /* editor-service.js — tabs + view lifecycle.
  *
  * open(uri) is the ONE code path for everything: welcome page, settings,
- * create-file wizard, journals... It resolves a renderer through the
+ * import-file wizard, journals... It resolves a renderer through the
  * registry, mounts it into a panel and shows a tab for it.
  *
  * A renderer is { mount(view, ctx) -> { dispose?, save?, onShow?, onHide? } }.

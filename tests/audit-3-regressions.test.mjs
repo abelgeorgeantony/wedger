@@ -25,7 +25,6 @@ const env = await load();
 after(disposeAll);
 const skip = env ? false : "jsdom is not installed (npm install)";
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const templates = JSON.parse(readFileSync(new URL("../assets/special/templates.json", import.meta.url), "utf8"));
 
 /* ------------------------------------------------------------------ #01 */
 test("#01: TimeSession exposes live isDirty during autoSave debounce and flips tab dirty on QuotaExceededError", () => {
@@ -223,7 +222,7 @@ test("#06: indented include postings are ignored and colon-glued words are not h
 });
 
 /* ------------------------------------------------------------------ #07 */
-test("#07: collectIncludeGraph tracks implicit .csv.rules companions and create-file supports .rules", { skip }, async () => {
+test("#07: collectIncludeGraph tracks implicit .csv.rules companions and New file supports typed .rules extension", { skip }, async () => {
   const storeMissingRules = new Map([
     ["main.journal", "include bank.csv\n"],
     ["bank.csv", "date,desc,amount\n2026-03-01,Coffee,5\n"],
@@ -241,19 +240,23 @@ test("#07: collectIncludeGraph tracks implicit .csv.rules companions and create-
   assert.deepEqual([...g2.resolved].sort(), ["bank.csv", "bank.csv.rules", "common.rules"]);
   assert.equal(g2.missing.length, 0);
 
-  // create-file supports .rules type & typing bank.csv.rules
-  const m = await mountSpecial("create-file", { assetsJson: { "special/templates.json": templates } });
-  const extOpts = [...m.form.elements.ext.options].map((o) => o.value);
-  assert.ok(extOpts.includes(".rules"), "create-file type dropdown includes .rules");
-  m.form.elements.ext.value = ".rules";
-  m.form.elements.ext.dispatchEvent(new window.Event("change", { bubbles: true }));
-  const tplNames = [...m.root.querySelectorAll(".template-card__name")].map((e) => e.textContent);
-  assert.ok(tplNames.includes("Blank") && tplNames.includes("Bank CSV rules"));
-  m.form.elements.name.value = "bank.csv.rules";
-  m.form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  // New file modal respects power-user typed .rules extension verbatim (e.g. bank.csv.rules)
+  const { raw } = fakeHost({});
+  const root = document.createElement("div");
+  root.innerHTML = read("dialogs/new-file.html");
+  document.body.replaceChildren(root);
+  const { mount } = await import("../assets/dialogs/new-file.js");
+  let closed = null;
+  mount({ root, params: { host: raw }, close: (v) => { closed = v; } });
+  const form = root.querySelector('[data-slot="form"]');
+  form.elements.name.value = "bank.csv.rules";
+  form.elements.name.dispatchEvent(new window.Event("input", { bubbles: true }));
+  assert.equal(root.querySelector('[data-slot="preview-path"]').textContent, "bank.csv.rules");
+  form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
   await wait(15);
-  assert.equal(m.raw.files.creates.length, 1);
-  assert.equal(m.raw.files.creates[0][0], "bank.csv.rules");
+  assert.equal(raw.files.creates.length, 1);
+  assert.deepEqual(raw.files.creates[0], ["bank.csv.rules", ""]);
+  assert.equal(closed, "bank.csv.rules");
 });
 
 /* ------------------------------------------------------------------ #08 */

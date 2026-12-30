@@ -38,6 +38,7 @@ export function initSidebar({ host, editors }) {
   let collapsedKey = "";
   let collapsedFolders = new Set();
   let selectedFolder = "";       // "" = workspace root; non-empty = last focused folder in the sidebar
+  let lastActiveUri = null;      // tracks tab changes so switching files syncs selectedFolder without overriding folder clicks
   // Inline input state:
   //   { kind: "new-folder", parent: string }
   //   | { kind: "rename-file", path: string }
@@ -163,13 +164,18 @@ export function initSidebar({ host, editors }) {
         if (segErr) return segErr;
         return host.files.validateName(joinPath(parent, base), { ignore: spec.path });
       }
-      const segErr = validateSegmentName(trimmed, "Folder name");
+      const segErr = validateSegmentName(trimmed, "Folder name", { isFolder: true });
       if (segErr) return segErr;
       const target = joinPath(parent, trimmed);
       if (spec.kind === "rename-folder" && target === spec.path) return null;
-      if (host.files.folderExists?.(target)) return `A folder named "${trimmed}" already exists here.`;
       const existingPaths = host.files.list().map((f) => f.name);
-      return validateFolderPath(target, { allowEmpty: false, existingPaths });
+      const existingFolders = host.files.folders?.() ?? [];
+      return validateFolderPath(target, {
+        allowEmpty: false,
+        ignore: spec.kind === "rename-folder" ? spec.path : null,
+        existingPaths,
+        existingFolders,
+      });
     };
 
     const showErr = (msg) => {
@@ -371,7 +377,7 @@ export function initSidebar({ host, editors }) {
         h("button", {
           class: "icon-btn sidebar__folder-quick", type: "button",
           title: `New file in ${node.name}/`, "aria-label": `New file in ${node.path}`,
-          onclick: (e) => { e.stopPropagation(); host.open("wedger:create-file", { params: { folder: node.path } }); hideOnMobile(); },
+          onclick: (e) => { e.stopPropagation(); host.actions.newFile({ folder: node.path }); hideOnMobile(); },
         }, icon("new-file")),
         h("button", {
           class: "icon-btn sidebar__folder-quick", type: "button",
@@ -456,7 +462,7 @@ export function initSidebar({ host, editors }) {
 
   function openFolderMenu(folderPath, anchor) {
     host.dialogs.menu(anchor, [
-      { label: "New file…", onSelect: () => { host.open("wedger:create-file", { params: { folder: folderPath } }); hideOnMobile(); } },
+      { label: "New file…", onSelect: () => { host.actions.newFile({ folder: folderPath }); hideOnMobile(); } },
       { label: "New subfolder…", onSelect: () => startNewFolder(folderPath) },
       { separator: true },
       { label: "Rename", onSelect: () => startInlineRename("rename-folder", folderPath) },
@@ -506,14 +512,24 @@ export function initSidebar({ host, editors }) {
         rows.push(node.type === "folder" ? folderItem(node, 0) : fileItem(node, 0));
       }
     } else if (!rows.length && !status) {
-      rows.push(h("li", { class: "sidebar__files-empty" }, "No files yet. Create a file, or import one (a journal, time log or bank CSV)."));
+      rows.push(h("li", { class: "sidebar__files-empty" }, "No files yet."));
     }
     list.replaceChildren(...[status, ...rows].filter(Boolean));
     markActive();
   }
 
   function markActive() {
-    const uri = editors.active?.uri;
+    const uri = editors.active?.uri ?? null;
+    if (uri !== lastActiveUri) {
+      lastActiveUri = uri;
+      if (uri) {
+        const parsed = parseUri(uri);
+        selectedFolder = parsed.scheme === "file" ? dirname(parsed.path) : "";
+      } else {
+        selectedFolder = "";
+      }
+      paintSelectedFolder();
+    }
     // Auto-expand ancestor folders if the active file is nested inside a collapsed folder.
     if (uri) {
       const parsed = parseUri(uri);
@@ -551,9 +567,9 @@ export function initSidebar({ host, editors }) {
     toggleFiles();
   });
 
-  // New file creates inside the selected folder (if any), or at root.
+  // New file creates inside the selected folder (if any), active file's folder, or root.
   newFileBtn?.addEventListener("click", () => {
-    host.open("wedger:create-file", selectedFolder ? { params: { folder: selectedFolder } } : undefined);
+    host.actions.newFile();
     hideOnMobile();
   });
   newFolderBtn?.addEventListener("click", () => startNewFolder(selectedFolder));
@@ -581,7 +597,7 @@ export function initSidebar({ host, editors }) {
     selectedFolder = "";
     paintSelectedFolder();
     host.dialogs.menu({ x: e.clientX, y: e.clientY }, [
-      { label: "New file…", onSelect: () => { host.open("wedger:create-file"); hideOnMobile(); } },
+      { label: "New file…", onSelect: () => { host.actions.newFile({ folder: "" }); hideOnMobile(); } },
       { label: "New folder…", onSelect: () => startNewFolder("") },
     ]);
   });
@@ -718,6 +734,20 @@ export function initSidebar({ host, editors }) {
   host.sync.on("changed", () => { repaintIfNeeded(); renderFooter(); });
   host.auth.on("changed", () => { lastKey = ""; selectedFolder = ""; inlineEdit = null; deferredRepaint = false; repaintIfNeeded(); renderFooter(); });
   editors.on("activechange", markActive);
+  host.bindSidebar?.({
+    getSelectedFolder: () => selectedFolder,
+    expandFolder: (folder) => {
+      if (!folder) return;
+      let changed = false;
+      for (const anc of [...parentFolders(folder), folder]) {
+        if (collapsedFolders.delete(anc)) changed = true;
+      }
+      if (changed) {
+        saveCollapsed();
+        renderList();
+      }
+    },
+  });
   lastKey = keyOf();
   renderList();
   renderFooter();

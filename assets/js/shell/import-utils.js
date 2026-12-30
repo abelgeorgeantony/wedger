@@ -1,6 +1,13 @@
 /* import-utils.js — filename & relative path normalization for file, folder, and .zip imports. Pure. */
 import { extOf } from "./core.js";
-import { MAX_SEGMENT_LENGTH, MAX_PATH_LENGTH, SANITIZE_SEGMENT_RE, suffixedPath, validatePath } from "./paths.js";
+import {
+  IGNORED_FOLDER_NAMES,
+  MAX_SEGMENT_LENGTH,
+  MAX_PATH_LENGTH,
+  SANITIZE_SEGMENT_RE,
+  suffixedPath,
+  validatePath,
+} from "./paths.js";
 
 export const NATIVE_IMPORT_EXTS = [".journal", ".hledger", ".prices", ".timeclock", ".timedot", ".csv", ".rules"];
 export const JOURNAL_ALIAS_EXTS = [".ledger", ".j", ".txt"];
@@ -71,13 +78,16 @@ export function normalizeImportPath(rawPath) {
 
   const dirSegs = [];
   for (let i = 0; i < rawSegs.length - 1; i++) {
-    const seg = rawSegs[i]
-      .trim()
+    const rawSeg = rawSegs[i].trim();
+    if (IGNORED_FOLDER_NAMES.has(rawSeg.toLowerCase())) return null;
+    const seg = rawSeg
       .replace(/^\.+/, "")
       .replace(SANITIZE_SEGMENT_RE, "_")
-      .trim();
+      .trim()
+      .replace(/[ .]+$/, "");
     if (!seg || seg === "." || seg === "..") continue;
-    dirSegs.push(seg.slice(0, MAX_SEGMENT_LENGTH));
+    if (IGNORED_FOLDER_NAMES.has(seg.toLowerCase())) return null;
+    dirSegs.push(seg.slice(0, MAX_SEGMENT_LENGTH).replace(/[ .]+$/, "") || "folder");
   }
 
   let dirPrefix = dirSegs.join("/");
@@ -134,13 +144,13 @@ export function uniqueImportName(name, isTaken) {
  * Validates every target path in a batch import or ZIP restore BEFORE mutating any workspace file.
  * Simulates sequential writes so intra-batch and workspace file-vs-folder prefix collisions fail up front.
  */
-export function preflightBatchPaths(items, existingPaths = []) {
+export function preflightBatchPaths(items, existingPaths = [], existingFolders = []) {
   const simulated = new Set(existingPaths);
   const errors = [];
   for (const item of items ?? []) {
     const name = item?.name;
     const overwrite = !!item?.overwrite;
-    const err = validatePath(name, { ignore: overwrite ? name : null, existingPaths: simulated });
+    const err = validatePath(name, { ignore: overwrite ? name : null, existingPaths: simulated, existingFolders });
     if (err) errors.push({ name, error: err });
     else simulated.add(name);
   }

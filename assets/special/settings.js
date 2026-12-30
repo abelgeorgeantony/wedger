@@ -153,7 +153,7 @@ export function mount({ root, host }) {
       warnEl.hidden = !show;
       if (show) {
         const pct = Math.min(100, Math.round((used / TYPICAL_QUOTA_BYTES) * 100));
-        warnEl.textContent = `Browser storage is around ${pct}% full (${formatBytes(used)} used). Download a .zip backup or remove large CSV files to avoid save errors.`;
+        warnEl.textContent = `Storage ${pct}% full (${formatBytes(used)}). Back up or remove large files.`;
       }
     }
   }

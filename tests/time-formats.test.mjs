@@ -6,14 +6,12 @@ import {
   addDaysIso, weekStartIso, weekdayOf, daysFromIso, formatDateLabel, formatMonthLabel, matchesText,
 } from "../assets/js/shell/time-format.js";
 import { planTimeImport } from "../assets/js/shell/time-import.js";
-import { templatesFor, resolveTemplate, previewOf } from "../assets/js/shell/templates.js";
 import { parseTimeclock } from "../assets/js/shell/timeclock.js";
 import { parseTimedot } from "../assets/js/shell/timedot.js";
 import { analyzeTimeclockLine } from "../assets/js/shell/timeclock.js";
 import { analyzeTimedotLine } from "../assets/js/shell/timedot.js";
 
 const json = (p) => JSON.parse(readFileSync(new URL(p, import.meta.url), "utf8"));
-const templates = json("../assets/special/templates.json");
 const manifest = json("../assets/special/manifest.json");
 
 /* ----------------------------------------------------------------- helpers */
@@ -99,38 +97,6 @@ test("line analysis is the single description of each format (used by parser and
   assert.equal(analyzeTimedotLine("w  ccc ; k", { seenDate: true }).parsed.kind, "letters");
 });
 
-/* --------------------------------------------------------------- templates */
-test("templates: each extension is only offered its own templates", () => {
-  const ids = (ext) => templatesFor(templates, ext).map((t) => t.id);
-  assert.deepEqual(ids(".timeclock"), ["blank"]);
-  assert.deepEqual(ids(".timedot"), ["blank"]);
-  assert.deepEqual(ids(".csv"), ["blank"]);
-  assert.ok(ids(".journal").includes("blank") && ids(".journal").includes("personal") && ids(".journal").includes("budget"));
-});
-
-test("every time template makes a valid file with no fabricated records", () => {
-  const clockTpls = templatesFor(templates, ".timeclock");
-  const dotTpls = templatesFor(templates, ".timedot");
-  assert.ok(clockTpls.length > 0, "at least one .timeclock template exists");
-  assert.ok(dotTpls.length > 0, "at least one .timedot template exists");
-  for (const t of clockTpls) {
-    const text = resolveTemplate(t, 2026);
-    assert.ok(!text.includes("{{year}}"), t.id);
-    assert.ok(t.name && t.description && previewOf(t, 2026).length > 0, t.id);
-    const m = parseTimeclock(text);
-    assert.equal(m.counts.error + m.counts.warning, 0, t.id);
-    assert.equal(m.events.length, 0, `${t.id} must not contain records`);
-  }
-  for (const t of dotTpls) {
-    const text = resolveTemplate(t, 2026);
-    assert.ok(!text.includes("{{year}}"), t.id);
-    assert.ok(t.name && t.description && previewOf(t, 2026).length > 0, t.id);
-    const m = parseTimedot(text);
-    assert.equal(m.counts.error + m.counts.warning, 0, t.id);
-    assert.equal(m.postings.length, 0, `${t.id} must not contain records`);
-  }
-});
-
 /* ----------------------------------------------------------------- routing */
 test("the manifest routes .timeclock and .timedot to their own viewers, above the journal fallback", async () => {
   const { registry } = await import("../assets/js/shell/registry.js");
@@ -142,6 +108,7 @@ test("the manifest routes .timeclock and .timedot to their own viewers, above th
   assert.equal(pick("file:a.journal").viewType, "wedger.journalViewer");
   assert.equal(pick("file:a.csv").viewType, "wedger.journalViewer");
   assert.equal(pick("wedger:settings").viewType, "wedger.settings");
+  assert.equal(pick("wedger:create-file"), null, "retired wedger:create-file resolves to null so restoreTabs drops it cleanly");
   for (const vt of ["wedger.timeclockViewer", "wedger.timedotViewer"]) {
     const c = registry.byViewType(vt);
     assert.equal(c.renderer, "special");

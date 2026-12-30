@@ -177,7 +177,6 @@ export function paintSelection({ bar, root, selection, shown, noun, ready = true
   const all = q(bar, "[data-act=select-visible]");
   all.disabled = busy || !ready || canSelect === 0;
   all.textContent = canSelect ? `Select all visible (${canSelect})` : "Select all visible";
-  all.title = `Selects only the ${noun.many} the list shows right now`;
   const clear = q(bar, "[data-act=clear-selection]");
   clear.disabled = busy || total === 0;
   clear.textContent = total ? `Clear selection (${total})` : "Clear selection";

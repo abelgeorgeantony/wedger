@@ -190,12 +190,20 @@ class Files extends Emitter {
     return !!clean && this.folders().includes(clean);
   }
 
+  /** Case-insensitive file existence check (for generating non-colliding copies/imports). */
+  existsCaseInsensitive(name) {
+    const lower = String(name ?? "").toLowerCase();
+    for (const k of this.#items.keys()) {
+      if (k.toLowerCase() === lower) return true;
+    }
+    return false;
+  }
+
   /** Creates an empty folder (persisted locally until populated or deleted). */
   createFolder(folder) {
     const clean = normalizeFolderPath(folder);
-    const err = validateFolderPath(clean, { allowEmpty: false, existingPaths: this.#items.keys() });
+    const err = validateFolderPath(clean, { allowEmpty: false, existingPaths: this.#items.keys(), existingFolders: this.folders() });
     if (err) throw new Error(err);
-    if (this.folderExists(clean)) throw new Error(`A folder named "${clean}" already exists.`);
     this.#folders.add(clean);
     this.#persistFolders();
     try { localStorage.setItem("wedger_seen_user", "1"); } catch { /* ignore */ }
@@ -271,12 +279,17 @@ class Files extends Emitter {
     return normalizePath(raw, fallbackExt);
   }
   /** Returns an error message, or null when the relative file path is acceptable. */
-  validateName(name, { ignore = null } = {}) {
-    return validatePath(name, { ignore, existingPaths: this.#items.keys() });
+  validateName(name, { ignore = null, ignoreFolder = null } = {}) {
+    return validatePath(name, { ignore, ignoreFolder, existingPaths: this.#items.keys(), existingFolders: this.folders() });
   }
   /** Returns an error message, or null when the folder path is acceptable. */
-  validateFolder(folder, { allowEmpty = true } = {}) {
-    return validateFolderPath(folder, { allowEmpty, existingPaths: this.#items.keys() });
+  validateFolder(folder, { allowEmpty = true, ignore = null, checkCollision = false } = {}) {
+    return validateFolderPath(folder, {
+      allowEmpty,
+      ignore,
+      existingPaths: this.#items.keys(),
+      existingFolders: checkCollision ? this.folders() : null,
+    });
   }
 
   #persist(name, content, forcedTime = null, meta = null) {
@@ -303,10 +316,10 @@ class Files extends Emitter {
     f.content = content; f.modified = now;
     this.emit("changed", { kind: "write", name });
   }
-  rename(oldName, newName) {
+  rename(oldName, newName, { preserveEmptyParent = true, ignoreFolder = null } = {}) {
     const f = this.#items.get(oldName);
     if (!f) throw new Error(`"${oldName}" was not found.`);
-    const err = this.validateName(newName, { ignore: oldName });
+    const err = this.validateName(newName, { ignore: oldName, ignoreFolder });
     if (err) throw new Error(err);
     if (newName === oldName) return;
     const prevMeta = StorageManager.getLocalFileMetadata(oldName);
@@ -322,19 +335,33 @@ class Files extends Emitter {
     StorageManager.deleteLocalFile(oldName);
     this.#items.delete(oldName);
     this.#items.set(newName, { ...f, name: newName, modified: Date.parse(keepTime) || f.modified, remoteId, remoteSha });
+    if (preserveEmptyParent) {
+      const oldDir = dirname(oldName);
+      if (oldDir && dirname(newName) !== oldDir && !this.inFolder(oldDir).length && !this.#folders.has(oldDir)) {
+        this.#folders.add(oldDir);
+        this.#persistFolders();
+      }
+    }
     this.emit("changed", { kind: "rename", name: newName, oldName, remoteId, remoteSha });
   }
-  remove(name) {
+  remove(name, { preserveEmptyParent = true } = {}) {
     const f = this.#items.get(name);
     if (!f) return;
     StorageManager.deleteLocalFile(name);
     this.#items.delete(name);
+    if (preserveEmptyParent) {
+      const dir = dirname(name);
+      if (dir && !this.inFolder(dir).length && !this.#folders.has(dir)) {
+        this.#folders.add(dir);
+        this.#persistFolders();
+      }
+    }
     this.emit("changed", { kind: "remove", name, remoteId: f.remoteId, remoteSha: f.remoteSha });
   }
   duplicate(name) {
     const f = this.#items.get(name);
     if (!f) throw new Error(`"${name}" was not found.`);
-    const copy = suffixedPath(name, "-copy", (c) => this.#items.has(c));
+    const copy = suffixedPath(name, "-copy", (c) => this.existsCaseInsensitive(c) || this.validateName(c) != null);
     return this.create(copy, f.content);
   }
 
@@ -675,7 +702,7 @@ class Auth extends Emitter {
       ...staged.map((s) => h("li", {}, `${kindTag[s.kind] ?? "•"} ${s.kind === "rename" ? `${s.from} → ${s.name}` : s.name}`)));
     const msgInput = h("input", {
       class: "input", type: "text", autocomplete: "off",
-      placeholder: "Optional commit message (auto-generated if blank)",
+      placeholder: "Commit message (optional)",
       style: "width:100%;font-size:.88rem;",
     });
     const errEl = h("div", { class: "banner banner--error", role: "alert", hidden: true, style: "margin-top:.7rem;" });
@@ -759,7 +786,9 @@ class Auth extends Emitter {
       const g = guestMap.get(name);
       if (!g) continue;
       try {
-        const target = files.exists(name) ? suffixedPath(name, "-guest", (c) => files.exists(c)) : name;
+        const target = files.existsCaseInsensitive(name)
+          ? suffixedPath(name, "-guest", (c) => files.existsCaseInsensitive(c))
+          : name;
         files.create(target, g.content);                // stages the file for the next GitHub commit
         StorageManager.deleteGuestFile(name);           // only removed after the copy is saved
         done.push(target);
@@ -1363,7 +1392,7 @@ class Sync extends Emitter {
       }
 
       // Standard edit conflict -> save GitHub version as `<dir>/<name>-github.<ext>` locally WITHOUT pushing immediately!
-      const copyName = suffixedPath(name, "-github", (cand) => files.exists(cand));
+      const copyName = suffixedPath(name, "-github", (cand) => files.existsCaseInsensitive(cand));
       const cur = files.get(name);
       const localContent = editors?.getUnsavedContent?.(name) ?? cur?.content ?? null;
       let createdCopy = false;
@@ -1897,6 +1926,7 @@ const auth = new Auth();
 const sync = new Sync();
 const reports = new Reports();
 let editors = null;
+let sidebarApi = null;
 
 function download(name, content, type = "text/plain") {
   const safeName = basename(String(name ?? "").replaceAll("\\", "/")) || "download.txt";
@@ -2003,11 +2033,10 @@ async function pickFolder({ title = "Move to folder", currentFolder = "", exclud
         confirmLabel: "Create",
         validate: (v) => {
           const seg = String(v ?? "").trim();
-          const segErr = validateSegmentName(seg, "Folder name");
+          const segErr = validateSegmentName(seg, "Folder name", { isFolder: true });
           if (segErr) return segErr;
           const target = joinPath(baseParent, seg);
-          if (files.folderExists(target)) return `A folder named "${target}" already exists.`;
-          return validateFolderPath(target, { allowEmpty: false, existingPaths: files.list().map((f) => f.name) });
+          return files.validateFolder(target, { allowEmpty: false, checkCollision: true });
         },
       });
       if (raw == null) return;
@@ -2036,6 +2065,21 @@ async function pickFolder({ title = "Move to folder", currentFolder = "", exclud
 }
 
 const actions = {
+  /** Opens the compact New file modal dialog (folder pre-selection: explicit > selected sidebar folder > active file's folder > root). */
+  newFile({ folder } = {}) {
+    return overlays.openTemplate("dialogs/new-file.html", {
+      controller: "dialogs/new-file.js",
+      label: "New file",
+      params: {
+        host,
+        folder,
+        selectedFolder: sidebarApi?.getSelectedFolder?.() ?? "",
+        activeUri: editors?.active?.uri ?? null,
+        expandFolder: (dir) => sidebarApi?.expandFolder?.(dir),
+      },
+    });
+  },
+
   /** Renames or moves `oldName` to `newPath` and offers to update any affected `include` directives. */
   async renameTo(oldName, newPath) {
     const ext = extOf(oldName);
@@ -2147,19 +2191,20 @@ const actions = {
     const members = files.inFolder(cleanOld);
     const memberSet = new Set(members);
     const outsideFiles = files.list().map((f) => f.name).filter((p) => !memberSet.has(p));
-    const fErr = validateFolderPath(cleanNext, { allowEmpty: false, existingPaths: outsideFiles });
+    const oldPrefix = `${cleanOld}/`;
+    const outsideFolders = files.folders().filter((f) => f !== cleanOld && !f.startsWith(oldPrefix));
+    const fErr = validateFolderPath(cleanNext, {
+      allowEmpty: false,
+      ignore: cleanOld,
+      existingPaths: outsideFiles,
+      existingFolders: outsideFolders,
+    });
     if (fErr) { overlays.toast(fErr, "error"); return null; }
-
-    // Check target folder collision for empty folders too
-    if (!members.length && files.folderExists(cleanNext)) {
-      overlays.toast(`A folder named "${cleanNext}" already exists.`, "error");
-      return null;
-    }
 
     const outsideSet = new Set(outsideFiles);
     const moves = members.map((p) => [p, `${cleanNext}/${p.slice(cleanOld.length + 1)}`]);
     for (const [, dest] of moves) {
-      const pErr = validatePath(dest, { existingPaths: outsideSet });
+      const pErr = validatePath(dest, { existingPaths: outsideSet, existingFolders: outsideFolders });
       if (pErr) { overlays.toast(pErr, "error"); return null; }
     }
 
@@ -2169,9 +2214,13 @@ const actions = {
         if (!memberSet.has(r.file)) externalRefs.add(r.file);
       }
     }
+    const oldParent = dirname(cleanOld);
     try {
-      for (const [oldP, newP] of moves) files.rename(oldP, newP);
+      for (const [oldP, newP] of moves) files.rename(oldP, newP, { preserveEmptyParent: false, ignoreFolder: cleanOld });
       files.renameFolderMeta(cleanOld, cleanNext);
+      if (oldParent && dirname(cleanNext) !== oldParent && !files.folderExists(oldParent)) {
+        files.createFolder(oldParent);
+      }
     } catch (err) {
       overlays.toast(err?.message || `Couldn't move folder "${cleanOld}".`, "error");
       return null;
@@ -2214,6 +2263,8 @@ const actions = {
     const members = files.inFolder(cleanOld);
     const memberSet = new Set(members);
     const outside = new Set(files.list().map((f) => f.name).filter((p) => !memberSet.has(p)));
+    const oldPrefix = `${cleanOld}/`;
+    const outsideFolders = files.folders().filter((f) => f !== cleanOld && !f.startsWith(oldPrefix));
 
     const next = await overlays.prompt({
       title: "Rename folder",
@@ -2222,16 +2273,20 @@ const actions = {
       confirmLabel: "Rename",
       validate: (v) => {
         const seg = String(v ?? "").trim();
-        const segErr = validateSegmentName(seg, "Folder name");
+        const segErr = validateSegmentName(seg, "Folder name", { isFolder: true });
         if (segErr) return segErr;
         const cleanNext = joinPath(parent, seg);
         if (cleanNext === cleanOld) return null;
-        const fErr = validateFolderPath(cleanNext, { allowEmpty: false, existingPaths: outside });
+        const fErr = validateFolderPath(cleanNext, {
+          allowEmpty: false,
+          ignore: cleanOld,
+          existingPaths: outside,
+          existingFolders: outsideFolders,
+        });
         if (fErr) return fErr;
-        if (!members.length && files.folderExists(cleanNext)) return `A folder named "${cleanNext}" already exists.`;
         for (const p of members) {
           const dest = `${cleanNext}/${p.slice(cleanOld.length + 1)}`;
-          const pErr = validatePath(dest, { existingPaths: outside });
+          const pErr = validatePath(dest, { existingPaths: outside, existingFolders: outsideFolders });
           if (pErr) return pErr;
         }
         return null;
@@ -2288,7 +2343,7 @@ const actions = {
       danger: true,
     });
     if (!ok) return false;
-    for (const p of members) files.remove(p);
+    for (const p of members) files.remove(p, { preserveEmptyParent: false });
     files.removeFolderMeta(clean);
     return true;
   },
@@ -2350,6 +2405,10 @@ export const host = {
   bind(editorService) {
     editors = editorService;
     editors?.on?.("dirtychange", () => sync.noteEditorStateChanged());
+  },
+  /** Called once by sidebar.js so host actions know the focused folder and can expand folders on create. */
+  bindSidebar(api) {
+    sidebarApi = api ?? null;
   },
   open: (uri, opts) => editors.open(uri, opts),
   close: (uri) => editors.closeByUri(uri),

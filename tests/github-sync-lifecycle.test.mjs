@@ -175,11 +175,13 @@ test("Tier 3 DOM: cloud-signin.js opens straight to token step, enforces classic
     assert.match(repoErr.textContent, /Contents permission/i);
     assert.equal(root.querySelector('[data-slot="gh-connect-btn"]').disabled, true, "Connect button must disable when Contents permission is missing");
 
-    // Check private repo URL prefill & &contents=write prefill
+    // Check private repo URL prefill in dialog and token prefill link in Help guide
     const links = [...root.querySelectorAll("a")].map((a) => a.getAttribute("href"));
     assert.ok(links.some((u) => u?.includes("github.com/new") && u.includes("visibility=private")), "New repo links must prefill visibility=private");
-    assert.ok(links.some((u) => u?.includes("personal-access-tokens/new") && u.includes("contents=write")), "Token link must prefill &contents=write");
     assert.ok(!links.includes("https://github.com/new"), "No bare https://github.com/new link may remain");
+    assert.ok(root.querySelector('[data-act="open-token-help"]'), "Dialog must link to Help token creation guide");
+    const ghHelpMd = read("help/cloud-sync/github.md");
+    assert.ok(ghHelpMd.includes("personal-access-tokens/new") && ghHelpMd.includes("contents=write"), "Help guide token link must prefill &contents=write");
 
     api.dispose();
   } finally {

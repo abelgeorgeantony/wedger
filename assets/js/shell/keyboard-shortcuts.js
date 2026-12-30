@@ -17,17 +17,17 @@ export const STORAGE_KEY = "wedger_shortcuts_v1";
 
 /** id, label, what it does, default binding, whether it may be unassigned, whether it still fires while typing. */
 export const COMMANDS = [
-  { id: "save", label: "Save active file", hint: "Saves the file in the current tab.", default: "Mod+KeyS", clearable: false, inEditable: true },
-  { id: "focusSearch", label: "Search the file", hint: "Opens Search in the current tab.", default: "Mod+KeyK", clearable: true, inEditable: true },
-  { id: "addTransaction", label: "Add transaction", hint: "Rendered journals only.", default: "Mod+Alt+KeyA", clearable: true },
-  { id: "newFile", label: "New file", hint: "Opens the Create file page.", default: "Mod+Alt+KeyN", clearable: true, inEditable: true },
-  { id: "nextTab", label: "Next tab", hint: "Wraps from the last tab to the first.", default: "Mod+Alt+PageDown", clearable: true, inEditable: true },
-  { id: "prevTab", label: "Previous tab", hint: "Wraps from the first tab to the last.", default: "Mod+Alt+PageUp", clearable: true, inEditable: true },
-  { id: "closeTab", label: "Close tab", hint: "Asks first if the tab has unsaved changes.", default: "Alt+Shift+KeyW", clearable: true, inEditable: true },
+  { id: "save", label: "Save active file", hint: "", default: "Mod+KeyS", clearable: false, inEditable: true },
+  { id: "focusSearch", label: "Search the file", hint: "", default: "Mod+KeyK", clearable: true, inEditable: true },
+  { id: "addTransaction", label: "Add transaction", hint: "Journals only", default: "Mod+Alt+KeyA", clearable: true },
+  { id: "newFile", label: "New file", hint: "", default: "Mod+Alt+KeyN", clearable: true, inEditable: true },
+  { id: "nextTab", label: "Next tab", hint: "", default: "Mod+Alt+PageDown", clearable: true, inEditable: true },
+  { id: "prevTab", label: "Previous tab", hint: "", default: "Mod+Alt+PageUp", clearable: true, inEditable: true },
+  { id: "closeTab", label: "Close tab", hint: "", default: "Alt+Shift+KeyW", clearable: true, inEditable: true },
   { id: "openSettings", label: "Open Settings", hint: "", default: "Mod+Comma", clearable: true, inEditable: true },
-  { id: "openHelp", label: "Open Help", hint: "Opens the Wedger Help guide.", default: "Mod+Shift+Slash", clearable: true, inEditable: true },
-  { id: "toggleView", label: "Toggle rendered / raw", hint: "Journals, timeclock and timedot files. Does nothing on other pages.", default: "Mod+Alt+KeyV", clearable: true, inEditable: true },
-  { id: "githubCommit", label: "Commit & push to GitHub", hint: "Saves open files and pushes staged changes when connected to GitHub.", default: "Mod+Shift+KeyS", clearable: true, inEditable: true },
+  { id: "openHelp", label: "Open Help", hint: "", default: "Mod+Shift+Slash", clearable: true, inEditable: true },
+  { id: "toggleView", label: "Toggle rendered / raw", hint: "Journals & time logs", default: "Mod+Alt+KeyV", clearable: true, inEditable: true },
+  { id: "githubCommit", label: "Commit & push to GitHub", hint: "Save & push staged changes", default: "Mod+Shift+KeyS", clearable: true, inEditable: true },
 ];
 const BY_ID = new Map(COMMANDS.map((c) => [c.id, c]));
 export const commandById = (id) => BY_ID.get(id) ?? null;

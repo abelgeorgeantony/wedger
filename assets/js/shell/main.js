@@ -68,7 +68,7 @@ function initShortcuts() {
     save: { run: () => editors.saveActive() },                                   // always handled, so the browser's own "save page" never pops up
     focusSearch: { isEnabled: () => view()?.canFocusSearch?.() === true, run: () => view().focusSearch() },
     addTransaction: { isEnabled: () => view()?.canAddTransaction?.() === true, run: () => view().addTransaction() },
-    newFile: { run: () => host.open("wedger:create-file") },
+    newFile: { run: () => host.actions.newFile() },
     nextTab: { isEnabled: () => editors.tabs.length > 1, run: () => editors.activateRelative(1) },
     prevTab: { isEnabled: () => editors.tabs.length > 1, run: () => editors.activateRelative(-1) },
     closeTab: { isEnabled: () => !!editors.activeId, run: () => editors.close(editors.activeId) },   // asks first when there are unsaved changes
@@ -268,7 +268,7 @@ async function boot() {
   } catch (err) {
     console.error(err);
     overlay.classList.add("is-error");
-    $("loading-details").textContent = `Wedger couldn't start: ${err.message} Make sure you're serving the site over http (not file://).`;
+    $("loading-details").textContent = `Couldn't start: ${err.message}. Serve over HTTP.`;
     $("loading-retry").hidden = false;
   }
 }

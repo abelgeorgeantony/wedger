@@ -298,7 +298,7 @@ export async function mount({ root, params, close }) {
     repoListEl.hidden = false;
     repoListEl.replaceChildren(...rows);
     if (repos.truncated) {
-      repoTruncatedEl.textContent = "Showing the 500 most recently updated repositories — type owner/repo and click Look up for others.";
+      repoTruncatedEl.textContent = "Showing 500 recent repos. Enter owner/repo for others.";
       repoTruncatedEl.hidden = false;
     } else {
       repoTruncatedEl.hidden = true;
@@ -323,7 +323,7 @@ export async function mount({ root, params, close }) {
       if (disposed || reqId !== lookupReqId || err?.code === "aborted") return;
       selectedRepo = null;
       selectedRepoIsEmpty = false;
-      $s("selected-repo-hint").textContent = "Select a repository above or type owner/repo and click Look up.";
+      $s("selected-repo-hint").textContent = "Pick a repo or enter owner/repo";
       showErr("gh-repo-err", err?.message || `Could not access ${owner}/${name}.`);
     }
   }
@@ -394,7 +394,7 @@ export async function mount({ root, params, close }) {
       selectedRepoIsEmpty = false;
       selectedRepoBlocked = false;
       updateConnectBtnState();
-      $s("selected-repo-hint").textContent = "Select a repository above or type owner/repo and click Look up.";
+      $s("selected-repo-hint").textContent = "Pick a repo or enter owner/repo";
     }
     paintRepoList();
   });
@@ -474,6 +474,10 @@ export async function mount({ root, params, close }) {
   root.addEventListener("click", (e) => {
     const act = e.target.closest("[data-act]")?.dataset.act;
     if (act === "cancel") safeClose(null);
+    else if (act === "open-token-help") {
+      safeClose(null);
+      host.open("wedger:help", { params: { topic: "cloud-sync/github" } });
+    }
     else if (act === "back-token") showStep("token");
     else if (act === "refresh-repos") loadRepoList({ preselectFullName: selectedRepo?.fullName, preselectBranch: branchInput.value.trim() || null });
     else if (act === "lookup-repo") {
@@ -488,11 +492,9 @@ export async function mount({ root, params, close }) {
     $s("gh-verify-btn").textContent = "Reconnect";
     const info = $s("gh-reconnect-info");
     if (info && GitHubSync.repo) {
-      info.textContent = `Your token expired for ${GitHubSync.repo.fullName}. Paste a new token below — all local files and uncommitted changes on this device are preserved.`;
+      info.textContent = `Token expired for ${GitHubSync.repo.fullName}. Local changes are safe.`;
       info.hidden = false;
     }
-    const guide = $s("gh-guide");
-    if (guide) guide.open = false;
     showStep("token");
   } else if (isReconfigure && GitHubSync.token && GitHubSync.repo) {
     showStep("loading");

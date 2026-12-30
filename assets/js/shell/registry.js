@@ -8,6 +8,7 @@
 import { ASSETS, parseUri } from "./core.js";
 
 const cache = new Map();
+let moduleEpoch = 0;
 
 async function fetchText(rel) {
   const res = await fetch(new URL(rel, ASSETS), { cache: "no-cache" });
@@ -27,8 +28,15 @@ export const assets = {
     return cache.get(rel);
   },
   async json(rel) { return JSON.parse(await this.text(rel)); },
-  module(rel) { return import(new URL(rel, ASSETS).href); },
-  clearCache() { cache.clear(); },
+  module(rel) {
+    const u = new URL(rel, ASSETS);
+    if (moduleEpoch > 0) u.searchParams.set("r", String(moduleEpoch));
+    return import(u.href);
+  },
+  clearCache() {
+    cache.clear();
+    moduleEpoch++;
+  },
 };
 
 function matches(sel, { uri, scheme, path }) {

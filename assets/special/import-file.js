@@ -383,11 +383,11 @@ export function mount({ root, view, host }) {
   function resolvedBatchItems() {
     if (!st.batch) return [];
     const strip = st.batch.stripRoot && st.batch.commonRoot ? st.batch.commonRoot : null;
-    const seen = new Set();
+    const seenLower = new Set();
     return st.batch.rawItems.map((item) => {
       const baseName = strip ? stripRootFolder(item.rawName, strip) : item.rawName;
-      const name = uniqueImportName(baseName, (c) => seen.has(c));
-      seen.add(name);
+      const name = uniqueImportName(baseName, (c) => seenLower.has(c.toLowerCase()));
+      seenLower.add(name.toLowerCase());
       return { ...item, name };
     });
   }
@@ -396,20 +396,22 @@ export function mount({ root, view, host }) {
     if (!st.batch) return { items: [], toWrite: [], skippedExisting: 0, skippedUnsupported: [] };
     const items = resolvedBatchItems();
     const policy = form.elements.batchPolicy?.value ?? "skip";
-    const taken = new Set(host.files.list().map((f) => f.name));
+    const existingList = host.files.list().map((f) => f.name);
+    const existingByLower = new Map(existingList.map((n) => [n.toLowerCase(), n]));
+    const takenLower = new Set(existingByLower.keys());
     const toWrite = [];
     let skippedExisting = 0;
     for (const item of items) {
-      const exists = host.files.exists(item.name);
-      if (exists && policy === "skip") { skippedExisting++; continue; }
-      if (exists && policy === "rename") {
-        const finalName = uniqueImportName(item.name, (c) => taken.has(c));
-        taken.add(finalName);
+      const existingName = existingByLower.get(item.name.toLowerCase()) ?? null;
+      if (existingName && policy === "skip") { skippedExisting++; continue; }
+      if (existingName && policy === "rename") {
+        const finalName = uniqueImportName(item.name, (c) => takenLower.has(c.toLowerCase()));
+        takenLower.add(finalName.toLowerCase());
         toWrite.push({ ...item, finalName, action: "create" });
-      } else if (exists) {
-        toWrite.push({ ...item, finalName: item.name, action: "overwrite" });
+      } else if (existingName) {
+        toWrite.push({ ...item, finalName: existingName, action: "overwrite" });
       } else {
-        taken.add(item.name);
+        takenLower.add(item.name.toLowerCase());
         toWrite.push({ ...item, finalName: item.name, action: "create" });
       }
     }
@@ -588,6 +590,7 @@ export function mount({ root, view, host }) {
       const preflight = preflightBatchPaths(
         bp.toWrite.map((x) => ({ name: x.finalName, overwrite: x.action === "overwrite" })),
         host.files.list().map((f) => f.name),
+        host.files.folders?.() ?? [],
       );
       if (!preflight.ok) {
         batchError(preflight.errors[0].error);
@@ -674,7 +677,7 @@ export function mount({ root, view, host }) {
     } else if (dest === "append" && dirty) {
       const ok = await host.dialogs.confirm({
         title: `Discard unsaved edits in ${name}?`,
-        message: `“${name}” has unsaved edits in an open tab. Importing will add to the last saved version and discard those unsaved edits. Cancel if you want to save them first.`,
+        message: `“${name}” has unsaved edits. Importing discards them.`,
         confirmLabel: "Discard & import",
         danger: true,
       });

@@ -36,9 +36,9 @@
   .imp-option:hover { border-color: var(--border-strong); }
   .imp-option:has(input:checked) { border-color: var(--text); box-shadow: 0 0 0 1px var(--text); }
   .imp-option:has(input:focus-visible) { outline: 2px solid var(--text); outline-offset: 2px; }
-  .imp-option input[type=radio] { grid-row: 1 / span 2; margin-top: .2rem; }
+  .imp-option input[type=radio] { grid-row: 1; align-self: start; margin-top: .2rem; }
   .imp-option__title { font-family: var(--font-read); font-weight: 600; }
-  .imp-option__desc { font-family: var(--font-read); font-size: .85rem; color: var(--text-muted); }
+  .imp-option__desc { grid-column: 2; font-family: var(--font-read); font-size: .85rem; color: var(--text-muted); }
   .imp-option__field { grid-column: 2; margin-top: .45rem; }
   .imp-option__field[hidden] { display: none; }
 
@@ -115,7 +115,7 @@
       <!-- 2 · rules (CSV only) -->
       <section class="imp-step" data-slot="rules-step" aria-labelledby="imp-s2" hidden>
         <h2 class="imp-step__title" id="imp-s2"><span class="imp-step__num" aria-hidden="true">2</span>Rules for this CSV</h2>
-        <p class="imp-step__note" style="margin:-.3rem 0 .7rem">Rules tell hledger which column is the date, the description and the amount. <button type="button" class="link-btn" data-open="wedger:help" data-help-topic="files/importing-files#how-do-i-import-a-bank-csv">CSV import guide</button></p>
+        <p class="imp-step__note" style="margin:-.3rem 0 .7rem">Maps CSV columns to hledger fields. <button type="button" class="link-btn" data-open="wedger:help" data-help-topic="files/importing-files#how-do-i-import-a-bank-csv">CSV import guide</button></p>
         <div class="imp-cols" data-slot="columns" aria-label="Columns found in the CSV"></div>
         <div class="imp-tools">
           <select class="select" name="savedRules" aria-label="Use a saved rules file"></select>
@@ -136,7 +136,6 @@
           <label class="imp-option">
             <input type="radio" name="dest" value="new" checked>
             <span class="imp-option__title">Create a new file</span>
-            <span class="imp-option__desc">Nothing existing is touched.</span>
             <span class="imp-option__field" data-for="new">
               <input class="input" name="newName" placeholder="imported" autocomplete="off" spellcheck="false" aria-label="New file name">
             </span>
@@ -144,7 +143,6 @@
           <label class="imp-option">
             <input type="radio" name="dest" value="append">
             <span class="imp-option__title">Add to an existing file</span>
-            <span class="imp-option__desc">Appended after the file's current entries.</span>
             <span class="imp-option__field" data-for="append" hidden>
               <select class="select" name="target" aria-label="File to add to"></select>
             </span>
@@ -152,7 +150,7 @@
           <label class="imp-option">
             <input type="radio" name="dest" value="replace">
             <span class="imp-option__title">Replace an existing file</span>
-            <span class="imp-option__desc">Overwrites everything in it. You'll be asked to confirm.</span>
+            <span class="imp-option__desc">Replaces all contents</span>
             <span class="imp-option__field" data-for="replace" hidden>
               <select class="select" name="replaceTarget" aria-label="File to replace"></select>
             </span>
@@ -168,17 +166,16 @@
           <label class="imp-option">
             <input type="radio" name="batchPolicy" value="skip" checked>
             <span class="imp-option__title">Skip existing files</span>
-            <span class="imp-option__desc">Only new files are added; nothing existing is overwritten.</span>
           </label>
           <label class="imp-option">
             <input type="radio" name="batchPolicy" value="rename">
             <span class="imp-option__title">Keep both</span>
-            <span class="imp-option__desc">Adds “-imported” to colliding names so both copies stay.</span>
+            <span class="imp-option__desc">Appends “-imported”</span>
           </label>
           <label class="imp-option">
             <input type="radio" name="batchPolicy" value="overwrite">
             <span class="imp-option__title">Overwrite existing files</span>
-            <span class="imp-option__desc">Replaces matching files on this device. You'll be asked to confirm.</span>
+            <span class="imp-option__desc">Replaces matching files</span>
           </label>
         </div>
         <label class="check" data-slot="strip-root-wrap" style="margin-top:.7rem" hidden>

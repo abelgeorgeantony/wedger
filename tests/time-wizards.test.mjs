@@ -1,41 +1,32 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { mountSpecial, load, disposeAll } from "./dom-harness.mjs";
-import { resolveTemplate } from "../assets/js/shell/templates.js";
+import { mountSpecial, fakeHost, read, load, disposeAll } from "./dom-harness.mjs";
 
 const env = await load();
 after(disposeAll);
 const skip = env ? false : "jsdom is not installed (npm install)";
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const templates = JSON.parse(readFileSync(new URL("../assets/special/templates.json", import.meta.url), "utf8"));
 const ev = (t) => new window.Event(t, { bubbles: true, cancelable: true });
-const names = (m) => [...m.root.querySelectorAll(".template-card__name")].map((e) => e.textContent);
 
-test("create file: .timeclock and .timedot only offer Blank, never the journal templates", { skip }, async () => {
-  const m = await mountSpecial("create-file", { assetsJson: { "special/templates.json": templates } });
-  const setExt = (v) => { m.form.elements.ext.value = v; m.form.elements.ext.dispatchEvent(ev("change")); };
-  setExt(".timeclock");
-  assert.deepEqual(names(m), ["Blank"]);
-  setExt(".timedot");
-  assert.deepEqual(names(m), ["Blank"]);
-  setExt(".journal");
-  assert.ok(names(m).includes("Blank") && names(m).includes("Personal finance") && names(m).includes("Household budget"));
-});
-
-test("create file: creating a .timeclock or .timedot file writes it, opens it and closes the wizard", { skip }, async () => {
+test("new file dialog: exposes only Journal, Timeclock, and Timedot types and creates blank files", { skip }, async () => {
+  const { mount } = await import("../assets/dialogs/new-file.js");
   for (const ext of [".timeclock", ".timedot"]) {
-    const m = await mountSpecial("create-file", { assetsJson: { "special/templates.json": templates } });
-    m.form.elements.ext.value = ext; m.form.elements.ext.dispatchEvent(ev("change"));
-    const radio = m.root.querySelector("input[name=template][value=blank]");
-    radio.checked = true; radio.dispatchEvent(ev("change"));
-    m.form.elements.name.value = "log";
-    m.form.dispatchEvent(ev("submit"));
+    const { raw } = fakeHost({});
+    const root = document.createElement("div");
+    root.innerHTML = read("dialogs/new-file.html");
+    document.body.replaceChildren(root);
+    const closed = [];
+    mount({ root, params: { host: raw }, close: (v) => closed.push(v) });
+    const exts = [...root.querySelectorAll('[data-slot="type"] [data-ext]')].map((b) => b.dataset.ext);
+    assert.deepEqual(exts, [".journal", ".timeclock", ".timedot"]);
+    root.querySelector(`[data-ext="${ext}"]`).click();
+    const form = root.querySelector('[data-slot="form"]');
+    form.elements.name.value = "log";
+    form.dispatchEvent(ev("submit"));
     await wait(10);
-    const expected = resolveTemplate(templates.find((t) => t.id === "blank"), new Date().getFullYear());
-    assert.deepEqual(m.raw.files.creates, [[`log${ext}`, expected]]);
-    assert.deepEqual(m.raw.opened, [`file:log${ext}`]);
-    assert.equal(m.closed.length, 1);
+    assert.deepEqual(raw.files.creates, [[`log${ext}`, ""]]);
+    assert.deepEqual(raw.opened, [`file:log${ext}`]);
+    assert.deepEqual(closed, [`log${ext}`]);
   }
 });
 

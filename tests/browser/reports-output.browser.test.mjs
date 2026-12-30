@@ -194,7 +194,7 @@ describe("Reports output", () => {
 
       // Clear search via chip -> search-count resets cleanly
       await page.click('[data-slot="chips"] .chip button');
-      assert.match(await page.textContent('[data-slot="search-count"]'), /Shows only reports/);
+      assert.equal((await page.textContent('[data-slot="search-count"]')).trim(), "");
 
       // Filter to Balance, close filter menu, then remove that single Balance report -> stale type filter & badge must prune
       await page.click('[data-menu="filter"] .menubar__btn');

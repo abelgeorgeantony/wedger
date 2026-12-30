@@ -7,6 +7,7 @@
  */
 
 import { h } from "../shell/core.js";
+import { fileIconForName } from "../shell/file-icons.js";
 import { escapeHtml } from "./markdown.js";
 
 const STYLESHEETS = ["css/fonts.css", "css/base.css", "css/components.css", "css/time.css"];
@@ -161,22 +162,41 @@ function makeEl(doc, tag, attrs = {}, ...children) {
 }
 
 const FIXTURES = {
-  "create-file"(doc) {
-    const info = doc.querySelector('[data-slot="type-info"]');
-    if (info) info.textContent = ".journal : Your money records for plain-text accounting: transactions, accounts and budgets.";
-    const grid = doc.querySelector('[data-slot="templates"]');
-    if (grid) {
-      const cards = [
-        { name: "Blank", desc: "Start empty", preview: "", selected: false },
-        { name: "Personal finance", desc: "Accounts and categories", preview: "commodity ₹1000.00\naccount assets:bank\naccount expenses:food", selected: true },
-        { name: "Household budget", desc: "Monthly limits", preview: "~ monthly\n  expenses:rent  ₹18000\n  assets:bank", selected: false },
-      ];
-      grid.replaceChildren(...cards.map((c) =>
-        makeEl(doc, "label", { class: `template-card${c.selected ? " is-selected" : ""}` },
-          makeEl(doc, "input", { type: "radio", name: "template", checked: c.selected }),
-          makeEl(doc, "pre", { class: "template-card__preview" }, c.preview),
-          makeEl(doc, "span", { class: "template-card__name" }, c.name),
-          makeEl(doc, "span", { class: "template-card__desc" }, c.desc))));
+  "new-file"(doc) {
+    const mkFileIcon = (filename) => {
+      const { ext, url, known } = fileIconForName(filename);
+      const cls = known ? `file-icon file-icon--${ext.slice(1)}` : "icon icon--file file-icon-fallback";
+      return makeEl(doc, "span", { class: cls, "aria-hidden": "true", ...(known && url ? { style: `--file-icon: url("${url}")` } : {}) });
+    };
+    for (const btn of doc.querySelectorAll('[data-slot="type"] [data-ext]')) {
+      btn.querySelector('[data-slot="type-icon"]')?.replaceChildren(mkFileIcon(`x${btn.dataset.ext}`));
+    }
+    const folder = doc.querySelector("#nf-folder");
+    if (folder) {
+      folder.replaceChildren(
+        makeEl(doc, "option", { value: "" }, "Workspace root"),
+        makeEl(doc, "option", { value: "2026", selected: true }, "2026/"),
+        makeEl(doc, "option", { value: "prices" }, "prices/"),
+      );
+      folder.value = "2026";
+    }
+    doc.querySelector('[data-slot="name-icon"]')?.replaceChildren(mkFileIcon("2026/q1/mar.journal"));
+    const namePrefix = doc.querySelector('[data-slot="name-prefix"]');
+    if (namePrefix) {
+      namePrefix.textContent = "2026/";
+      namePrefix.hidden = false;
+    }
+    const name = doc.querySelector("#nf-name");
+    if (name) name.value = "q1/mar";
+    doc.querySelector('[data-slot="preview-icon"]')?.replaceChildren(mkFileIcon("2026/q1/mar.journal"));
+    const chipEl = doc.querySelector('[data-slot="preview-chip"]');
+    if (chipEl) chipEl.classList.remove("is-placeholder");
+    const pathEl = doc.querySelector('[data-slot="preview-path"]');
+    if (pathEl) pathEl.textContent = "2026/q1/mar.journal";
+    const noteEl = doc.querySelector('[data-slot="preview-note"]');
+    if (noteEl) {
+      noteEl.textContent = "Creates folder 2026/q1/";
+      noteEl.hidden = false;
     }
   },
 

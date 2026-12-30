@@ -5,10 +5,8 @@
     <form class="menubar__panel" aria-label="View" autocomplete="off" novalidate hidden>
       <div class="menubar__group">
         <div class="menubar__label">Show reports as</div>
-        <label class="menubar__radio"><input type="radio" name="mode" value="rendered" checked> Rendered (tables and
-          trees)</label>
-        <label class="menubar__radio"><input type="radio" name="mode" value="raw"> Raw (exactly what hledger
-          returned)</label>
+        <label class="menubar__radio"><input type="radio" name="mode" value="rendered" checked> Rendered</label>
+        <label class="menubar__radio"><input type="radio" name="mode" value="raw"> Raw</label>
       </div>
       <div class="menubar__group">
         <div class="menubar__label">Order</div>
@@ -53,8 +51,7 @@
           <input class="input" type="search" name="search" placeholder="e.g. expenses:food" autocomplete="off"
             spellcheck="false">
         </label>
-        <p class="menubar__hint" data-slot="search-count" aria-live="polite">Shows only reports whose output contains
-          the text.</p>
+        <p class="menubar__hint" data-slot="search-count" aria-live="polite"></p>
       </div>
     </div>
   </div>

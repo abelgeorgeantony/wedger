@@ -8,6 +8,26 @@
 
 const pad = (n) => String(n).padStart(2, "0");
 
+const EURO_REGIONS = new Set([
+  "AT", "BE", "CY", "DE", "EE", "ES", "FI", "FR", "GR", "HR",
+  "IE", "IT", "LT", "LU", "LV", "MT", "NL", "PT", "SI", "SK",
+]);
+
+/** Best-effort default currency symbol from a BCP-47 locale (e.g. en-IN -> ₹, de-DE -> €, en-GB -> £, else $). */
+export function detectDefaultCurrency(locale = globalThis.navigator?.language) {
+  const tag = String(locale ?? "").trim();
+  if (!tag) return "$";
+  const parts = tag.split(/[-_]/);
+  const lang = parts[0]?.toLowerCase() ?? "";
+  const region = parts.slice(1).find((p) => /^[A-Za-z]{2}$/.test(p))?.toUpperCase() ?? "";
+  if (region === "IN") return "₹";
+  if (region === "GB" || region === "UK") return "£";
+  if (region === "JP" || lang === "ja") return "¥";
+  if (EURO_REGIONS.has(region)) return "€";
+  if (region === "CH") return "CHF";
+  return "$";
+}
+
 /* ------------------------------------------------------------------ dates */
 export const todayIso = () => {
   const d = new Date();

@@ -43,8 +43,8 @@ assets/help/<section>/<topic>.md  one file per topic
 
 ```markdown
 title: Creating a file
-summary: Start a new journal, timeclock or timedot file from a template.
-keywords: new file, template, journal, create, start
+summary: Start a new blank journal, timeclock, or timedot file anywhere in your workspace.
+keywords: new file, journal, create, start
 ---
 
 Intro paragraph(s). Shown under the title.
@@ -149,7 +149,7 @@ Other optional keys:
 | `height`   | natural height in px (default: measured from content, up to `maxHeight` / 1450) |
 | `maxHeight`| maximum measured height in px (default: 1450, max 4000)                 |
 | `editor`   | `app` only: a template to show in the editor area instead of the empty state, e.g. `"template:special/welcome.html"` |
-| `fixture`  | templates only: name of a built-in safe sample fixture in `assets/js/help/figures.js` (e.g. `"create-file"`, `"add-transaction"`, `"settings"`) to populate controller-driven slots with realistic UI |
+| `fixture`  | templates only: name of a built-in safe sample fixture in `assets/js/help/figures.js` (e.g. `"new-file"`, `"add-transaction"`, `"settings"`) to populate controller-driven slots with realistic UI |
 | `show`     | selectors whose `hidden` attribute is removed (reveal panels, menus)    |
 | `hide`     | selectors to hide                                                       |
 | `fill`     | `{ "<selector>": "plain text" }`, sample text for simple slots          |

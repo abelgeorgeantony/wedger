@@ -276,10 +276,10 @@ export function mount({ root, host }) {
       sub.textContent = "Checking for newer commits on the remote branch.";
     } else if (conflicts) {
       main.textContent = `${conflicts} ${conflicts === 1 ? "file has" : "files have"} a sync conflict`;
-      sub.textContent = "Compare and resolve the conflicts above before committing those files.";
+      sub.textContent = "Resolve conflicts above first.";
     } else if (failed) {
       main.textContent = `${failed} ${failed === 1 ? "file" : "files"} couldn't sync`;
-      sub.textContent = "Details are listed below. Commit & push to retry.";
+      sub.textContent = "Retry with Commit & push.";
     } else if (sync.pending) {
       main.textContent = `${sync.pending} uncommitted ${sync.pending === 1 ? "file" : "files"}`;
       sub.textContent = describePendingSub(sched);
@@ -332,9 +332,6 @@ export function mount({ root, host }) {
     slot("gh-mode-seg").querySelectorAll("[data-gh-mode]").forEach((b) => {
       b.setAttribute("aria-pressed", String(b.dataset.ghMode === mode));
     });
-    slot("gh-mode-desc").textContent = mode === "smart"
-      ? "Commits automatically after the interval when you aren't typing, or anytime manually."
-      : "Never auto-commits on a timer. Changes stay staged locally until you commit or sign out.";
     slot("gh-interval-row").hidden = mode !== "smart";
     intervalSelect.value = String(interval);
     warnCloseSwitch.checked = !!host.settings.get("githubWarnOnClose");
@@ -371,7 +368,7 @@ export function mount({ root, host }) {
     slot("guest-main").textContent = `${guest.length} ${guest.length === 1 ? "file" : "files"} saved before you connected`;
     slot("guest-names").textContent = guest.map((f) => f.name).join(", ");
     slot("import-guest-btn").textContent = "Add to GitHub";
-    slot("guest-note").textContent = "These are saved on this device only. They aren't in GitHub unless you add them.";
+    slot("guest-note").textContent = "Local only — not yet in GitHub.";
   }
 
   const paint = () => { paintAccount(); paintRestored(); paintConflicts(); paintSync(); paintFiles(); paintGuest(); };

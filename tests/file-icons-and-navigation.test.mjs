@@ -78,7 +78,8 @@ test("the sidebar section is called Files, and every aria reference in index.htm
 
 test("the empty state talks about files, not only journals", () => {
   const js = read("assets/js/shell/sidebar.js");
-  assert.match(js, /No files yet\. Create a file, or import one/);
+  assert.match(js, /No files yet\./);
+  assert.doesNotMatch(js, /No journals yet/);
 });
 
 test("the JavaScript only looks up element ids that index.html defines (no stale ids after the rename)", () => {

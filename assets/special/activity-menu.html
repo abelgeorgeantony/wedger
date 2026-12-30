@@ -39,7 +39,7 @@
       novalidate hidden>
       <label class="menubar__radio"><input type="radio" name="sort" value="date-desc" checked> Newest first</label>
       <label class="menubar__radio"><input type="radio" name="sort" value="date-asc"> Oldest first</label>
-      <p class="menubar__hint">Records with a recorded time are ordered by it. Records with only a date keep their order in the file.</p>
+      <p class="menubar__hint">Timed records sort by time; date-only keep file order.</p>
     </form>
   </div>
 
@@ -61,7 +61,6 @@
             title="Use Regular Expression">.*</button>
         </div>
         <p class="menubar__hint" data-slot="search-count" aria-live="polite"></p>
-        <p class="menubar__hint" data-slot="search-help">Matches descriptions, accounts, comments, tags, dates, times and notation.</p>
       </div>
       <div class="menubar__group" data-slot="recent-group" hidden>
         <div class="menubar__label">Recent</div>

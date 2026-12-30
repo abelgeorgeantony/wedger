@@ -207,7 +207,7 @@ export function mount({ root, view, host, menubar }) {
       fileSig = sig;
       $b("[data-slot=file-choices]").replaceChildren(...names.map((n) => h("label", { class: "menubar__check" },
         h("input", { type: "checkbox", name: "file", value: n }), fileIconEl(n), ` ${n}`)));
-      $b("[data-slot=file-hint]").textContent = names.length ? "" : "There are no journal, timeclock or timedot files yet.";
+      $b("[data-slot=file-hint]").textContent = names.length ? "" : "No files yet.";
     }
     for (const box of bar.querySelectorAll("[name=file]")) box.checked = !excluded.files.has(box.value);
     for (const box of bar.querySelectorAll("[name=format]")) box.checked = !excluded.formats.has(box.value);
@@ -1111,7 +1111,7 @@ export function mount({ root, view, host, menubar }) {
       const btn = (label, fn, primary = false) => h("button", { class: `btn${primary ? " btn--primary" : ""}`, type: "button", onclick: fn }, label);
       const files = dataFiles();
       if (!loaded && stillReading) state.replaceChildren(h("div", { class: "spinner", "aria-hidden": "true" }), h("p", {}, "Reading your files…"));
-      else if (!anyFiles) say("You don't have any journal, timeclock or timedot files yet.", btn("Create a file", () => host.open("wedger:create-file"), true), btn("Import a file", () => host.open("wedger:import-file")));
+      else if (!anyFiles) say("No files yet.", btn("Create a file", () => host.actions.newFile(), true), btn("Import a file", () => host.open("wedger:import-file")));
       else if (!total) say(stillReading ? "Reading your files…" : "Your files don't contain any records yet.");
       else if (cur.invalidSearch) say("That search pattern isn't valid.", btn("Clear search", () => { search.clear(); render(); }));
       else if (ranged && cur.calRecords.length) {

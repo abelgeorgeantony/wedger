@@ -17,7 +17,7 @@
  *       REFRESH_ALL   — refetches every shell and WASM resource with cache:"reload" while
  *                       preserving existing cached entries if any network request fails.
  */
-const SHELL_CACHE = "wedger-shell-v12";
+const SHELL_CACHE = "wedger-shell-v15";
 const WASM_CACHE = "wedger-wasm-v2";
 const ACTIVE_CACHES = new Set([SHELL_CACHE, WASM_CACHE]);
 const PRECACHE_CONCURRENCY = 6;
@@ -49,6 +49,8 @@ const PRECACHE_URLS = [
   "./assets/dialogs/add-transaction.js",
   "./assets/dialogs/cloud-signin.html",
   "./assets/dialogs/cloud-signin.js",
+  "./assets/dialogs/new-file.html",
+  "./assets/dialogs/new-file.js",
   "./assets/dialogs/timeclock-clock-out.html",
   "./assets/dialogs/timeclock-clock-out.js",
   "./assets/dialogs/timeclock-session.html",
@@ -151,7 +153,6 @@ const PRECACHE_URLS = [
   "./assets/js/shell/row-swipe.js",
   "./assets/js/shell/sample-workspace.js",
   "./assets/js/shell/sidebar.js",
-  "./assets/js/shell/templates.js",
   "./assets/js/shell/time-controls.js",
   "./assets/js/shell/time-dialog.js",
   "./assets/js/shell/time-format.js",
@@ -164,6 +165,7 @@ const PRECACHE_URLS = [
   "./assets/js/shell/time-ui.js",
   "./assets/js/shell/timeclock.js",
   "./assets/js/shell/timedot.js",
+  "./assets/js/shell/workspace-index.js",
   "./assets/js/shell/zip.js",
   "./assets/js/storage.js",
   "./assets/js/ui/helpers.js",
@@ -174,8 +176,6 @@ const PRECACHE_URLS = [
   "./assets/special/activity.js",
   "./assets/special/cloud-sync.html",
   "./assets/special/cloud-sync.js",
-  "./assets/special/create-file.html",
-  "./assets/special/create-file.js",
   "./assets/special/help.html",
   "./assets/special/help.js",
   "./assets/special/import-file.html",
@@ -186,7 +186,6 @@ const PRECACHE_URLS = [
   "./assets/special/reports-output.js",
   "./assets/special/settings.html",
   "./assets/special/settings.js",
-  "./assets/special/templates.json",
   "./assets/special/timeclock-menu.html",
   "./assets/special/timeclock.html",
   "./assets/special/timeclock.js",
@@ -524,14 +523,20 @@ self.addEventListener("fetch", (event) => {
 
   event.respondWith((async () => {
     const cache = await caches.open(SHELL_CACHE);
+    const cacheKey = (() => {
+      if (!url.searchParams.has("r")) return request;
+      const clean = new URL(url.href);
+      clean.searchParams.delete("r");
+      return clean.href;
+    })();
     try {
       const res = await fetch(request);
       if (res.ok && res.status === 200) {
-        cleanResponse(res).then((copy) => cache.put(request, copy)).catch(() => {});
+        cleanResponse(res).then((copy) => cache.put(cacheKey, copy)).catch(() => {});
       }
       return res;
     } catch {
-      const cached = await cache.match(request, {
+      const cached = await cache.match(cacheKey, {
         ignoreVary: true,
         ignoreSearch: request.mode === "navigate",
       });

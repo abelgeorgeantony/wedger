@@ -20,7 +20,7 @@ import {
 
 const COMMON_COMMODITIES = ["$", "₹", "€", "£", "¥", "USD", "EUR", "GBP", "INR"];
 const OTHER_VALUE = "__other__";
-const DEFAULT_HINT = "Leave one amount empty and hledger fills in the balancing amount.";
+const DEFAULT_HINT = "Leave one amount blank to auto-balance";
 const SVG_NS = "http://www.w3.org/2000/svg";
 const ROW_COLS = ["drag", "account", "amount", "currency", "remove"];
 const DRAFT_MAX_AGE = 7 * 24 * 3600 * 1000;
@@ -186,15 +186,13 @@ export function mount({ root, params, close }) {
   }
   if (isEdit) {
     slot("title").textContent = "Edit transaction";
-    slot("subtitle").textContent = targetFile
-      ? `Editing in ${targetFile}. hledger checks that it still balances before saving.`
-      : "hledger checks that it still balances before anything is saved.";
+    slot("subtitle").textContent = targetFile ? `Editing in ${targetFile}` : "";
     submitBtn.textContent = "Save changes";
     slot("again-row").hidden = true;
     if (!txn.description) form.elements.description.required = false;
   } else if (isDuplicate) {
     slot("title").textContent = "Duplicate transaction";
-    slot("subtitle").textContent = "Prefilled from an existing transaction with today's date.";
+    slot("subtitle").textContent = "";
     submitBtn.textContent = "Add transaction";
     if (!txn.description) form.elements.description.required = false;
   }
@@ -215,7 +213,7 @@ export function mount({ root, params, close }) {
     const common = COMMON_COMMODITIES.filter((c) => !primary.includes(c));
     sel.replaceChildren();
     if (primary.length) {
-      sel.append(h("optgroup", { label: "In this journal" }, ...primary.map((c) => h("option", { value: c }, c))));
+      sel.append(h("optgroup", { label: "In this workspace" }, ...primary.map((c) => h("option", { value: c }, c))));
     }
     if (common.length) {
       sel.append(h("optgroup", { label: primary.length ? "Common" : "Currency" }, ...common.map((c) => h("option", { value: c }, c))));
@@ -376,7 +374,7 @@ export function mount({ root, params, close }) {
         blankAmtEl.classList.add("is-autobalance");
         if (!focused?.isExpr) hintEl.textContent = `Blank posting will balance to ${formatted}.`;
       } else if (!focused?.isExpr) {
-        hintEl.textContent = "Already balanced (blank posting would be 0).";
+        hintEl.textContent = "Already balanced";
       }
       return;
     }
@@ -476,7 +474,7 @@ export function mount({ root, params, close }) {
     mode = "raw";
     showPanes();
     const n = slot("notice");
-    n.textContent = "This transaction has posting comments, a code, or secondary dates, so it opens as raw text to keep them.";
+    n.textContent = "Contains comments, code, or secondary dates — opening raw text.";
     n.hidden = false;
   }
 
@@ -1028,7 +1026,7 @@ export function mount({ root, params, close }) {
         fillList($("#atx-accounts"), [...knownAccounts]);
         fillList($("#atx-descriptions"), [...knownDescriptions]);
       }
-      slot("batch-status").textContent = `Added ${addedCount} ${addedCount === 1 ? "transaction" : "transactions"}. Add another, or press Done.`;
+      slot("batch-status").textContent = `Added ${addedCount}.`;
       $('[data-act="cancel"]').textContent = "Done";
       if (mode === "raw") {
         const nextDate = learned?.date || form.elements.date.value || todayIso();

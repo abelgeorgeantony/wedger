@@ -11,7 +11,8 @@ import { h, icon, parseUri, fileUri, extOf, debounce } from "../core.js";
 import { fileLinkEl, resolveWorkspaceFile } from "../file-icons.js";
 import { basename, dirname, isJournalExt, isJournalSyntaxExt, resolveIncludePath, collectIncludeGraph, KNOWN_EXTS } from "../paths.js";
 import { initMenubar } from "../menubar.js";
-import { fmtDate, fmtDateLong, fmtDayParts, txnMaxAbs, isNegativeText, extractJournalCommodities, parseTxnText } from "../format.js";
+import { fmtDate, fmtDateLong, fmtDayParts, txnMaxAbs, isNegativeText, parseTxnText } from "../format.js";
+import { workspaceIndex } from "../workspace-index.js";
 import { compileQuery, stepRange } from "../find.js";
 import { bindShortcutHints } from "../keyboard-shortcuts.js";
 import { createBoundEditor } from "../../codemirror/bundle.js";
@@ -747,7 +748,6 @@ export default {
       const all = $("[data-act=select-visible]", bar);
       all.disabled = busy || !ready || canSelect === 0;
       all.textContent = canSelect ? `Select all visible (${canSelect})` : "Select all visible";
-      all.title = "Selects only the transactions the list shows right now";
       const clear = $("[data-act=clear-selection]", bar);
       clear.disabled = busy || total === 0;
       clear.textContent = total ? `Clear selection (${total})` : "Clear selection";
@@ -815,16 +815,24 @@ export default {
     }
 
     function dialogContext() {
-      const commodities = extractJournalCommodities(txns, host.settings.get("defaultCommodity"));
-      const descriptions = [];
-      const seen = new Set();
-      for (let i = txns.length - 1; i >= 0; i--) {
-        const d = String(txns[i].description ?? "").trim();
-        if (!d) continue;
-        const k = d.toLowerCase();
-        if (!seen.has(k)) { seen.add(k); descriptions.push(d); }
-      }
-      return { commodities, descriptions };
+      const ctx = workspaceIndex.collectJournalContext({
+        activeFile: name(),
+        activeText: text,
+        activeTxns: txns,
+        files: host.files,
+        defaultCommodity: host.settings.get("defaultCommodity"),
+      });
+      const accounts = Promise.resolve(host.engine.accounts(text, { forecast, filePath: name() }))
+        .catch(() => [])
+        .then((engAccts) => {
+          const out = [];
+          const seen = new Set();
+          for (const a of [...(engAccts ?? []), ...ctx.accounts]) {
+            if (a && !seen.has(a)) { seen.add(a); out.push(a); }
+          }
+          return out;
+        });
+      return { accounts, commodities: ctx.commodities, descriptions: ctx.descriptions };
     }
 
     function revealById(id) {
@@ -870,13 +878,13 @@ export default {
       let snap = text;
       let snapForecast = forecast;
       let lastAddedId = null;
-      const { commodities, descriptions } = dialogContext();
+      const { accounts, commodities, descriptions } = dialogContext();
       const wsId = host.auth?.workspaceId || (host.auth?.user ? `${host.auth.provider}:${host.auth.user.subtitle || host.auth.user.login || "signed-in"}` : "guest");
       await host.dialogs.openTemplate("dialogs/add-transaction.html", {
         controller: "dialogs/add-transaction.js", wide: true, label: duplicateFrom ? "Duplicate transaction" : "Add transaction",
         params: {
           ...(duplicateFrom ? { txn: duplicateFrom, duplicate: true } : { draftKey: `add:${wsId}:${name()}` }),
-          accounts: host.engine.accounts(text, { forecast, filePath: name() }),
+          accounts,
           defaultCommodity: host.settings.get("defaultCommodity"),
           numberGrouping: host.settings.get("numberGrouping"),
           commodities,
@@ -925,13 +933,13 @@ export default {
       const targetFile = editingIncluded ? t.sourceFile : null;
       const snapIncludedText = targetFile ? host.files.get(targetFile)?.content : null;
       let revealedId = null;
-      const { commodities, descriptions } = dialogContext();
+      const { accounts, commodities, descriptions } = dialogContext();
       await host.dialogs.openTemplate("dialogs/add-transaction.html", {
         controller: "dialogs/add-transaction.js", wide: true, label: "Edit transaction",
         params: {
           txn: t,
           targetFile,
-          accounts: host.engine.accounts(text, { forecast, filePath: name() }),
+          accounts,
           defaultCommodity: host.settings.get("defaultCommodity"),
           numberGrouping: host.settings.get("numberGrouping"),
           commodities,
@@ -1309,7 +1317,7 @@ export default {
       $("[data-pane=raw]").hidden = mode !== "raw";
       for (const r of bar.querySelectorAll("[name=view]")) r.checked = r.value === mode;
       for (const el of bar.querySelectorAll("[data-needs=rendered]")) el.disabled = mode !== "rendered" || !isJournal();
-      $("[data-slot=search-help]", bar).textContent = mode === "raw" ? "Enter for the next match, Shift+Enter for the previous." : "Filters the transactions below as you type.";
+      $("[data-slot=search-help]", bar).textContent = mode === "raw" ? "Enter next · Shift+Enter previous" : "";
       if (mode === "raw") setSelectMode(false);                 // the list is hidden: selection mode would be invisible
       if (searchInput.value) searchInput.dispatchEvent(new Event("input"));
       menu.close();

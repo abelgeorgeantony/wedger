@@ -60,7 +60,6 @@
     <div class="st-row">
       <div class="st-row__text">
         <div class="st-row__label" id="st-theme-label">Theme</div>
-        <div class="st-row__desc">System follows your device and switches by itself at night.</div>
       </div>
       <div class="seg st-row__control" role="group" aria-labelledby="st-theme-label" data-setting="theme">
         <button class="seg__btn" type="button" data-value="system" aria-pressed="false">System</button>
@@ -73,7 +72,6 @@
       <div class="st-size__head">
         <div class="st-row__text">
           <div class="st-row__label" id="st-size-label">Text size</div>
-          <div class="st-row__desc">Changes the whole app, including this page, as you adjust it.</div>
         </div>
         <button class="btn btn--small" type="button" data-act="font-reset">Reset</button>
       </div>
@@ -105,7 +103,7 @@
     <div class="st-row">
       <div class="st-row__text">
         <div class="st-row__label" id="st-view-label">Open files in</div>
-        <div class="st-row__desc">The view a journal, timeclock or timedot file starts in. You can switch any time from its View menu.</div>
+        <div class="st-row__desc">Starting view for journals &amp; time logs</div>
       </div>
       <div class="seg st-row__control" role="group" aria-labelledby="st-view-label" data-setting="defaultView">
         <button class="seg__btn" type="button" data-value="rendered" aria-pressed="false">Rendered</button>
@@ -115,14 +113,13 @@
     <div class="st-row">
       <div class="st-row__text">
         <div class="st-row__label" id="st-lines-label">Line numbers</div>
-        <div class="st-row__desc">Show them beside the raw text.</div>
       </div>
       <label class="switch st-row__control"><input type="checkbox" role="switch" data-setting="lineNumbers" aria-labelledby="st-lines-label"><span class="switch__track" aria-hidden="true"></span></label>
     </div>
     <div class="st-row">
       <div class="st-row__text">
         <div class="st-row__label" id="st-save-label">Save as you type</div>
-        <div class="st-row__desc">Edits in the raw text are saved automatically. Turn this off to save with <span data-slot="save-shortcut">Ctrl + S</span> instead.</div>
+        <div class="st-row__desc">Off: save manually with <span data-slot="save-shortcut">Ctrl + S</span></div>
       </div>
       <label class="switch st-row__control"><input type="checkbox" role="switch" data-setting="autoSave" aria-labelledby="st-save-label"><span class="switch__track" aria-hidden="true"></span></label>
     </div>
@@ -136,7 +133,7 @@
     <div class="st-row">
       <div class="st-row__text">
         <div class="st-row__label" id="st-group-label">Digit grouping</div>
-        <div class="st-row__desc">How big numbers are separated in summaries and reports. Automatic uses lakh grouping for ₹ and thousands for everything else.</div>
+        <div class="st-row__desc">Automatic: lakh for ₹, thousands otherwise</div>
       </div>
       <select class="select st-select st-row__control" data-setting="numberGrouping" aria-labelledby="st-group-label">
         <option value="auto">Automatic</option>
@@ -148,7 +145,7 @@
     <div class="st-row">
       <div class="st-row__text">
         <div class="st-row__label" id="st-commodity-label">Default currency symbol</div>
-        <div class="st-row__desc">Added to amounts you type without one in the transaction form. Leave empty to keep amounts exactly as typed.</div>
+        <div class="st-row__desc">Added when an amount omits a symbol</div>
       </div>
       <input class="input st-input-short st-row__control" type="text" maxlength="6" placeholder="e.g. ₹" data-setting="defaultCommodity" autocomplete="off" aria-labelledby="st-commodity-label">
     </div>
@@ -162,14 +159,14 @@
     <div class="st-row">
       <div class="st-row__text">
         <div class="st-row__label" id="st-tabs-label">Reopen my tabs on start</div>
-        <div class="st-row__desc">Pick up where you left off. When off, Wedger always starts on the Welcome page.</div>
+        <div class="st-row__desc">Off: start on Welcome</div>
       </div>
       <label class="switch st-row__control"><input type="checkbox" role="switch" data-setting="restoreTabs" aria-labelledby="st-tabs-label"><span class="switch__track" aria-hidden="true"></span></label>
     </div>
     <div class="st-row">
       <div class="st-row__text">
         <div class="st-row__label" id="st-week-label">Week starts on</div>
-        <div class="st-row__desc">For the Activity calendar.</div>
+        <div class="st-row__desc">Activity calendar</div>
       </div>
       <div class="seg st-row__control" role="group" aria-labelledby="st-week-label" data-setting="weekStart">
         <button class="seg__btn" type="button" data-value="monday" aria-pressed="false">Monday</button>
@@ -184,7 +181,7 @@
   <h2 class="st-group__title" id="st-shortcuts">Keyboard shortcuts</h2>
   <div class="st-card">
     <div class="st-keys__intro">
-      <p class="st-row__desc" id="st-shortcuts-help">Choose Change, then press the keys you want. Esc cancels. Shortcuts are saved in this browser only, and they stay out of your way while you type (modified commands like Save, Search and tab navigation still work inside editors).</p>
+      <p class="st-row__desc" id="st-shortcuts-help">Click Change, press keys. Stored locally.</p>
       <button class="btn btn--small" type="button" data-act="shortcuts-reset">Reset shortcuts</button>
     </div>
     <ul class="st-keys" data-slot="shortcut-list" aria-label="Keyboard shortcuts"></ul>
@@ -207,7 +204,7 @@
     <div class="st-row">
       <div class="st-row__text">
         <div class="st-row__label">Restore from a .zip backup</div>
-        <div class="st-row__desc">Import files back from a Wedger .zip backup. You can review every file before anything is written.</div>
+        <div class="st-row__desc">Review files before importing</div>
       </div>
       <label class="btn st-row__control" style="cursor:pointer"><span class="icon icon--import-file" aria-hidden="true"></span>Restore .zip<input class="sr-only" type="file" accept=".zip,application/zip" data-act="restore-input"></label>
     </div>
@@ -215,7 +212,7 @@
 </section>
 
 <div class="st-footer">
-  <p>Settings never leave this browser.</p>
+  <p>Stored locally</p>
   <button class="btn" type="button" data-act="reset-all">Reset these settings</button>
 </div>
 

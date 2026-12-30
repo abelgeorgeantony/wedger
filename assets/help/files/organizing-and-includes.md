@@ -8,7 +8,8 @@ As your ledger grows, you can organize files into **folders** (such as `2025/jan
 ## Organizing files in folders
 
 - **Create folders**: click the **New folder** icon in the **Files** header (or right-click empty space in the file list) and type a folder name inline—press **Enter** to create or **Escape** to cancel. You can also create nested subfolders from any folder's hover buttons or `⋮` menu (**New subfolder…**).
-- **Create files inside a folder**: select a folder and click **New file**, or click the `+` (**New file**) icon on a folder row (or `⋮ → New file…`). You only enter the filename—never a manual folder path.
+- **Create files inside a folder**: select a folder (including an empty folder) and click **New file** (or press [[shortcut:newFile]]), or click the `+` (**New file**) icon on a folder row (`⋮ → New file…`). You can also pick any destination from the **Folder** selector or type `subfolder/name` directly in **File name** to create nested folders on the fly.
+- **Empty folders stay put**: creating a folder persists it locally, and moving or deleting the last file inside a folder keeps the empty folder in your workspace until you delete it explicitly. Running a GitHub pull/sync preserves local empty placeholder folders.
 - **Move files & folders**: drag and drop any file or folder onto another folder (or onto the **Files** header / list background to move it back to root). On touch devices or with the keyboard, open `⋮ → Move to…` on any file or folder to pick a destination from the folder tree.
 - **Rename inline**: open `⋮ → Rename` (or press `F2` on a focused sidebar row) to rename a file or folder right inside the tree.
 - **Collapse all**: click the **Collapse all folders** icon in the **Files** header whenever you want to fold the tree back up.

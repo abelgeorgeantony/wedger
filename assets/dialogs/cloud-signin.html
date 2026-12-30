@@ -8,7 +8,6 @@
 
   .cs-err { margin-top: .75rem; }
   .cs-info { margin-bottom: .85rem; }
-  .cs-foot-note { margin-right: auto; font-size: .8rem; color: var(--text-faint); font-family: var(--font-read); }
 
   .cs-token-row { display: flex; gap: .4rem; align-items: center; }
   .cs-token-row .input { flex: 1; min-width: 0; font-family: var(--font-raw); font-size: .88rem; }
@@ -19,22 +18,7 @@
   }
   .cs-remember input { margin: 0; }
 
-  .cs-guide {
-    margin-top: .85rem; padding: .7rem .85rem;
-    background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm);
-    font-family: var(--font-read); font-size: .84rem; color: var(--text-muted);
-  }
-  .cs-guide summary { cursor: pointer; font-weight: 600; color: var(--text); user-select: none; }
-  .cs-guide__body { margin-top: .6rem; line-height: 1.5; }
-  .cs-guide__body ol { margin: .35rem 0 0 1.2rem; padding: 0; }
-  .cs-guide__body li { margin-bottom: .4rem; }
-  .cs-guide__body li:last-child { margin-bottom: 0; }
-  .cs-guide__link {
-    display: inline-flex; align-items: center; gap: .3rem;
-    font-weight: 600;
-  }
-  .cs-guide__classic { margin-top: .55rem; padding-top: .55rem; border-top: 1px solid var(--border); font-size: .8rem; }
-  .cs-guide__classic summary { font-weight: 500; color: var(--text-muted); }
+  .cs-guide-row { margin: .65rem 0 0; font-family: var(--font-read); font-size: .84rem; }
 
   .cs-who {
     display: flex; align-items: center; gap: .7rem;
@@ -84,9 +68,9 @@
   .cs-advanced__meta { font-weight: 400; font-size: .78rem; color: var(--text-muted); font-family: var(--font-raw); }
   .cs-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: .7rem; margin-top: .75rem; }
   .cs-hint { margin: .25rem 0 0; font-size: .78rem; color: var(--text-muted); font-family: var(--font-read); }
+  .cs-hint:empty { display: none; }
   @media (max-width: 520px) {
     .cs-grid2 { grid-template-columns: 1fr; }
-    .cs-foot-note { display: none; }
   }
 </style>
 
@@ -112,7 +96,7 @@
     <div class="cs-head">
       <h2 class="dialog__title" data-slot="gh-token-title">GitHub sync</h2>
     </div>
-    <p class="cs-sub">Sync your plain-text files directly to a private GitHub repository. Your token stays in this browser and is sent only to GitHub — no Wedger server ever sees your files.</p>
+    <p class="cs-sub">Token stays in this browser, sent only to GitHub.</p>
 
     <div class="banner banner--info cs-info" data-slot="gh-reconnect-info" role="status" hidden></div>
 
@@ -126,39 +110,16 @@
 
     <label class="cs-remember">
       <input type="checkbox" name="remember" checked>
-      <span>Remember token on this device (uncheck on shared computers)</span>
+      <span>Remember token on this device</span>
     </label>
 
-    <details class="cs-guide" data-slot="gh-guide" open>
-      <summary>How to create a token (takes 1 minute)</summary>
-      <div class="cs-guide__body">
-        <ol>
-          <li>
-            Have a private repository ready — or
-            <a class="link cs-guide__link" href="https://github.com/new?name=wedger-ledger&visibility=private&description=Plain-text+accounting+files+for+Wedger" target="_blank" rel="noopener noreferrer">create one on GitHub ↗</a>
-            (keep it <strong>Private</strong>).
-          </li>
-          <li>
-            <a class="link cs-guide__link" href="https://github.com/settings/personal-access-tokens/new?name=Wedger+Sync&description=Sync+plain-text+accounting+files+with+Wedger&contents=write" target="_blank" rel="noopener noreferrer">Open GitHub's token page (prefilled) ↗</a>,
-            pick <strong>Only select repositories</strong> → your ledger repo, and verify <strong>Contents: Read and write</strong>.
-          </li>
-          <li>Click <strong>Generate token</strong> and paste it above.</li>
-        </ol>
-
-        <details class="cs-guide__classic">
-          <summary>Using a classic token instead?</summary>
-          <div style="margin-top:.35rem;">
-            <a class="link cs-guide__link" href="https://github.com/settings/tokens/new?scopes=repo&description=Wedger+Sync" target="_blank" rel="noopener noreferrer">Create a classic token with <code>repo</code> scope ↗</a>
-            (grants access to all your private repos; a fine-grained token above is safer).
-          </div>
-        </details>
-      </div>
-    </details>
+    <p class="cs-guide-row">
+      <button type="button" class="link-btn" data-act="open-token-help">How to create a token ↗</button>
+    </p>
 
     <div class="banner banner--error cs-err" data-slot="gh-token-err" role="alert" hidden></div>
   </div>
   <div class="dialog__actions">
-    <span class="cs-foot-note">You can also stay local-only on this device.</span>
     <button type="button" class="btn" data-act="cancel">Cancel</button>
     <button type="submit" class="btn btn--primary" data-slot="gh-verify-btn">Continue</button>
   </div>
@@ -194,7 +155,7 @@
         <div class="cs-repolist__empty" data-slot="repo-truncated" style="padding:.5rem .7rem;font-size:.78rem;" hidden></div>
       </div>
       <div class="cs-manual-row">
-        <span data-slot="selected-repo-hint">Select a repository above or type <code>owner/repo</code> and click Look up.</span>
+        <span data-slot="selected-repo-hint">Pick a repo or enter <code>owner/repo</code></span>
         <a class="link" href="https://github.com/new?name=wedger-ledger&visibility=private&description=Plain-text+accounting+files+for+Wedger" target="_blank" rel="noopener noreferrer">New private repo ↗</a>
       </div>
     </div>
@@ -209,13 +170,13 @@
           <span class="field__label">Branch</span>
           <input class="input" type="text" name="branch" value="main" list="cs-gh-branches" autocomplete="off" spellcheck="false">
           <datalist id="cs-gh-branches" data-slot="branch-list"></datalist>
-          <p class="cs-hint" data-slot="branch-hint">Uses the repository's default branch.</p>
+          <p class="cs-hint" data-slot="branch-hint"></p>
         </label>
 
         <label class="field">
           <span class="field__label">Folder</span>
           <input class="input" type="text" name="folder" placeholder="Repository root" autocomplete="off" spellcheck="false">
-          <p class="cs-hint">Leave blank for root, or a subfolder like <code>ledger</code>.</p>
+          <p class="cs-hint">Blank = repo root</p>
         </label>
       </div>
     </details>

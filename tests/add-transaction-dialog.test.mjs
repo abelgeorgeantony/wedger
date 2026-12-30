@@ -228,7 +228,7 @@ if (!jsdom) {
     assert.equal(d.root.querySelector("#atx-date").value, "2026-06-15");
     assert.equal(d.root.querySelector("#atx-desc").value, "");
     assert.equal(d.root.querySelector('[data-act="cancel"]').textContent, "Done");
-    assert.match(d.root.querySelector('[data-slot="batch-status"]').textContent, /Added 1 transaction/);
+    assert.match(d.root.querySelector('[data-slot="batch-status"]').textContent, /Added 1\./);
     d.cleanup();
   });
 

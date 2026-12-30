@@ -217,7 +217,7 @@
   <div class="atx__head">
     <div class="atx__heading">
       <h2 class="dialog__title" data-slot="title">Add transaction</h2>
-      <p class="dialog__message" data-slot="subtitle">hledger checks that it balances before anything is saved.</p>
+      <p class="dialog__message" data-slot="subtitle"></p>
     </div>
     <div class="atx__tabs" role="radiogroup" aria-label="Entry mode">
       <label><input type="radio" name="mode" value="form" checked> Form</label>
@@ -247,7 +247,7 @@
         <div class="atx__posthead"><span class="field__label">Postings</span><span class="atx__count" data-slot="count"></span></div>
         <div class="atx__postings" data-slot="postings"></div>
         <button class="btn btn--small btn--ghost atx__add-btn" type="button" data-act="add-posting"><span class="icon icon--plus" aria-hidden="true"></span> Add posting</button>
-        <p class="atx__hint" data-slot="hint">Leave one amount empty and hledger fills in the balancing amount.</p>
+        <p class="atx__hint" data-slot="hint">Leave one amount blank to auto-balance</p>
       </div>
     </div>
 
@@ -257,7 +257,7 @@
 
     <label class="check atx__again" data-slot="again-row">
       <input type="checkbox" name="again">
-      <span>Keep this window open to add another transaction</span>
+      <span>Add another</span>
     </label>
 
     <p class="atx__batch" data-slot="batch-status" role="status" aria-live="polite"></p>

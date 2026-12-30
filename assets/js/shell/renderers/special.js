@@ -6,8 +6,8 @@
  * lives in index.html.
  *
  * Templates can wire simple behaviour declaratively:
- *   data-open="wedger:create-file"   open another file in the viewer
- *   data-action="sign-in|sign-out|close"
+ *   data-open="wedger:import-file"   open another file in the viewer
+ *   data-action="new-file|sign-in|sign-out|close"
  *   data-show="signed-in|signed-out" show only in that auth state
  * Anything richer goes in the controller:
  *   export function mount({ root, view, host, assets, params, menubar })
@@ -42,7 +42,8 @@ export default {
         host.open(t.dataset.open, params ? { params } : undefined);
         return;
       }
-      if (t.dataset.action === "sign-in") host.auth.signIn();
+      if (t.dataset.action === "new-file") host.actions.newFile();
+      else if (t.dataset.action === "sign-in") host.auth.signIn();
       else if (t.dataset.action === "sign-out") host.auth.signOut();
       else if (t.dataset.action === "close") view.close();
     });

@@ -75,7 +75,7 @@ export const disposeAll = () => { while (mounted.length) { try { mounted.pop().d
 
 export const read = (p) => readFileSync(new URL(`../assets/${p}`, import.meta.url), "utf8");
 
-/** Mounts a wizard page (create-file, import-file) the way the special renderer does. */
+/** Mounts a special page (welcome, import-file, etc.) the way the special renderer does. */
 export async function mountSpecial(name, { files = {}, assetsJson = {} } = {}) {
   const env = await load();
   if (!env) return null;
