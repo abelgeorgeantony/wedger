@@ -412,9 +412,8 @@ if (!jsdom) {
     assert.equal(rp.type, "balance"); assert.equal(rp.file, "a.timeclock"); assert.equal(rp.query, "acct:work"); assert.equal(rp.label, "Balance");
     click(q(`[data-report="printtext"]`, bar)); await flush();
     assert.equal(V.rec.reports.length, 2); assert.equal(V.rec.reports[1].label, "Print");
-    click(q("[data-file-action=download]", bar));
-    assert.equal(V.rec.exports.length, 1); assert.equal(V.rec.exports[0][0], "a.timeclock");
-    t.diagnostic('timeclock reports: runs hledger reports with file/text/query, download exports current text');
+    assert.equal(q("[data-file-action=download]", bar), null, "file download lives in sidebar, not file menu bar");
+    t.diagnostic('timeclock reports: runs hledger reports with file/text/query');
 
     // --- dialogs: clock in, then edit keeps a running session running, then clock out
     await V.act("clock-in");

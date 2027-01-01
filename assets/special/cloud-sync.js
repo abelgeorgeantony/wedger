@@ -1,6 +1,7 @@
 /* special/cloud-sync.js — GitHub sync status, staged commits, conflicts, and repository settings. */
 import { h, relativeTime } from "../js/shell/core.js";
 import { fileLinkEl } from "../js/shell/file-icons.js";
+import { isConfigFile } from "../js/shell/paths.js";
 import { computeLineDiff } from "../js/shell/github-sync-engine.js";
 
 const STATUS_LABEL = {
@@ -106,6 +107,7 @@ export function mount({ root, host }) {
       h("div", { class: "gs-diff-box", style: "margin-top:.75rem;" },
         h("table", { class: "gs-diff-table" }, h("tbody", {}, ...rows))));
 
+    const isConfig = isConfigFile(c.name);
     const actionBtns = c.kind === "delete-modify"
       ? [
           h("button", { class: "btn", type: "button", onclick: () => d.close(null) }, "Close"),
@@ -115,9 +117,9 @@ export function mount({ root, host }) {
       : [
           h("button", { class: "btn", type: "button", onclick: () => d.close(null) }, "Close"),
           h("button", { class: "btn", type: "button", onclick: () => choose("local") }, c.kind === "rename-modify" ? "Keep renamed" : "Keep local"),
-          h("button", { class: "btn", type: "button", onclick: () => choose("remote") }, "Use GitHub"),
-          h("button", { class: "btn btn--primary", type: "button", onclick: () => choose("both") }, "Keep both"),
-        ];
+          h("button", { class: isConfig ? "btn btn--primary" : "btn", type: "button", onclick: () => choose("remote") }, "Use GitHub"),
+          !isConfig && h("button", { class: "btn btn--primary", type: "button", onclick: () => choose("both") }, "Keep both"),
+        ].filter(Boolean);
 
     const actions = h("div", { class: "dialog__actions" }, ...actionBtns);
     d = host.dialogs.showDialog(h("div", {}, body, actions), { label: `Compare ${c.name}`, wide: true });
@@ -207,6 +209,7 @@ export function mount({ root, host }) {
     card.hidden = conflicts.length === 0;
     if (!conflicts.length) return;
     slot("conflicts-list").replaceChildren(...conflicts.map((c) => {
+      const isConfig = isConfigFile(c.name);
       const actions = c.kind === "delete-modify"
         ? [
             h("button", { class: "btn btn--small", type: "button", onclick: () => openConflictDiffModal(c) }, "Compare"),
@@ -216,9 +219,9 @@ export function mount({ root, host }) {
         : [
             h("button", { class: "btn btn--small", type: "button", onclick: () => openConflictDiffModal(c) }, "Compare"),
             h("button", { class: "btn btn--small", type: "button", onclick: () => host.sync.resolveConflict(c.name, "local") }, c.kind === "rename-modify" ? "Keep renamed" : "Keep local"),
-            h("button", { class: "btn btn--small", type: "button", onclick: () => host.sync.resolveConflict(c.name, "remote") }, "Use GitHub"),
-            h("button", { class: "btn btn--small btn--primary", type: "button", onclick: () => host.sync.resolveConflict(c.name, "both") }, "Keep both"),
-          ];
+            h("button", { class: `btn btn--small${isConfig ? " btn--primary" : ""}`, type: "button", onclick: () => host.sync.resolveConflict(c.name, "remote") }, "Use GitHub"),
+            !isConfig && h("button", { class: "btn btn--small btn--primary", type: "button", onclick: () => host.sync.resolveConflict(c.name, "both") }, "Keep both"),
+          ].filter(Boolean);
       return h("div", { class: "gs-conflict" },
         h("div", {},
           h("div", { class: "gs-conflict__name" }, fileLinkEl(c.name, host, { showIcon: true })),

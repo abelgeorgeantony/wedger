@@ -9,7 +9,8 @@
  */
 import { h, icon, parseUri, fileUri, extOf, debounce } from "../core.js";
 import { fileLinkEl, resolveWorkspaceFile } from "../file-icons.js";
-import { basename, dirname, isJournalExt, isJournalSyntaxExt, resolveIncludePath, collectIncludeGraph, KNOWN_EXTS } from "../paths.js";
+import { dirname, isConfigFile, isJournalExt, isJournalSyntaxExt, resolveIncludePath, collectIncludeGraph, KNOWN_EXTS } from "../paths.js";
+import { parseConfigText, serializeConfig, validateConfigText } from "../config.js";
 import { initMenubar } from "../menubar.js";
 import { fmtDate, fmtDateLong, fmtDayParts, txnMaxAbs, isNegativeText, parseTxnText } from "../format.js";
 import { workspaceIndex } from "../workspace-index.js";
@@ -45,9 +46,12 @@ const longDate = (iso) => { const s = fmtDateLong(iso); return /invalid/i.test(s
 
 export default {
   async mount(view, { host, assets, contrib }) {
+    const name = () => parseUri(view.uri).path;
+    const isConfig = () => isConfigFile(name());
+    const menuTemplate = isConfig() ? "views/config-menu.html" : (contrib?.menuTemplate ?? "views/journal-menu.html");
     const [html, menuHtml] = await Promise.all([
       assets.text(contrib?.template ?? "views/journal.html"),
-      assets.text(contrib?.menuTemplate ?? "views/journal-menu.html"),
+      assets.text(menuTemplate),
     ]);
     const root = h("div", { class: "jv" });
     root.innerHTML = html;
@@ -60,7 +64,6 @@ export default {
     const slot = (n, scope = root) => scope.querySelector(`[data-slot="${n}"]`);
 
     /* ------------------------------------------------------------ state */
-    const name = () => parseUri(view.uri).path;
     const isJournal = () => isJournalExt(name());
     let savedText = host.files.get(name())?.content ?? "";
     let text = savedText;
@@ -573,15 +576,18 @@ export default {
         ...(items.length > 1 ? [h("button", { class: "jv__chips-clear", type: "button", title: "Clear all filters, the search and the sort order", onclick: resetAll }, "Reset all")] : []));
       // The Filters badge counts the filter fields in force. Search and sort have their own chips and are never counted here.
       const badge = $("[data-slot=filter-count]", bar);
-      const n = Object.values(eff).filter(hasValue).length;
-      badge.hidden = !n; badge.textContent = n;
-      badge.title = n ? `${n} ${n === 1 ? "filter" : "filters"} on` : "";
+      if (badge) {
+        const n = Object.values(eff).filter(hasValue).length;
+        badge.hidden = !n; badge.textContent = n;
+        badge.title = n ? `${n} ${n === 1 ? "filter" : "filters"} on` : "";
+      }
     }
 
     /** Explains, in the menu and above the list, any filter that was left out because it contradicted another. */
     function drawFilterIssues() {
-      const { issues } = effectiveFilters();
       const el = $("[data-slot=filter-error]", bar);
+      if (!el) return;
+      const { issues } = effectiveFilters();
       el.hidden = !issues.length;
       el.textContent = issues.join("\n");
     }
@@ -725,11 +731,13 @@ export default {
       const ready = loadState === "ok";
 
       const trigger = $("[data-menu=transactions] .menubar__btn", bar);
-      trigger.dataset.active = String(selectMode);
+      if (trigger) trigger.dataset.active = String(selectMode);
       const badge = slot("sel-badge", bar);
-      badge.hidden = !selectMode || total === 0;
-      badge.replaceChildren(String(total), h("span", { class: "sr-only" }, " selected"));
-      badge.title = total ? `${total} selected` : "";
+      if (badge) {
+        badge.hidden = !selectMode || total === 0;
+        badge.replaceChildren(String(total), h("span", { class: "sr-only" }, " selected"));
+        badge.title = total ? `${total} selected` : "";
+      }
 
       slot("selbar").hidden = !selectMode || !ready;
       slot("sel-count").textContent = busy ? "Deleting…" : `${total} selected`;
@@ -742,18 +750,26 @@ export default {
 
       for (const btn of bar.querySelectorAll("[data-act=add-txn]")) btn.disabled = !canAdd();
       const toggle = $("[data-act=toggle-select]", bar);
-      toggle.setAttribute("aria-pressed", String(selectMode));
-      toggle.textContent = selectMode ? "Exit selection mode" : "Select transactions";
-      toggle.disabled = busy || !ready;
+      if (toggle) {
+        toggle.setAttribute("aria-pressed", String(selectMode));
+        toggle.textContent = selectMode ? "Exit selection mode" : "Select transactions";
+        toggle.disabled = busy || !ready;
+      }
       const all = $("[data-act=select-visible]", bar);
-      all.disabled = busy || !ready || canSelect === 0;
-      all.textContent = canSelect ? `Select all visible (${canSelect})` : "Select all visible";
+      if (all) {
+        all.disabled = busy || !ready || canSelect === 0;
+        all.textContent = canSelect ? `Select all visible (${canSelect})` : "Select all visible";
+      }
       const clear = $("[data-act=clear-selection]", bar);
-      clear.disabled = busy || total === 0;
-      clear.textContent = total ? `Clear selection (${total})` : "Clear selection";
+      if (clear) {
+        clear.disabled = busy || total === 0;
+        clear.textContent = total ? `Clear selection (${total})` : "Clear selection";
+      }
       const del = $("[data-act=delete-selected]", bar);
-      del.disabled = busy || sel === 0;
-      del.textContent = sel ? `Delete selected (${sel})…` : "Delete selected…";
+      if (del) {
+        del.disabled = busy || sel === 0;
+        del.textContent = sel ? `Delete selected (${sel})…` : "Delete selected…";
+      }
     }
 
     /** Day pills stick below the selection bar while it is showing (it is sticky at the top of the same scroll area). */
@@ -1217,12 +1233,14 @@ export default {
     const clearFiltersBtn = $("[data-act=clear-filters]", bar);
 
     const readFilters = () => {
+      if (!filterForm) return;
       const data = new FormData(filterForm);
       filters = Object.fromEntries(Object.keys(FILTER_LABELS).map((k) => [k, String(data.get(k) ?? "").trim()]));
     };
     function syncFilterForm() {
+      if (!filterForm) return;
       for (const k of Object.keys(FILTER_LABELS)) filterForm.elements[k].value = filters[k] ?? "";
-      clearFiltersBtn.disabled = !Object.values(filters).some(hasValue);
+      if (clearFiltersBtn) clearFiltersBtn.disabled = !Object.values(filters).some(hasValue);
     }
     function syncSortForm() { for (const r of sortRadios) r.checked = r.value === sort; }
 
@@ -1233,11 +1251,16 @@ export default {
     }
 
     /** Filtering feels immediate: text is debounced, everything else applies on change. */
-    const applyFilterInput = () => { readFilters(); clearFiltersBtn.disabled = !Object.values(filters).some(hasValue); drawFilterIssues(); drawList(); };
+    const applyFilterInput = () => {
+      readFilters();
+      if (clearFiltersBtn) clearFiltersBtn.disabled = !Object.values(filters).some(hasValue);
+      drawFilterIssues();
+      drawList();
+    };
     const applyFilterSoon = debounce(applyFilterInput, 150);
-    filterForm.addEventListener("input", applyFilterSoon);
-    filterForm.addEventListener("change", applyFilterSoon.flush);
-    filterForm.addEventListener("submit", (e) => e.preventDefault());          // Enter in a field must not reload the page
+    filterForm?.addEventListener("input", applyFilterSoon);
+    filterForm?.addEventListener("change", applyFilterSoon.flush);
+    filterForm?.addEventListener("submit", (e) => e.preventDefault());          // Enter in a field must not reload the page
 
     function clearFilters() {                                                   // filters only: search and sort are left alone
       applyFilterSoon.cancel();
@@ -1294,12 +1317,65 @@ export default {
       const hasOpts = Object.keys(options).length > 0;
       host.reports.run(type, { file: name(), text, query: q, forecast, ...(hasOpts ? { options } : {}) });
     }
+    /* ---------------------------------------------------- wedger.config */
+    function formatConfig() {
+      const parsed = parseConfigText(text);
+      if (!parsed.ok) {
+        host.notify(`Can't format wedger.config: ${parsed.error}`, "error");
+        return;
+      }
+      const formatted = serializeConfig(parsed.raw);
+      if (formatted === text) {
+        host.notify("wedger.config is already formatted.", "info");
+        return;
+      }
+      editor.setValue(formatted, { resetHistory: false });
+      text = formatted;
+      markDirty();
+      updatePos();
+      renderStatus();
+      if (query.trim()) { countRaw(); paintSearchCount(); }
+      host.sync.noteActivity?.();
+      if (host.settings.get("autoSave")) autosave();
+      host.notify("Formatted wedger.config.", "ok");
+    }
+
+    function validateConfig() {
+      const res = validateConfigText(text);
+      if (!res.ok) {
+        host.notify(res.error, "error");
+        return;
+      }
+      if (res.warnings.length) {
+        host.notify(`Valid JSON, but invalid values will use defaults: ${res.warnings.join(", ")}.`, "info");
+        return;
+      }
+      host.notify("wedger.config is valid.", "ok");
+    }
+
+    async function resetConfig() {
+      const ok = await host.dialogs.confirm({
+        title: "Reset wedger.config to defaults?",
+        message: "All general, desktop, mobile, and keyboard shortcut settings in wedger.config will be restored to their defaults.",
+        confirmLabel: "Reset to defaults",
+        danger: true,
+      });
+      if (!ok || disposed) return;
+      autosave.cancel();
+      host.settings.resetAll();
+      reloadFromStore();
+      host.notify("Reset wedger.config to defaults.", "ok");
+    }
+
     bar.addEventListener("click", (e) => {
       const rep = e.target.closest("[data-report]");
       if (rep) { runReport(rep.dataset.report); return; }
-      if (e.target.closest("[data-file-action=download]")) { menu.close(); host.download(basename(name()), text); return; }
       const act = e.target.closest("[data-act]")?.dataset.act;
       if (!act || e.target.closest("button")?.disabled) return;
+      if (act === "open-settings") { menu.close(); flushNow(); host.open("wedger:settings"); return; }
+      if (act === "format-config") { menu.close(); formatConfig(); return; }
+      if (act === "validate-config") { menu.close(); validateConfig(); return; }
+      if (act === "reset-config") { menu.close(); resetConfig(); return; }
       if (act === "add-txn") { menu.close(); addTxn(); return; }
       if (act === "clear-filters") { clearFilters(); return; }
       if (act === "toggle-select") { menu.close(); setSelectMode(!selectMode); }
@@ -1307,7 +1383,7 @@ export default {
       else if (act === "clear-selection") { clearSelection(); }
       else if (act === "delete-selected") { menu.close(); deleteSelected(); }
     });
-    $("[name=forecast]", bar).addEventListener("change", (e) => { forecast = e.target.checked; if (mode === "rendered") refreshData(); });
+    $("[name=forecast]", bar)?.addEventListener("change", (e) => { forecast = e.target.checked; if (mode === "rendered") refreshData(); });
 
     /* ------------------------------------------------------------ view mode */
     function setMode(next, { initial = false } = {}) {
@@ -1333,15 +1409,13 @@ export default {
     for (const r of bar.querySelectorAll("[name=view]")) r.addEventListener("change", () => { if (r.checked) setMode(r.value); });
     const renderedRadio = $("[name=view][value=rendered]", bar);
     if (!isJournal()) {
-      renderedRadio.disabled = true;
+      if (renderedRadio) renderedRadio.disabled = true;
       for (const el of bar.querySelectorAll("[data-needs=journal]")) el.disabled = true;
       bar.querySelector("[data-slot=view-shortcut]")?.remove();
-      const rawDl = bar.querySelector("[data-slot=raw-download-group]");
-      if (rawDl) rawDl.hidden = false;
       const viewBtn = bar.querySelector('[data-menu="view"] > .menubar__btn');
       if (viewBtn) {
         viewBtn.removeAttribute("data-shortcut-title");
-        viewBtn.title = "View and download";
+        viewBtn.title = "View";
       }
     }
 
@@ -1543,7 +1617,7 @@ export default {
       save,
       flush: flushNow,
       reloadFromStore,
-      hasParseError: () => isJournal() && loadState === "parse-error",
+      hasParseError: () => (isJournal() && loadState === "parse-error") || (isConfigFile(name()) && !parseConfigText(text).ok),
       dispose({ discard = false } = {}) {
         disposed = true; settleLoad();
         if (!discard && host.settings.get("autoSave") && host.files.exists(name())) autosave.flush(); else autosave.cancel();

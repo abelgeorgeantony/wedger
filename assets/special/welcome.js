@@ -5,6 +5,7 @@
  * persisted history in browser storage (settings, shortcuts, saved files, tabs, or prior usage).
  */
 import { installSampleWorkspace } from "../js/shell/sample-workspace.js";
+import { isConfigFile } from "../js/shell/paths.js";
 
 const SEEN_KEY = "wedger_seen_user";
 const TABS_KEY = "wedger_open_tabs";
@@ -57,18 +58,30 @@ export function markReturningUser(storage = defaultStorage()) {
   try { storage?.setItem?.(SEEN_KEY, "1"); } catch { /* storage blocked */ }
 }
 
+function isConfigVfsKey(key) {
+  if (key.startsWith("hledger_vfs_v2_")) {
+    const sep = key.indexOf(":", "hledger_vfs_v2_".length);
+    return sep >= 0 && isConfigFile(key.slice(sep + 1));
+  }
+  if (key.startsWith("hledger_vfs_")) {
+    return key.toLowerCase().endsWith("_wedger.config");
+  }
+  return false;
+}
+
 /** True when any signal indicates the user is not brand new to Wedger. */
 export function isExistingUser(host, { storage = defaultStorage(), session = defaultSession() } = {}) {
-  if ((host?.files?.list?.() ?? []).length > 0) return true;
+  if ((host?.files?.list?.() ?? []).some((f) => !isConfigFile(f?.name))) return true;
   if (host?.auth?.user) return true;
-  if ((host?.auth?.guestFiles?.() ?? []).length > 0) return true;
+  if ((host?.auth?.guestFiles?.() ?? []).some((f) => !isConfigFile(f?.name))) return true;
 
   if (safeGet(session, "wedger_github_session") != null) return true;
   for (const key of HISTORY_KEYS) {
     if (safeGet(storage, key) != null) return true;
   }
   for (const key of safeKeys(storage)) {
-    if (key.startsWith("hledger_vfs_") || key.startsWith("wedger_gh_pending_")) return true;
+    if (key.startsWith("wedger_gh_pending_")) return true;
+    if (key.startsWith("hledger_vfs_") && !isConfigVfsKey(key)) return true;
   }
 
   const rawTabs = safeGet(storage, TABS_KEY);
@@ -88,7 +101,7 @@ export function mount({ root, host }) {
 
   const syncVisibility = () => {
     const existing = isExistingUser(host);
-    if (existing && ((host.files?.list?.() ?? []).length > 0 || host.auth?.user)) {
+    if (existing && ((host.files?.list?.() ?? []).some((f) => !isConfigFile(f?.name)) || host.auth?.user)) {
       markReturningUser();
     }
     btn.hidden = existing;

@@ -22,7 +22,5 @@ Click the vertical action menu (`⋮`) on a file row in the sidebar (or right-cl
 
 Folders in the sidebar also have hover quick-actions and a `⋮` menu with **New file…**, **New subfolder…**, **Rename**, **Move to…**, and **Delete folder…**. See [Folders & include directives](wedger:help?topic=files/organizing-and-includes) for details.
 
-You can also download an open `.journal`, `.timeclock`, or `.timedot` file from its **Reports → Export → Download this file** menu entry.
-
 > [!TIP]
 > To back up every file on this device at once, open [Settings](wedger:settings) and click **Download .zip** under **Data on this device**.

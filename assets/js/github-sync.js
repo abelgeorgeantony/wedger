@@ -7,10 +7,12 @@
 // unborn/empty repository bootstrapping, subfolder scoping, and two-way conflict detection.
 
 import {
+  CONFIG_FILE,
   MAX_PATH_LENGTH,
   validatePath,
   validateSegmentName,
 } from "./shell/paths.js";
+import { mergeConfigTexts } from "./shell/config.js";
 
 const API_BASE = "https://api.github.com";
 const API_VERSION = "2022-11-28";
@@ -144,6 +146,7 @@ export function toRepoPath(filename, folder = "") {
 }
 
 function isSyncedRemotePath(relPath) {
+  if (relPath === CONFIG_FILE) return true;
   return validatePath(relPath) === null;
 }
 
@@ -744,7 +747,7 @@ export const GitHubSync = {
    * Respects staged local deletes & renames — and detects delete/modify or rename/modify
    * conflicts when another device modified the remote file since it was deleted/renamed.
    */
-  async syncAll(store, { pendingDeletes = null, pendingRenames = null, replacedDeletes = null, prefetchedHead = null, isDirtyFile = null, getUnsavedContent = null } = {}) {
+  async syncAll(store, { pendingDeletes = null, pendingRenames = null, replacedDeletes = null, prefetchedHead = null, isDirtyFile = null, getUnsavedContent = null, configBase = null } = {}) {
     const syncWorkspace = store.currentUserEmail;
     const head = await this.getBranchHead({ prefetchedHead });
     if (store.currentUserEmail !== syncWorkspace) return null;
@@ -865,9 +868,34 @@ export const GitHubSync = {
               // Remote untouched since our last sync -> safe local edit to push.
               return { id: remote.path, sha: remote.sha, name: remote.name, status: "synced_local_newer", content: effectiveLocal };
             }
-            // True conflict: both local and remote changed independently! Never silently overwrite.
+            // True conflict: both local and remote changed independently!
             const { text: remoteContent } = await this.fetchBlobChecked(remote.sha);
             if (store.currentUserEmail !== syncWorkspace) return null;
+
+            // Deterministic 3-way field-level JSON merge for `wedger.config`.
+            if (remote.name === CONFIG_FILE) {
+              const merged = mergeConfigTexts(configBase, effectiveLocal, remoteContent);
+              if (merged.ok) {
+                store.saveLocalFile(CONFIG_FILE, merged.text, new Date().toISOString(), {
+                  modifiedTime: new Date().toISOString(),
+                  remoteId: remote.path,
+                  remoteSha: remote.sha,
+                  syncedModifiedTime: null,
+                  dirty: true,
+                  nonUtf8: false,
+                });
+                return {
+                  id: remote.path,
+                  sha: remote.sha,
+                  name: CONFIG_FILE,
+                  status: "synced_local_newer",
+                  content: merged.text,
+                  merged: true,
+                  remoteBaseContent: remoteContent,
+                };
+              }
+            }
+
             conflicts.push({
               kind: "edit",
               name: remote.name,

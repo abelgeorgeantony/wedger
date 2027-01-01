@@ -1,14 +1,16 @@
-/* special/settings.js — binds the Settings page to host.settings and host.shortcuts.
+/* special/settings.js — binds the Settings page to `host.settings` (`wedger.config`) and `host.shortcuts`.
  *
- * Text size is just another setting: host.settings sets --base-font-size on the root, every size in the app (this
- * page included) follows it live, and this controller only repaints the readout, the buttons and the slider.
- * To keep the control under the pointer while the text around it grows or shrinks, the slider block is laid out in
- * fixed pixels (see settings.html) and setSize() cancels any vertical drift by nudging the page's scroll position.
- *
- * Keyboard shortcuts are configured here but owned by assets/js/shell/keyboard-shortcuts.js. This file adds no
- * global listener: capturing a key combination is a mode of that single service.
+ * Organized around the `general` vs `desktop`/`mobile` partition:
+ *   - General settings apply on every device.
+ *   - Display & editor settings target whichever profile (`desktop` | `mobile`) is selected in the
+ *     switcher; switching profiles edits that profile in `wedger.config` without altering the
+ *     current device's live display.
+ *   - Text size updates the live DOM immediately at 60fps while debouncing writes to `wedger.config`
+ *     (~400 ms) so slider dragging never churns storage or GitHub staging.
+ *   - Corrupt JSON in `wedger.config` surfaces a non-destructive error banner with "Open wedger.config".
  */
-import { h, formatBytes } from "../js/shell/core.js";
+import { h, fileUri, formatBytes } from "../js/shell/core.js";
+import { CONFIG_FILE, isConfigFile } from "../js/shell/paths.js";
 import { makeZip, readZip } from "../js/shell/zip.js";
 import {
   normalizeImportPath,
@@ -41,99 +43,200 @@ export function mount({ root, host }) {
   const $ = (sel) => root.querySelector(sel);
   const slot = (n) => root.querySelector(`[data-slot="${n}"]`);
 
+  const deviceProfile = () => S.deviceProfile ?? "desktop";
+  let selectedProfile = deviceProfile();
+  let userPickedProfile = false;
+
+  const isProfileScoped = (el) => el.dataset.scope === "profile";
+  const readVal = (el) => (isProfileScoped(el) ? S.get(el.dataset.setting, { profile: selectedProfile }) : S.get(el.dataset.setting));
+  const writeVal = (el, val, extra = {}) => {
+    const opts = isProfileScoped(el) ? { profile: selectedProfile, ...extra } : extra;
+    const res = S.set(el.dataset.setting, val, opts);
+    if (res?.ok === false && res.error) host.notify(res.error, "error");
+    return res;
+  };
+
+  /* ---- profile switcher ---- */
+  const profileSeg = slot("profile-seg");
+  const shortcutsBlock = slot("shortcuts-block");
+
+  function paintProfileSwitcher() {
+    const activeDev = deviceProfile();
+    profileSeg?.querySelectorAll("[data-profile]").forEach((btn) => {
+      const p = btn.dataset.profile;
+      btn.setAttribute("aria-pressed", String(p === selectedProfile));
+      const tag = btn.querySelector("[data-device-tag]");
+      if (tag) tag.hidden = p !== activeDev;
+    });
+    if (shortcutsBlock) {
+      const showKeys = selectedProfile === "desktop";
+      if (!showKeys) stopCapture();
+      shortcutsBlock.hidden = !showKeys;
+    }
+  }
+
+  profileSeg?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-profile]");
+    if (!btn) return;
+    const next = btn.dataset.profile;
+    if (next === selectedProfile) return;
+    S.flushConfigWrite?.();
+    selectedProfile = next;
+    userPickedProfile = true;
+    repaintAll();
+  });
+
+  /* ---- corrupt config banner & control lock ---- */
+  const errorBanner = slot("config-error");
+  const errorMsg = slot("config-error-msg");
+  const settingControls = [...root.querySelectorAll("[data-setting], [data-setting] button")];
+
+  function paintConfigState() {
+    const err = S.configError ?? null;
+    if (errorBanner) errorBanner.hidden = !err;
+    if (errorMsg) errorMsg.textContent = err ?? "";
+
+    const locked = !!err;
+    for (const el of settingControls) {
+      if ("disabled" in el) el.disabled = locked;
+    }
+    for (const act of ["font-dec", "font-inc", "font-reset", "shortcuts-reset"]) {
+      const b = $(`[data-act="${act}"]`);
+      if (b && locked) b.disabled = true;
+    }
+
+    const statusEl = slot("config-status");
+    if (statusEl) {
+      const isSignedIn = !!host.auth?.user;
+      statusEl.replaceChildren(
+        isSignedIn ? "Stored in " : "Stored locally in ",
+        h("code", {}, CONFIG_FILE),
+        isSignedIn ? " · Synced with GitHub" : "",
+      );
+    }
+  }
+
   /* ---- switches, selects, text inputs ---- */
   const plain = [...root.querySelectorAll("[data-setting]")].filter((el) => !el.classList.contains("seg") && el.type !== "range");
   const paintPlain = (el) => {
-    const v = S.get(el.dataset.setting);
-    if (el.type === "checkbox") el.checked = !!v; else el.value = v;
+    const v = readVal(el);
+    if (el.type === "checkbox") el.checked = !!v; else el.value = v ?? "";
   };
   plain.forEach((el) => {
-    paintPlain(el);
     el.addEventListener("change", () => {
-      if (el.type === "checkbox") S.set(el.dataset.setting, el.checked);
+      if (el.type === "checkbox") writeVal(el, el.checked);
       else {
-        const trimmed = el.value.trim();
-        S.set(el.dataset.setting, trimmed);
-        el.value = S.get(el.dataset.setting);
+        writeVal(el, el.value.trim());
+        el.value = readVal(el) ?? "";
       }
     });
   });
 
   /* ---- segmented choices ---- */
   const segs = [...root.querySelectorAll(".seg[data-setting]")];
-  const paintSeg = (seg) => seg.querySelectorAll("[data-value]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.value === S.get(seg.dataset.setting))));
+  const paintSeg = (seg) => {
+    const cur = readVal(seg);
+    seg.querySelectorAll("[data-value]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.value === cur)));
+  };
   segs.forEach((seg) => {
-    paintSeg(seg);
-    seg.addEventListener("click", (e) => { const b = e.target.closest("[data-value]"); if (b) S.set(seg.dataset.setting, b.dataset.value); });
+    seg.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-value]");
+      if (b && !b.disabled) writeVal(seg, b.dataset.value);
+    });
   });
 
   /* ---- text size ---- */
-  const { min, max, default: def } = S.schema("fontSize");
   const slider = $('[data-setting="fontSize"]');
   const dec = $('[data-act="font-dec"]'), inc = $('[data-act="font-inc"]'), reset = $('[data-act="font-reset"]');
-  Object.assign(slider, { min, max, step: 1 });
+  const preview = slot("font-preview");
 
-  const mark = (value, label) => {
-    const f = String((value - min) / (max - min));
-    const tick = document.createElement("i"); tick.style.setProperty("--f", f);
-    if (value === def) tick.className = "is-default";
-    const out = [tick];
-    if (label) { const b = document.createElement("b"); b.style.setProperty("--f", f); b.textContent = label; out.push(b); }
-    return out;
-  };
-  slot("marks").replaceChildren(...Array.from({ length: max - min + 1 }, (_, i) => {
-    const v = min + i;
-    return mark(v, v === min ? String(min) : v === max ? String(max) : v === def ? "Default" : "");
-  }).flat());
+  const fontSchema = () => S.schema("fontSize", { profile: selectedProfile }) ?? { min: 11, max: 20, default: selectedProfile === "mobile" ? 15 : 14 };
+
+  function paintMarks() {
+    const { min, max, default: def } = fontSchema();
+    Object.assign(slider, { min, max, step: 1 });
+    const mark = (value, label) => {
+      const f = String((value - min) / (max - min));
+      const tick = document.createElement("i"); tick.style.setProperty("--f", f);
+      if (value === def) tick.className = "is-default";
+      const out = [tick];
+      if (label) { const b = document.createElement("b"); b.style.setProperty("--f", f); b.textContent = label; out.push(b); }
+      return out;
+    };
+    slot("marks").replaceChildren(...Array.from({ length: max - min + 1 }, (_, i) => {
+      const v = min + i;
+      return mark(v, v === min ? String(min) : v === max ? String(max) : v === def ? "Default" : "");
+    }).flat());
+  }
 
   const scroller = root.closest(".view");
-  /** Applies a size and, if the layout above the slider moved because the text rescaled, scrolls by the difference so the control stays put. */
-  const setSize = (px) => {
-    const before = slider.getBoundingClientRect().top;
-    S.set("fontSize", px);
-    if (!scroller) return;
-    const drift = slider.getBoundingClientRect().top - before;
-    if (drift) scroller.scrollTop += drift;
+  /** Applies a size and, if editing the active device's profile, compensates vertical scroll drift. */
+  const setSize = (px, { debounceWrite = false } = {}) => {
+    const affectsLive = selectedProfile === deviceProfile();
+    const before = affectsLive ? slider.getBoundingClientRect().top : 0;
+    const res = S.set("fontSize", px, { profile: selectedProfile, debounceWrite });
+    if (res?.ok === false && res.error) { host.notify(res.error, "error"); return; }
+    if (affectsLive && scroller) {
+      const drift = slider.getBoundingClientRect().top - before;
+      if (drift) scroller.scrollTop += drift;
+    }
   };
 
   const showSize = (px) => {
+    const { min, max, default: def } = fontSchema();
+    const locked = !!S.configError;
     slot("font-value").textContent = `${px} px`;
     slider.value = px;
     slider.setAttribute("aria-valuetext", `${px} pixels${px === def ? ", the default" : ""}`);
-    dec.disabled = px <= min; inc.disabled = px >= max; reset.disabled = px === def;
+    dec.disabled = locked || px <= min;
+    inc.disabled = locked || px >= max;
+    reset.disabled = locked || px === def;
+    if (preview) {
+      if (selectedProfile === deviceProfile()) preview.style.removeProperty("font-size");
+      else preview.style.fontSize = `${px}px`;
+    }
   };
-  const paintSize = () => showSize(S.get("fontSize"));
-  paintSize();
+  const paintSize = () => {
+    paintMarks();
+    showSize(S.get("fontSize", { profile: selectedProfile }));
+  };
 
-  // The whole app rescales as the slider moves (input), and once more on commit (change) for keyboards that only fire that.
-  slider.addEventListener("input", () => setSize(Number(slider.value)));
-  slider.addEventListener("change", () => setSize(Number(slider.value)));
-  reset.addEventListener("click", () => setSize(def));
+  // Live 60fps DOM updates while dragging; debounce persistence (~400ms), flushing immediately on commit.
+  slider.addEventListener("input", () => setSize(Number(slider.value), { debounceWrite: true }));
+  slider.addEventListener("change", () => {
+    setSize(Number(slider.value), { debounceWrite: false });
+    S.flushConfigWrite?.();
+  });
+  reset.addEventListener("click", () => setSize(fontSchema().default, { debounceWrite: false }));
 
   // A− / A+ : press once to step, press and hold to keep going. Keyboard (Enter/Space) arrives as a click with detail 0.
   let delay = null, repeat = null;
   const stop = () => {
+    const wasActive = delay != null || repeat != null;
     clearTimeout(delay); clearInterval(repeat); delay = repeat = null;
     window.removeEventListener("pointerup", stop);
     window.removeEventListener("pointercancel", stop);
+    if (wasActive) S.flushConfigWrite?.();
   };
-  const step = (dir) => {
-    const next = Math.min(max, Math.max(min, S.get("fontSize") + dir));
-    if (next === S.get("fontSize")) { stop(); return; }
-    setSize(next);
+  const step = (dir, { debounceWrite = false } = {}) => {
+    const { min, max } = fontSchema();
+    const cur = S.get("fontSize", { profile: selectedProfile });
+    const next = Math.min(max, Math.max(min, cur + dir));
+    if (next === cur) { stop(); return; }
+    setSize(next, { debounceWrite });
   };
   for (const [btn, dir] of [[dec, -1], [inc, 1]]) {
     btn.addEventListener("pointerdown", (e) => {
       if (e.button !== 0 || btn.disabled) return;
       stop();
-      step(dir);
-      if (btn.disabled) return;                       // hit min/max on the first step; don't arm a hold timer
+      step(dir, { debounceWrite: true });
+      if (btn.disabled) { S.flushConfigWrite?.(); return; }
       window.addEventListener("pointerup", stop, { once: true });
       window.addEventListener("pointercancel", stop, { once: true });
-      delay = setTimeout(() => { repeat = setInterval(() => step(dir), 90); }, 380);
+      delay = setTimeout(() => { repeat = setInterval(() => step(dir, { debounceWrite: true }), 90); }, 380);
     });
     for (const ev of ["pointerup", "pointerleave", "pointercancel", "blur"]) btn.addEventListener(ev, stop);
-    btn.addEventListener("click", (e) => { if (e.detail === 0) step(dir); });
+    btn.addEventListener("click", (e) => { if (e.detail === 0) step(dir, { debounceWrite: false }); });
   }
 
   /* ---- backup & restore ---- */
@@ -158,6 +261,7 @@ export function mount({ root, host }) {
     }
   }
   backupBtn.addEventListener("click", async () => {
+    S.flushConfigWrite?.();
     if (host.settings.get("autoSave")) host.flushAutoSavesSync?.();
     const list = host.files.list();
     if (!list.length) return;
@@ -205,12 +309,12 @@ export function mount({ root, host }) {
     const rawItems = [];
     const skipped = [];
     for (const entry of rawEntries) {
-      const norm = normalizeImportPath(entry.path || entry.name);
+      const norm = normalizeImportPath(entry.path || entry.name, { allowConfigFile: true });
       if (!norm) { skipped.push(entry.path || entry.name); continue; }
       rawItems.push({ rawName: norm.name, content: dec.decode(entry.data), size: entry.data.byteLength });
     }
     if (!rawItems.length) {
-      host.notify("No supported files (.journal, .hledger, .prices, .timeclock, .timedot, .csv, .rules) were found in that .zip.", "warn");
+      host.notify("No supported files (.journal, .hledger, .prices, .timeclock, .timedot, .csv, .rules, wedger.config) were found in that .zip.", "warn");
       return;
     }
 
@@ -218,12 +322,17 @@ export function mount({ root, host }) {
     let stripOuter = false;
     const computeItems = () => {
       const seen = new Set();
-      return rawItems.map((r) => {
+      const out = [];
+      for (const r of rawItems) {
         const base = stripOuter && commonRoot ? stripRootFolder(r.rawName, commonRoot) : r.rawName;
-        const name = uniqueImportName(base, (cand) => seen.has(cand));
+        // Nested `subdir/wedger.config` is not a valid config path; skip unless stripped to workspace root.
+        if (base.toLowerCase().endsWith(`/${CONFIG_FILE}`)) continue;
+        const name = isConfigFile(base) ? CONFIG_FILE : uniqueImportName(base, (cand) => seen.has(cand));
+        if (seen.has(name)) continue;
         seen.add(name);
-        return { name, content: r.content, size: r.size, exists: host.files.exists(name) };
-      });
+        out.push({ name, content: r.content, size: r.size, exists: host.files.exists(name) });
+      }
+      return out;
     };
 
     let items = computeItems();
@@ -284,6 +393,8 @@ export function mount({ root, host }) {
     const preflight = preflightBatchPaths(
       planned.map((item) => ({ name: item.name, overwrite: item.exists })),
       host.files.list().map((f) => f.name),
+      host.files.folders?.() ?? [],
+      { allowConfigFile: true },
     );
     if (!preflight.ok) {
       host.notify(preflight.errors[0].error, "error");
@@ -307,7 +418,8 @@ export function mount({ root, host }) {
     try {
       for (const item of planned) {
         if (!item.exists) {
-          host.files.create(item.name, item.content);
+          if (isConfigFile(item.name)) host.files.create(CONFIG_FILE, item.content, { internal: true, markSeen: false });
+          else host.files.create(item.name, item.content);
           added++;
         } else {
           host.files.write(item.name, item.content);
@@ -334,7 +446,6 @@ export function mount({ root, host }) {
   const rows = new Map();                          // command id -> { li, kbd, change, clear, error }
   let capturing = null;                            // { id, end }
   let sayTimer = null;
-  /** Announces through the polite live region (cleared first so an identical message is still read). */
   const say = (msg) => { keyStatus.textContent = ""; clearTimeout(sayTimer); sayTimer = setTimeout(() => { keyStatus.textContent = msg; }, 30); };
 
   for (const cmd of K.all()) {
@@ -375,10 +486,13 @@ export function mount({ root, host }) {
 
   const saveShortcutSlot = slot("save-shortcut");
   function paintKeys() {
+    const locked = !!S.configError;
     if (saveShortcutSlot) {
       const b = K.get("save");
       saveShortcutSlot.textContent = b ? K.label(b) : "Save";
     }
+    const resetKeysBtn = $('[data-act="shortcuts-reset"]');
+    if (resetKeysBtn) resetKeysBtn.disabled = locked;
     for (const c of K.all()) {
       const r = rows.get(c.id);
       if (!r) continue;
@@ -389,7 +503,9 @@ export function mount({ root, host }) {
       r.change.textContent = on ? "Press keys (Esc cancels)" : "Change";
       r.change.setAttribute("aria-pressed", String(on));
       r.change.setAttribute("aria-label", on ? `Press the new keys for ${c.label}. Escape cancels.` : `Change the shortcut for ${c.label}`);
+      r.change.disabled = locked;
       r.clear.hidden = !c.binding;
+      r.clear.disabled = locked;
     }
   }
 
@@ -401,6 +517,7 @@ export function mount({ root, host }) {
   }
 
   function startCapture(id) {
+    if (S.configError) return;
     stopCapture();
     const r = rows.get(id);
     r.error.hidden = true;
@@ -426,33 +543,97 @@ export function mount({ root, host }) {
 
   $('[data-act="shortcuts-reset"]').addEventListener("click", () => {
     stopCapture();
-    K.reset();
+    const res = K.reset();
+    if (res?.ok === false && res.error) { host.notify(res.error, "error"); return; }
     for (const r of rows.values()) r.error.hidden = true;
     say("All shortcuts were reset to their defaults.");
   });
-  paintKeys();
 
-  /* ---- reset ---- */
+  /* ---- config actions & resets ---- */
   root.addEventListener("click", (e) => {
-    if (!e.target.closest('[data-act="reset-all"]')) return;
-    const names = [...new Set([...root.querySelectorAll("[data-setting]")].map((el) => el.dataset.setting))];   // only what this page shows
-    host.dialogs.confirm({ title: "Reset these settings?", message: "Every setting on this page, keyboard shortcuts included, goes back to its default. Your files aren't touched.", confirmLabel: "Reset" })
-      .then((ok) => {
+    const act = e.target.closest("[data-act]")?.dataset.act;
+    if (!act) return;
+
+    if (act === "open-config") {
+      S.flushConfigWrite?.();
+      host.open(fileUri(CONFIG_FILE));
+      return;
+    }
+
+    if (act === "reset-desktop") {
+      host.dialogs.confirm({
+        title: "Reset Desktop settings?",
+        message: "Desktop display, editor, and keyboard shortcuts will return to their defaults in wedger.config. General and Mobile settings stay untouched.",
+        confirmLabel: "Reset Desktop",
+      }).then((ok) => {
         if (!ok) return;
         stopCapture();
-        S.reset(names);
-        K.reset();
+        S.resetProfile?.("desktop");
+        for (const r of rows.values()) r.error.hidden = true;
+        say("Desktop settings and shortcuts were reset to their defaults.");
+      });
+      return;
+    }
+
+    if (act === "reset-mobile") {
+      host.dialogs.confirm({
+        title: "Reset Mobile settings?",
+        message: "Mobile text size, default view, and line numbers will return to their defaults in wedger.config. General and Desktop settings stay untouched.",
+        confirmLabel: "Reset Mobile",
+      }).then((ok) => {
+        if (!ok) return;
+        S.resetProfile?.("mobile");
+        say("Mobile settings were reset to their defaults.");
+      });
+      return;
+    }
+
+    if (act === "reset-all") {
+      const corruptNote = S.configError ? " This will overwrite your invalid wedger.config with clean defaults." : "";
+      host.dialogs.confirm({
+        title: "Reset all settings?",
+        message: `General, Desktop, Mobile settings, and keyboard shortcuts will return to their defaults in wedger.config.${corruptNote} Your accounting files aren't touched.`,
+        confirmLabel: "Reset all",
+      }).then((ok) => {
+        if (!ok) return;
+        stopCapture();
+        if (typeof S.resetAll === "function") S.resetAll();
+        else {
+          const names = [...new Set([...root.querySelectorAll("[data-setting]")].map((el) => el.dataset.setting))];
+          S.reset(names);
+          K.reset();
+        }
         for (const r of rows.values()) r.error.hidden = true;
         say("All settings and shortcuts were reset to their defaults.");
       });
+    }
   });
 
   /* ---- keep everything in step with the store ---- */
-  const repaint = () => { plain.forEach(paintPlain); segs.forEach(paintSeg); paintSize(); };
-  const offs = [S.on("*", repaint), host.files.on("changed", paintData), K.on("changed", paintKeys)];
+  function repaintAll() {
+    paintProfileSwitcher();
+    paintConfigState();
+    plain.forEach(paintPlain);
+    segs.forEach(paintSeg);
+    paintSize();
+    paintKeys();
+  }
+  repaintAll();
+
+  const offs = [
+    S.on("*", repaintAll),
+    S.on("profile", () => {
+      if (!userPickedProfile) selectedProfile = deviceProfile();
+      repaintAll();
+    }),
+    host.files.on("changed", paintData),
+    host.auth?.on?.("changed", paintConfigState),
+    K.on("changed", paintKeys),
+  ].filter(Boolean);
+
   return {
-    onShow() { repaint(); paintKeys(); },
-    onHide() { stopCapture(); },
-    dispose() { stop(); stopCapture(); clearTimeout(sayTimer); offs.forEach((o) => o()); },
+    onShow() { repaintAll(); paintData(); },
+    onHide() { stop(); stopCapture(); S.flushConfigWrite?.(); },
+    dispose() { stop(); stopCapture(); S.flushConfigWrite?.(); clearTimeout(sayTimer); offs.forEach((o) => o()); },
   };
 }

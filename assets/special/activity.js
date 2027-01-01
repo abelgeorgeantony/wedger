@@ -19,6 +19,7 @@
  */
 import { h, fileUri, debounce } from "../js/shell/core.js";
 import { fileIconEl, fileLinkEl } from "../js/shell/file-icons.js";
+import { isConfigFile } from "../js/shell/paths.js";
 import { initMenubar } from "../js/shell/menubar.js";
 import { bindSearch, bindFilters, bindSort, paintChips } from "../js/shell/time-controls.js";
 import { bindShortcutHints } from "../js/shell/keyboard-shortcuts.js";
@@ -86,8 +87,8 @@ export function mount({ root, view, host, menubar }) {
 
   /* ------------------------------------------------------------------ reading files */
   const dataFiles = () => host.files.list().filter((f) => M.activityFormatOf(f.name));
-  // Hash ALL workspace files (including .csv, .rules, .prices) because a journal can `include` any of them.
-  const worldRev = () => textRev(host.files.list().map((f) => `${f.name}:${textRev(host.files.get(f.name)?.content)}`).join("|"));
+  // Hash accounting/time workspace files (including .csv, .rules, .prices) because a journal can `include` any of them.
+  const worldRev = () => textRev(host.files.list().filter((f) => !isConfigFile(f.name)).map((f) => `${f.name}:${textRev(host.files.get(f.name)?.content)}`).join("|"));
 
   /** Reads ONE file now (cache hit when its text hasn't changed). Resolves the cache entry; never rejects. */
   async function loadOne(name, { force = false, world = null } = {}) {

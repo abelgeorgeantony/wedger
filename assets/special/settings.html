@@ -1,7 +1,20 @@
 <style>
   .st-group { margin-top: 1.5rem; }
-  .st-group__title { font-family: var(--font-read); font-size: .8rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--text-muted); margin-bottom: .5rem; }
+  .st-group__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; margin-bottom: .5rem; }
+  .st-group__title { font-family: var(--font-read); font-size: .8rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--text-muted); margin: 0; }
+  .st-group__note { font-family: var(--font-read); font-size: .82rem; color: var(--text-faint); }
   .st-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+  .st-card + .st-card { margin-top: .75rem; }
+
+  .st-corrupt { margin-top: 1rem; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem 1rem; }
+  .st-corrupt[hidden] { display: none; }
+  .st-corrupt__text { flex: 1 1 18rem; min-width: 0; }
+  .st-corrupt__text strong { display: block; margin-bottom: .15rem; }
+  .st-corrupt__msg { font-family: var(--font-raw); font-size: .82rem; opacity: .9; }
+
+  .st-device-tag { font-weight: 400; font-size: .78em; color: var(--text-muted); margin-left: .2rem; }
+  .st-device-tag[hidden] { display: none; }
+  .seg__btn[aria-pressed="true"] .st-device-tag { color: inherit; opacity: .75; }
 
   /* A row is text on the left and one control on the right. The text always keeps room to breathe:
      when the row gets narrow the control drops underneath instead of squeezing the words. */
@@ -36,6 +49,8 @@
   .st-preview__row { display: flex; justify-content: space-between; gap: 1rem; margin-top: .3em; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 
   /* ---- keyboard shortcuts ---- */
+  .st-shortcuts-wrap { margin-top: .75rem; }
+  .st-shortcuts-wrap[hidden] { display: none; }
   .st-keys { list-style: none; }
   .st-key { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem 1.5rem; padding: .7rem 1rem; border-top: 1px solid var(--border); }
   .st-key .st-row__text { flex: 1 1 14rem; }
@@ -46,27 +61,106 @@
   .st-key__error { flex-basis: 100%; }
   .st-keys__intro { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem 1.5rem; padding: .85rem 1rem; }
 
-  .st-footer { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-top: 1.75rem; flex-wrap: wrap; }
-  .st-footer p { font-family: var(--font-read); color: var(--text-muted); font-size: .88rem; }
+  /* ---- config footer & resets ---- */
+  .st-footer { display: flex; justify-content: space-between; align-items: center; gap: .75rem 1rem; margin-top: 1.75rem; padding-top: 1rem; border-top: 1px solid var(--border); flex-wrap: wrap; }
+  .st-footer__meta { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }
+  .st-footer__status { font-family: var(--font-read); color: var(--text-muted); font-size: .88rem; margin: 0; }
+  .st-footer__status code, .st-corrupt code { font-family: var(--font-raw); font-size: .86em; }
+  .st-footer__resets { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
 </style>
 
 <h1 class="sf__title">Settings</h1>
 
-<!-- ───────────── Appearance ───────────── -->
-<section class="st-group" aria-labelledby="st-appearance">
-  <h2 class="st-group__title" id="st-appearance">Appearance</h2>
+<!-- Corrupt wedger.config warning -->
+<div class="banner banner--error st-corrupt" data-slot="config-error" role="alert" hidden>
+  <div class="st-corrupt__text">
+    <strong>Couldn't read <code>wedger.config</code></strong>
+    <div class="st-corrupt__msg" data-slot="config-error-msg"></div>
+    <div>Using defaults until fixed. Your file has not been overwritten.</div>
+  </div>
+  <button class="btn btn--small" type="button" data-act="open-config">Open wedger.config</button>
+</div>
+
+<!-- ───────────── General (applies on all devices) ───────────── -->
+<section class="st-group" aria-labelledby="st-general">
+  <div class="st-group__head">
+    <h2 class="st-group__title" id="st-general">General</h2>
+    <span class="st-group__note">Applies on all devices</span>
+  </div>
   <div class="st-card">
 
     <div class="st-row">
       <div class="st-row__text">
         <div class="st-row__label" id="st-theme-label">Theme</div>
       </div>
-      <div class="seg st-row__control" role="group" aria-labelledby="st-theme-label" data-setting="theme">
+      <div class="seg st-row__control" role="group" aria-labelledby="st-theme-label" data-setting="theme" data-scope="general">
         <button class="seg__btn" type="button" data-value="system" aria-pressed="false">System</button>
         <button class="seg__btn" type="button" data-value="light" aria-pressed="false">Light</button>
         <button class="seg__btn" type="button" data-value="dark" aria-pressed="false">Dark</button>
       </div>
     </div>
+
+    <div class="st-row" id="st-amounts">
+      <div class="st-row__text">
+        <div class="st-row__label" id="st-group-label">Digit grouping</div>
+        <div class="st-row__desc">Automatic: lakh for ₹, thousands otherwise</div>
+      </div>
+      <select class="select st-select st-row__control" data-setting="numberGrouping" data-scope="general" aria-labelledby="st-group-label">
+        <option value="auto">Automatic</option>
+        <option value="indian">1,00,000 (lakh)</option>
+        <option value="international">100,000 (thousands)</option>
+        <option value="none">No separators</option>
+      </select>
+    </div>
+
+    <div class="st-row">
+      <div class="st-row__text">
+        <div class="st-row__label" id="st-commodity-label">Default currency symbol</div>
+        <div class="st-row__desc">Added when an amount omits a symbol</div>
+      </div>
+      <input class="input st-input-short st-row__control" type="text" maxlength="6" placeholder="e.g. ₹" data-setting="defaultCommodity" data-scope="general" autocomplete="off" aria-labelledby="st-commodity-label">
+    </div>
+
+    <div class="st-row">
+      <div class="st-row__text">
+        <div class="st-row__label" id="st-save-label">Save as you type</div>
+        <div class="st-row__desc">Off: save manually with <span data-slot="save-shortcut">Ctrl + S</span></div>
+      </div>
+      <label class="switch st-row__control"><input type="checkbox" role="switch" data-setting="autoSave" data-scope="general" aria-labelledby="st-save-label"><span class="switch__track" aria-hidden="true"></span></label>
+    </div>
+
+    <div class="st-row">
+      <div class="st-row__text">
+        <div class="st-row__label" id="st-tabs-label">Reopen my tabs on start</div>
+        <div class="st-row__desc">Off: start on Welcome</div>
+      </div>
+      <label class="switch st-row__control"><input type="checkbox" role="switch" data-setting="restoreTabs" data-scope="general" aria-labelledby="st-tabs-label"><span class="switch__track" aria-hidden="true"></span></label>
+    </div>
+
+    <div class="st-row">
+      <div class="st-row__text">
+        <div class="st-row__label" id="st-week-label">Week starts on</div>
+        <div class="st-row__desc">Activity calendar</div>
+      </div>
+      <div class="seg st-row__control" role="group" aria-labelledby="st-week-label" data-setting="weekStart" data-scope="general">
+        <button class="seg__btn" type="button" data-value="monday" aria-pressed="false">Monday</button>
+        <button class="seg__btn" type="button" data-value="sunday" aria-pressed="false">Sunday</button>
+      </div>
+    </div>
+
+  </div>
+</section>
+
+<!-- ───────────── Display & editor (per-device profile) ───────────── -->
+<section class="st-group" aria-labelledby="st-display">
+  <div class="st-group__head">
+    <h2 class="st-group__title" id="st-display">Display &amp; editor</h2>
+    <div class="seg" role="group" aria-label="Device profile" data-slot="profile-seg">
+      <button class="seg__btn" type="button" data-profile="desktop" aria-pressed="true">Desktop<span class="st-device-tag" data-device-tag="desktop" hidden>(this device)</span></button>
+      <button class="seg__btn" type="button" data-profile="mobile" aria-pressed="false">Mobile<span class="st-device-tag" data-device-tag="mobile" hidden>(this device)</span></button>
+    </div>
+  </div>
+  <div class="st-card">
 
     <div class="st-row st-row--size">
       <div class="st-size__head">
@@ -78,13 +172,13 @@
       <div class="st-size" role="group" aria-labelledby="st-size-label">
         <button class="btn st-size__step" type="button" data-act="font-dec" aria-label="Smaller text">A−</button>
         <div class="st-size__slider">
-          <input type="range" data-setting="fontSize" aria-labelledby="st-size-label" aria-describedby="st-size-value">
+          <input type="range" data-setting="fontSize" data-scope="profile" aria-labelledby="st-size-label" aria-describedby="st-size-value">
           <div class="st-size__marks" data-slot="marks" aria-hidden="true"></div>
         </div>
         <button class="btn st-size__step" type="button" data-act="font-inc" aria-label="Larger text">A+</button>
         <output class="st-size__value" id="st-size-value" data-slot="font-value"></output>
       </div>
-      <div class="st-preview" aria-hidden="true">
+      <div class="st-preview" data-slot="font-preview" aria-hidden="true">
         <div>
           <strong>Groceries</strong>
           <div class="st-preview__row"><span>expenses:food</span><span>₹1,240.00</span></div>
@@ -93,95 +187,33 @@
       </div>
     </div>
 
-  </div>
-</section>
-
-<!-- ───────────── Editor & files ───────────── -->
-<section class="st-group" aria-labelledby="st-journals">
-  <h2 class="st-group__title" id="st-journals">Editor &amp; files</h2>
-  <div class="st-card">
     <div class="st-row">
       <div class="st-row__text">
         <div class="st-row__label" id="st-view-label">Open files in</div>
         <div class="st-row__desc">Starting view for journals &amp; time logs</div>
       </div>
-      <div class="seg st-row__control" role="group" aria-labelledby="st-view-label" data-setting="defaultView">
+      <div class="seg st-row__control" role="group" aria-labelledby="st-view-label" data-setting="defaultView" data-scope="profile">
         <button class="seg__btn" type="button" data-value="rendered" aria-pressed="false">Rendered</button>
         <button class="seg__btn" type="button" data-value="raw" aria-pressed="false">Raw text</button>
       </div>
     </div>
+
     <div class="st-row">
       <div class="st-row__text">
         <div class="st-row__label" id="st-lines-label">Line numbers</div>
       </div>
-      <label class="switch st-row__control"><input type="checkbox" role="switch" data-setting="lineNumbers" aria-labelledby="st-lines-label"><span class="switch__track" aria-hidden="true"></span></label>
+      <label class="switch st-row__control"><input type="checkbox" role="switch" data-setting="lineNumbers" data-scope="profile" aria-labelledby="st-lines-label"><span class="switch__track" aria-hidden="true"></span></label>
     </div>
-    <div class="st-row">
-      <div class="st-row__text">
-        <div class="st-row__label" id="st-save-label">Save as you type</div>
-        <div class="st-row__desc">Off: save manually with <span data-slot="save-shortcut">Ctrl + S</span></div>
-      </div>
-      <label class="switch st-row__control"><input type="checkbox" role="switch" data-setting="autoSave" aria-labelledby="st-save-label"><span class="switch__track" aria-hidden="true"></span></label>
-    </div>
-  </div>
-</section>
 
-<!-- ───────────── Amounts ───────────── -->
-<section class="st-group" aria-labelledby="st-amounts">
-  <h2 class="st-group__title" id="st-amounts">Amounts</h2>
-  <div class="st-card">
-    <div class="st-row">
-      <div class="st-row__text">
-        <div class="st-row__label" id="st-group-label">Digit grouping</div>
-        <div class="st-row__desc">Automatic: lakh for ₹, thousands otherwise</div>
-      </div>
-      <select class="select st-select st-row__control" data-setting="numberGrouping" aria-labelledby="st-group-label">
-        <option value="auto">Automatic</option>
-        <option value="indian">1,00,000 (lakh)</option>
-        <option value="international">100,000 (thousands)</option>
-        <option value="none">No separators</option>
-      </select>
-    </div>
-    <div class="st-row">
-      <div class="st-row__text">
-        <div class="st-row__label" id="st-commodity-label">Default currency symbol</div>
-        <div class="st-row__desc">Added when an amount omits a symbol</div>
-      </div>
-      <input class="input st-input-short st-row__control" type="text" maxlength="6" placeholder="e.g. ₹" data-setting="defaultCommodity" autocomplete="off" aria-labelledby="st-commodity-label">
-    </div>
   </div>
-</section>
 
-<!-- ───────────── General ───────────── -->
-<section class="st-group" aria-labelledby="st-general">
-  <h2 class="st-group__title" id="st-general">General</h2>
-  <div class="st-card">
-    <div class="st-row">
-      <div class="st-row__text">
-        <div class="st-row__label" id="st-tabs-label">Reopen my tabs on start</div>
-        <div class="st-row__desc">Off: start on Welcome</div>
-      </div>
-      <label class="switch st-row__control"><input type="checkbox" role="switch" data-setting="restoreTabs" aria-labelledby="st-tabs-label"><span class="switch__track" aria-hidden="true"></span></label>
-    </div>
-    <div class="st-row">
-      <div class="st-row__text">
-        <div class="st-row__label" id="st-week-label">Week starts on</div>
-        <div class="st-row__desc">Activity calendar</div>
-      </div>
-      <div class="seg st-row__control" role="group" aria-labelledby="st-week-label" data-setting="weekStart">
-        <button class="seg__btn" type="button" data-value="monday" aria-pressed="false">Monday</button>
-        <button class="seg__btn" type="button" data-value="sunday" aria-pressed="false">Sunday</button>
-      </div>
-    </div>
-  </div>
-</section>
-
-<!-- ───────────── Keyboard shortcuts ───────────── -->
-<section class="st-group" aria-labelledby="st-shortcuts">
-  <h2 class="st-group__title" id="st-shortcuts">Keyboard shortcuts</h2>
-  <div class="st-card">
+  <!-- Keyboard shortcuts (Desktop profile only) -->
+  <div class="st-card st-shortcuts-wrap" id="st-shortcuts" data-slot="shortcuts-block">
     <div class="st-keys__intro">
-      <p class="st-row__desc" id="st-shortcuts-help">Click Change, press keys. Stored locally.</p>
+      <div class="st-row__text">
+        <div class="st-row__label">Keyboard shortcuts</div>
+        <div class="st-row__desc" id="st-shortcuts-help">Click Change, then press keys.</div>
+      </div>
       <button class="btn btn--small" type="button" data-act="shortcuts-reset">Reset shortcuts</button>
     </div>
     <ul class="st-keys" data-slot="shortcut-list" aria-label="Keyboard shortcuts"></ul>
@@ -191,7 +223,9 @@
 
 <!-- ───────────── Data ───────────── -->
 <section class="st-group" aria-labelledby="st-data">
-  <h2 class="st-group__title" id="st-data">Data on this device</h2>
+  <div class="st-group__head">
+    <h2 class="st-group__title" id="st-data">Data on this device</h2>
+  </div>
   <div class="st-card">
     <div class="st-row">
       <div class="st-row__text">
@@ -211,9 +245,14 @@
   </div>
 </section>
 
-<div class="st-footer">
-  <p>Stored locally</p>
-  <button class="btn" type="button" data-act="reset-all">Reset these settings</button>
-</div>
-
-
+<footer class="st-footer">
+  <div class="st-footer__meta">
+    <p class="st-footer__status" data-slot="config-status"></p>
+    <button class="btn btn--small" type="button" data-act="open-config">Open wedger.config</button>
+  </div>
+  <div class="st-footer__resets">
+    <button class="btn btn--small" type="button" data-act="reset-desktop">Reset Desktop</button>
+    <button class="btn btn--small" type="button" data-act="reset-mobile">Reset Mobile</button>
+    <button class="btn btn--small" type="button" data-act="reset-all">Reset all settings</button>
+  </div>
+</footer>

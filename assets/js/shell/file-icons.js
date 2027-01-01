@@ -5,7 +5,7 @@
  * consistent with the rest of Wedger and automatically adapts to light/dark themes.
  */
 import { ASSETS, extOf, fileUri, h } from "./core.js";
-import { resolveIncludePath } from "./paths.js";
+import { isConfigFile, resolveIncludePath } from "./paths.js";
 
 /* CUSTOMISE FILE ICON PATHS HERE.
  * Every path is relative to the /assets/ directory and is the single source of truth
@@ -24,6 +24,7 @@ const has = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 
 /** The configured path for a file name (relative to /assets/), or null for an unknown extension. */
 export function fileIconPath(filename) {
+  if (isConfigFile(filename)) return "icons/settings.svg";
   const ext = extOf(String(filename ?? ""));
   return ext && has(FILE_ICON_PATHS, ext) ? FILE_ICON_PATHS[ext] : null;
 }

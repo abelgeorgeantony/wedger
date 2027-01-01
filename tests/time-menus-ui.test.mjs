@@ -9,7 +9,7 @@ globalThis.window = globalThis;
 globalThis.location = { protocol: "file:", hostname: "localhost" };
 const html = (rel) => readFileSync(new URL(`../assets/${rel}`, import.meta.url), "utf8");
 const MENUS = { journal: "views/journal-menu.html", timeclock: "special/timeclock-menu.html", timedot: "special/timedot-menu.html" };
-const ALL_SEARCH_MENUS = { ...MENUS, activity: "special/activity-menu.html", reportsOutput: "special/reports-output-menu.html" };
+const ALL_SEARCH_MENUS = { ...MENUS, config: "views/config-menu.html", activity: "special/activity-menu.html", reportsOutput: "special/reports-output-menu.html" };
 const FIRST = { journal: "Transactions", timeclock: "Sessions", timedot: "Entries" };
 
 const menuLabels = (src) => [...src.matchAll(/<button class="menubar__btn"[^>]*>\s*([A-Za-z]+)/g)].map((m) => m[1]);
@@ -48,17 +48,27 @@ for (const [format, rel] of Object.entries(MENUS)) {
     assert.ok(filters.length > 50);
     assert.doesNotMatch(filters, /name="sort"/, "sort controls are not inside Filters");
   });
+
+  test(`${format}: file menu bar has no Download file button (export reports stay)`, () => {
+    const src = html(rel);
+    assert.doesNotMatch(src, /data-file-action="download"|Download this file/i);
+    if (format === "journal") {
+      const reports = panelOf(src, "reports");
+      assert.match(reports, /data-report="printtext"/);
+      assert.match(reports, /data-report="close"/);
+    }
+  });
 }
 
 for (const format of ["timeclock", "timedot"]) {
-  test(`${format}: Reports are hledger reports with a query, and Download stays`, () => {
+  test(`${format}: Reports are hledger reports with a query, and no file download button`, () => {
     const reports = panelOf(html(MENUS[format]), "reports");
     const types = [...reports.matchAll(/data-report="([a-z]+)"/g)].map((m) => m[1]);
     assert.deepEqual(types, ["accounts", "tags", "balance", "register", "printtext"]);
     assert.match(reports, /name="query"/);
     assert.doesNotMatch(reports, /by-account|by-project|by-type|daily|weekly|monthly|name="from"|name="to"|name="order"|data-slot="presets"|data-form="reports"/, "none of the old native report controls");
     assert.doesNotMatch(reports, /data-report="(balancesheet|incomestatement|cashflow|budget|check|checkstrict|prices|payees|commodities)"/, "no financial reports for a time log");
-    assert.match(reports, /data-file-action="download">Download this file</);
+    assert.doesNotMatch(reports, /data-file-action="download"|Download this file/i);
   });
 }
 
@@ -102,8 +112,8 @@ test("bindReports runs hledger reports on the viewer's text, by file name, with 
   for (const format of ["timeclock", "timedot"]) {
     w.document.body.innerHTML = html(MENUS[format]);
     const bar = w.document.querySelector(".menubar");
-    const runs = [], downloads = []; let closed = 0;
-    const host = { reports: { run: (type, o) => runs.push([type, o]) }, download: (n, t) => downloads.push([n, t]) };
+    const runs = []; let closed = 0;
+    const host = { reports: { run: (type, o) => runs.push([type, o]) } };
     bindReports(bar, { menu: { close: () => closed++ }, host, getText: () => "THE CURRENT TEXT", getName: () => `log.${format}` });
     bar.querySelector("[name=query]").value = "  date:thismonth acct:work ";
     bar.querySelector('[data-report="balance"]').dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
@@ -112,7 +122,5 @@ test("bindReports runs hledger reports on the viewer's text, by file name, with 
     assert.deepEqual(runs.map((r) => r[0]), ["balance", "printtext"]);
     assert.deepEqual(runs[0][1], { file: `log.${format}`, text: "THE CURRENT TEXT", query: "date:thismonth acct:work", label: "Balance" });
     assert.equal(runs[1][1].label, "Print", "the Print entry keeps its own label");
-    bar.querySelector("[data-file-action=download]").dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
-    assert.deepEqual(downloads, [[`log.${format}`, "THE CURRENT TEXT"]], "Download this file exports the viewer's current text");
   }
 });

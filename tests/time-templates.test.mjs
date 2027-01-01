@@ -33,7 +33,7 @@ for (const kind of ["timeclock", "timedot"]) {
     const items = [...menu.matchAll(/data-menu="([^"]+)"/g)].map((m) => m[1]);
     assert.deepEqual(items, [kind === "timeclock" ? "sessions" : "entries", "reports", "filters", "sort", "search", "view"]);
     for (const a of ["toggle-select", "select-visible", "clear-selection", "delete-selected"]) assert.ok(acts.includes(a), a);
-    assert.match(menu, /data-file-action="download"/);
+    assert.doesNotMatch(menu, /data-file-action="download"/);
     // the slots controls read from the menu
     const have = slotsIn(menu);
     for (const s of ["sel-badge", "filter-count", "filter-error", "search-count", "search-help", "recent", "recent-group"]) assert.ok(have.has(s), `${kind}-menu.html is missing data-slot="${s}"`);

@@ -17,6 +17,8 @@ import {
   loadPendingState,
   savePendingState,
   clearPendingState,
+  loadConfigBase,
+  saveConfigBase,
   isContentChanged,
   buildStagedSummary,
   hasStagedSyntaxError,
@@ -24,6 +26,8 @@ import {
 import { inputFormatOf } from "./time-format.js";
 import { timeReportNotes } from "./time-report-notes.js";
 import {
+  CONFIG_FILE,
+  isConfigFile,
   basename,
   dirname,
   joinPath,
@@ -39,56 +43,116 @@ import {
   rewriteIncludesForMove,
   isJournalSyntaxExt,
 } from "./paths.js";
+import {
+  CONFIG_SETTINGS_SCHEMA,
+  LOCAL_SETTINGS_SCHEMA,
+  GENERAL_KEYS,
+  PROFILE_KEYS,
+  DESKTOP_DEFAULTS,
+  MOBILE_DEFAULTS,
+  detectDeviceProfile,
+  watchDeviceProfile,
+  schemaFor,
+  coerceSettingValue,
+  defaultConfigObject,
+  defaultConfigText,
+  serializeConfig,
+  parseConfigText,
+  resolveSetting,
+  toWritableConfigDoc,
+  migrateLegacyLocalStorage,
+} from "./config.js";
 
 /* ------------------------------------------------------------------ settings */
-const SCHEMA = {
-  theme: { key: "wedger_theme", type: "string", default: "system", options: ["system", "light", "dark"] },
-  fontSize: { key: "wedger_font_size", type: "number", default: 14, min: 11, max: 20 },
-  defaultView: { key: "wedger_default_view", type: "string", default: "rendered", options: ["rendered", "raw"] },
-  lineNumbers: { key: "wedger_line_numbers", type: "bool", default: true },
-  autoSave: { key: "wedger_auto_save", type: "bool", default: true },
-  numberGrouping: { key: "wedger_number_grouping", type: "string", default: "auto", options: ["auto", "indian", "international", "none"] },
-  defaultCommodity: { key: "wedger_default_commodity", type: "string", default: "" },
-  restoreTabs: { key: "wedger_restore_tabs", type: "bool", default: true },
-  weekStart: { key: "wedger_week_start", type: "string", default: "monday", options: ["monday", "sunday"] },
-  // GitHub intelligent sync policy so Git history stays clean.
-  githubSyncMode: { key: "wedger_gh_sync_mode", type: "string", default: "smart", options: ["smart", "manual"] },
-  githubCommitIntervalMin: { key: "wedger_gh_commit_interval", type: "number", default: 15, min: 5, max: 60 },
-  githubWarnOnClose: { key: "wedger_gh_warn_close", type: "bool", default: true },
-};
-const defaultOf = (def) => (typeof def.default === "function" ? def.default() : def.default);
+const CONFIG_WRITE_DEBOUNCE_MS = 400;
+const CONFIG_KEYS = [...GENERAL_KEYS, ...PROFILE_KEYS];
+
+function safeLocalStorage() {
+  try { return globalThis.localStorage ?? null; } catch { return null; }
+}
+
+/** Peeks the active workspace id from persisted GitHub session without mutating GitHubSync state. */
+function peekBootWorkspaceId() {
+  for (const st of [safeLocalStorage(), (() => { try { return globalThis.sessionStorage ?? null; } catch { return null; } })()]) {
+    try {
+      const raw = st?.getItem?.(GitHubSync.SESSION_KEY);
+      if (!raw) continue;
+      const s = JSON.parse(raw);
+      if (s?.user?.login && s?.repo?.owner && s?.repo?.name && s?.repo?.branch && (s?.token || s?.expired === true)) {
+        const f = s.repo.folder ? `/${s.repo.folder}` : "";
+        return `github_${s.repo.owner}/${s.repo.name}@${s.repo.branch}${f}`;
+      }
+    } catch { /* ignore */ }
+  }
+  return "guest";
+}
 
 class Settings extends Emitter {
-  #values = {};
+  #deviceProfile = detectDeviceProfile();
+  #parsed = parseConfigText(defaultConfigText(), { mac: shortcuts.mac });
+  #configError = null;
+  #localValues = {};
+  #activeSnapshot = {};
+  #writingConfig = false;
+  #writeTimer = null;
+  #pendingWriteText = null;
+  #watchersBound = false;
+
+  get deviceProfile() { return this.#deviceProfile; }
+  get configError() { return this.#configError; }
+  get isWritingConfig() { return this.#writingConfig; }
+
   init() {
-    for (const [name, def] of Object.entries(SCHEMA)) {
+    this.#deviceProfile = detectDeviceProfile();
+    shortcuts.bindPersistence((overrides) => this.setShortcutsOverrides(overrides));
+
+    // Device-local GitHub sync policy stays in localStorage (never in wedger.config).
+    const ls = safeLocalStorage();
+    for (const [name, def] of Object.entries(LOCAL_SETTINGS_SCHEMA)) {
       let raw = null;
-      try { raw = localStorage.getItem(def.key); } catch { /* storage blocked */ }
-      if (name === "theme" && raw == null) raw = this.#legacyTheme();
-      this.#values[name] = raw == null ? defaultOf(def) : this.#parse(def, raw);
-      this.#apply(name);
+      try { raw = ls?.getItem?.(def.key) ?? null; } catch { /* storage blocked */ }
+      this.#localValues[name] = raw == null ? def.default : this.#parseLocal(def, raw);
     }
-    // "System" follows the OS live: switching it at sunset repaints the app without a reload.
-    const watch = globalThis.matchMedia?.("(prefers-color-scheme: dark)");
-    watch?.addEventListener?.("change", () => { if (this.#values.theme === "system") this.#apply("theme"); });
+
+    const bootWs = peekBootWorkspaceId();
+    this.reloadFromWorkspace({ workspaceId: bootWs, autoCreate: bootWs === "guest", useFiles: false });
+
+    if (!this.#watchersBound) {
+      this.#watchersBound = true;
+      // "System" follows the OS live: switching it at sunset repaints the app without a reload.
+      const watchDark = globalThis.matchMedia?.("(prefers-color-scheme: dark)");
+      watchDark?.addEventListener?.("change", () => { if (this.get("theme") === "system") this.#apply("theme"); });
+      // Tablet docked/undocked with keyboard/trackpad switches live between mobile and desktop profiles.
+      watchDeviceProfile((next) => this.#onDeviceProfileChange(next));
+      if (typeof window !== "undefined") {
+        window.addEventListener("pagehide", () => this.flushConfigWrite());
+      }
+      if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", () => {
+          if (document.visibilityState === "hidden") this.flushConfigWrite();
+        });
+      }
+    }
   }
-  /** Before there was a Theme setting there was a Dark mode switch ("1" / "0"). Keep what people chose. */
-  #legacyTheme() {
-    try {
-      const old = localStorage.getItem("wedger_dark_mode");
-      return old == null ? null : old === "1" ? "dark" : "light";
-    } catch { return null; }
-  }
-  #parse(def, raw) {
+
+  #parseLocal(def, raw) {
     if (def.type === "bool") return raw === "1";
     if (def.type === "number") {
       const n = Number(raw);
-      return Number.isFinite(n) ? Math.min(def.max, Math.max(def.min, Math.round(n))) : defaultOf(def);
+      return Number.isFinite(n) ? Math.min(def.max, Math.max(def.min, Math.round(n))) : def.default;
     }
-    return def.options && !def.options.includes(raw) ? defaultOf(def) : raw;
+    return def.options && !def.options.includes(raw) ? def.default : raw;
   }
+
+  #onDeviceProfileChange(next) {
+    if (next === this.#deviceProfile) return;
+    this.#deviceProfile = next;
+    this.#syncActiveAndEmit({ profileChanged: true });
+  }
+
   #apply(name) {
-    const v = this.#values[name];
+    if (typeof document === "undefined" || !document.documentElement) return;
+    const v = this.get(name);
     if (name === "theme") {
       const dark = v === "dark" || (v === "system" && !!globalThis.matchMedia?.("(prefers-color-scheme: dark)").matches);
       document.documentElement.classList.toggle("dark-mode", dark);
@@ -108,26 +172,252 @@ class Settings extends Emitter {
     }
     if (name === "fontSize") document.documentElement.style.setProperty("--base-font-size", `${v}px`);
   }
-  get(name) { return this.#values[name]; }
-  schema(name) { return SCHEMA[name]; }
-  set(name, value) {
-    const def = SCHEMA[name];
-    if (!def) throw new Error(`Unknown setting "${name}".`);
-    if (def.type === "bool") value = Boolean(value);
-    if (def.type === "number") {
-      const n = Number(value);
-      value = Number.isFinite(n) ? Math.min(def.max ?? Infinity, Math.max(def.min ?? -Infinity, Math.round(n))) : defaultOf(def);
+
+  #syncActiveAndEmit({ profileChanged = false, forceEmitWildcard = false } = {}) {
+    const changedKeys = [];
+    for (const key of CONFIG_KEYS) {
+      const next = resolveSetting(this.#parsed, key, this.#deviceProfile);
+      if (this.#activeSnapshot[key] !== next) {
+        this.#activeSnapshot[key] = next;
+        changedKeys.push(key);
+      }
     }
-    if (def.type === "string" && def.options && !def.options.includes(value)) value = defaultOf(def);
-    if (this.#values[name] === value) return;
-    this.#values[name] = value;
-    try { localStorage.setItem(def.key, def.type === "bool" ? (value ? "1" : "0") : String(value)); } catch { /* ignore */ }
-    this.#apply(name);
-    this.emit(name, value);
-    this.emit("*", { name, value });
+    this.#apply("theme");
+    this.#apply("fontSize");
+    shortcuts.loadFromOverrides(this.#parsed.shortcuts);
+    if (profileChanged) this.emit("profile", this.#deviceProfile);
+    for (const key of changedKeys) this.emit(key, this.#activeSnapshot[key]);
+    if (changedKeys.length || profileChanged || forceEmitWildcard) {
+      this.emit("*", { name: changedKeys[0] ?? "config", value: changedKeys[0] ? this.#activeSnapshot[changedKeys[0]] : null });
+    }
   }
-  /** Back to defaults. Pass names to reset only some (the Settings page leaves out settings that live elsewhere). */
-  reset(names = Object.keys(SCHEMA)) { for (const name of names) this.set(name, defaultOf(SCHEMA[name])); }
+
+  #cancelPendingWrite() {
+    if (this.#writeTimer != null) {
+      clearTimeout(this.#writeTimer);
+      this.#writeTimer = null;
+    }
+    this.#pendingWriteText = null;
+  }
+
+  #writeConfigNow(text) {
+    this.#cancelPendingWrite();
+    this.#writingConfig = true;
+    try {
+      if (files.exists(CONFIG_FILE)) {
+        files.write(CONFIG_FILE, text);
+      } else {
+        files.create(CONFIG_FILE, text, { internal: true, markSeen: false });
+      }
+    } finally {
+      this.#writingConfig = false;
+    }
+  }
+
+  #scheduleConfigWrite(text) {
+    this.#pendingWriteText = text;
+    if (this.#writeTimer != null) clearTimeout(this.#writeTimer);
+    this.#writeTimer = setTimeout(() => {
+      const pending = this.#pendingWriteText;
+      this.#writeTimer = null;
+      this.#pendingWriteText = null;
+      if (pending != null && !this.#configError) {
+        try { this.#writeConfigNow(pending); } catch (err) { overlays.toast(err?.message || "Couldn't save wedger.config.", "error"); }
+      }
+    }, CONFIG_WRITE_DEBOUNCE_MS);
+  }
+
+  flushConfigWrite() {
+    if (this.#writeTimer == null && this.#pendingWriteText == null) return;
+    const pending = this.#pendingWriteText;
+    this.#cancelPendingWrite();
+    if (pending != null && !this.#configError) {
+      try { this.#writeConfigNow(pending); } catch { /* ignore on unload */ }
+    }
+  }
+
+  /** Reads `wedger.config` from the active workspace (creating/migrating when requested) and applies it live. */
+  reloadFromWorkspace({ workspaceId = null, autoCreate = true, useFiles = true } = {}) {
+    this.#cancelPendingWrite();
+    const ws = workspaceId ?? StorageManager.currentUserEmail ?? "guest";
+    let rawText = null;
+    if (useFiles && files.exists(CONFIG_FILE)) {
+      rawText = files.get(CONFIG_FILE)?.content ?? null;
+    } else {
+      rawText = StorageManager.getLocalFileMetadata(CONFIG_FILE, ws)?.content ?? null;
+    }
+
+    if (rawText == null && autoCreate) {
+      const mig = migrateLegacyLocalStorage(safeLocalStorage(), {
+        profile: this.#deviceProfile,
+        mac: shortcuts.mac,
+      });
+      const initialText = mig.migrated ? mig.text : defaultConfigText();
+      this.#writingConfig = true;
+      try {
+        if (useFiles) {
+          files.create(CONFIG_FILE, initialText, { internal: true, markSeen: false });
+        } else {
+          const prevWs = StorageManager.currentUserEmail;
+          try {
+            StorageManager.setUser(ws);
+            StorageManager.saveLocalFile(CONFIG_FILE, initialText, new Date().toISOString(), {
+              remoteId: null,
+              remoteSha: null,
+              syncedModifiedTime: null,
+              dirty: ws !== "guest",
+            });
+          } finally {
+            StorageManager.setUser(prevWs);
+          }
+        }
+      } catch { /* storage blocked: continue with defaults in memory */ }
+      finally {
+        this.#writingConfig = false;
+      }
+      rawText = initialText;
+    }
+
+    const prevError = this.#configError;
+    if (rawText == null) {
+      this.#parsed = parseConfigText(defaultConfigText(), { mac: shortcuts.mac });
+      this.#configError = null;
+    } else {
+      const parsed = parseConfigText(rawText, { mac: shortcuts.mac });
+      if (!parsed.ok) {
+        // Corrupt JSON: keep defaults in memory and NEVER overwrite the user's wedger.config.
+        this.#parsed = parseConfigText(defaultConfigText(), { mac: shortcuts.mac });
+        this.#configError = parsed.error;
+      } else {
+        this.#parsed = parsed;
+        this.#configError = null;
+      }
+    }
+
+    this.#syncActiveAndEmit({ forceEmitWildcard: prevError !== this.#configError || true });
+  }
+
+  get(name, { profile } = {}) {
+    if (LOCAL_SETTINGS_SCHEMA[name]) return this.#localValues[name];
+    if (CONFIG_SETTINGS_SCHEMA[name]) {
+      return resolveSetting(this.#parsed, name, profile ?? this.#deviceProfile);
+    }
+    return undefined;
+  }
+
+  schema(name, { profile } = {}) {
+    return schemaFor(name, profile ?? this.#deviceProfile);
+  }
+
+  set(name, value, { profile, debounceWrite = false } = {}) {
+    const localDef = LOCAL_SETTINGS_SCHEMA[name];
+    if (localDef) {
+      const next = coerceSettingValue(name, value, this.#deviceProfile);
+      if (this.#localValues[name] === next) return { ok: true };
+      this.#localValues[name] = next;
+      try { safeLocalStorage()?.setItem(localDef.key, localDef.type === "bool" ? (next ? "1" : "0") : String(next)); } catch { /* ignore */ }
+      this.emit(name, next);
+      this.emit("*", { name, value: next });
+      return { ok: true };
+    }
+
+    const cfgDef = CONFIG_SETTINGS_SCHEMA[name];
+    if (!cfgDef) throw new Error(`Unknown setting "${name}".`);
+    if (this.#configError) {
+      return { ok: false, error: "Fix the syntax error in wedger.config before changing settings." };
+    }
+
+    const targetProfile = profile === "desktop" || profile === "mobile" ? profile : this.#deviceProfile;
+    const nextVal = coerceSettingValue(name, value, targetProfile);
+    const prevTargetVal = this.get(name, { profile: targetProfile });
+    if (prevTargetVal === nextVal && this.#pendingWriteText == null) return { ok: true };
+
+    const doc = toWritableConfigDoc(this.#parsed);
+    if (cfgDef.tier === "general") doc.general[name] = nextVal;
+    else doc[targetProfile][name] = nextVal;
+
+    const nextText = serializeConfig(doc);
+    this.#parsed = parseConfigText(nextText, { mac: shortcuts.mac });
+
+    const activeVal = resolveSetting(this.#parsed, name, this.#deviceProfile);
+    const activeChanged = this.#activeSnapshot[name] !== activeVal;
+    if (activeChanged) {
+      this.#activeSnapshot[name] = activeVal;
+      this.#apply(name);
+    }
+
+    if (debounceWrite) this.#scheduleConfigWrite(nextText);
+    else this.#writeConfigNow(nextText);
+
+    if (activeChanged) this.emit(name, activeVal);
+    this.emit("*", { name, value: nextVal, profile: targetProfile });
+    return { ok: true };
+  }
+
+  setShortcutsOverrides(overrides) {
+    if (this.#configError) {
+      return { ok: false, error: "Fix the syntax error in wedger.config before changing shortcuts." };
+    }
+    const doc = toWritableConfigDoc(this.#parsed);
+    doc.desktop.shortcuts = { ...(overrides ?? {}) };
+    const nextText = serializeConfig(doc);
+    this.#parsed = parseConfigText(nextText, { mac: shortcuts.mac });
+    this.#writeConfigNow(nextText);
+    this.emit("*", { name: "shortcuts", value: this.#parsed.shortcuts, profile: "desktop" });
+    return { ok: true };
+  }
+
+  #commitFullConfigDoc(doc) {
+    const nextText = serializeConfig(doc);
+    this.#parsed = parseConfigText(nextText, { mac: shortcuts.mac });
+    this.#configError = null;
+    this.#writeConfigNow(nextText);
+    this.#syncActiveAndEmit({ forceEmitWildcard: true });
+  }
+
+  resetProfile(profile) {
+    const p = profile === "mobile" ? "mobile" : "desktop";
+    const doc = this.#configError ? defaultConfigObject() : toWritableConfigDoc(this.#parsed);
+    if (p === "desktop") {
+      doc.desktop = {
+        defaultView: DESKTOP_DEFAULTS.defaultView,
+        fontSize: DESKTOP_DEFAULTS.fontSize,
+        lineNumbers: DESKTOP_DEFAULTS.lineNumbers,
+        shortcuts: {},
+      };
+    } else {
+      doc.mobile = { ...MOBILE_DEFAULTS };
+    }
+    this.#commitFullConfigDoc(doc);
+  }
+
+  resetAll() {
+    this.#commitFullConfigDoc(defaultConfigObject());
+  }
+
+  /** Back to defaults. Rewrites `wedger.config` cleanly (never deletes it). */
+  reset(names = null) {
+    if (!names) {
+      this.resetAll();
+      return;
+    }
+    const list = [...names];
+    for (const name of list) {
+      if (LOCAL_SETTINGS_SCHEMA[name]) {
+        this.set(name, LOCAL_SETTINGS_SCHEMA[name].default);
+      }
+    }
+    const cfgNames = list.filter((n) => !!CONFIG_SETTINGS_SCHEMA[n]);
+    if (!cfgNames.length) return;
+    if (CONFIG_KEYS.every((k) => cfgNames.includes(k))) {
+      this.resetAll();
+      return;
+    }
+    for (const name of cfgNames) {
+      this.set(name, this.schema(name).default);
+    }
+  }
+
   onChange(name, fn) { return this.on(name, fn); }
 }
 
@@ -279,8 +569,14 @@ class Files extends Emitter {
     return normalizePath(raw, fallbackExt);
   }
   /** Returns an error message, or null when the relative file path is acceptable. */
-  validateName(name, { ignore = null, ignoreFolder = null } = {}) {
-    return validatePath(name, { ignore, ignoreFolder, existingPaths: this.#items.keys(), existingFolders: this.folders() });
+  validateName(name, { ignore = null, ignoreFolder = null, allowConfigFile = false } = {}) {
+    return validatePath(name, {
+      ignore,
+      ignoreFolder,
+      allowConfigFile,
+      existingPaths: this.#items.keys(),
+      existingFolders: this.folders(),
+    });
   }
   /** Returns an error message, or null when the folder path is acceptable. */
   validateFolder(folder, { allowEmpty = true, ignore = null, checkCollision = false } = {}) {
@@ -297,12 +593,17 @@ class Files extends Emitter {
     catch (err) { throw new Error(err?.name === "QuotaExceededError" ? "This device's browser storage is full, so the file couldn't be saved." : `Couldn't save "${name}": ${err?.message ?? err}`); }
   }
 
-  create(name, content = "") {
-    const err = this.validateName(name);
+  create(name, content = "", { internal = false, markSeen = true } = {}) {
+    if (isConfigFile(name) && !internal) {
+      throw new Error(`"${CONFIG_FILE}" is a protected settings file.`);
+    }
+    const err = this.validateName(name, { allowConfigFile: internal && isConfigFile(name) });
     if (err) throw new Error(err);
     const now = Date.now();
     this.#persist(name, content, new Date(now).toISOString(), { remoteId: null, remoteSha: null, syncedModifiedTime: null, dirty: true });
-    try { localStorage.setItem("wedger_seen_user", "1"); } catch { /* ignore */ }
+    if (markSeen && !isConfigFile(name)) {
+      try { localStorage.setItem("wedger_seen_user", "1"); } catch { /* ignore */ }
+    }
     this.#items.set(name, { name, content, modified: now, remoteId: null, remoteSha: null });
     this.emit("changed", { kind: "create", name });
     return this.get(name);
@@ -317,6 +618,8 @@ class Files extends Emitter {
     this.emit("changed", { kind: "write", name });
   }
   rename(oldName, newName, { preserveEmptyParent = true, ignoreFolder = null } = {}) {
+    if (isConfigFile(oldName)) throw new Error(`"${CONFIG_FILE}" cannot be renamed or moved.`);
+    if (isConfigFile(newName)) throw new Error(`"${CONFIG_FILE}" is a reserved settings file.`);
     const f = this.#items.get(oldName);
     if (!f) throw new Error(`"${oldName}" was not found.`);
     const err = this.validateName(newName, { ignore: oldName, ignoreFolder });
@@ -345,6 +648,7 @@ class Files extends Emitter {
     this.emit("changed", { kind: "rename", name: newName, oldName, remoteId, remoteSha });
   }
   remove(name, { preserveEmptyParent = true } = {}) {
+    if (isConfigFile(name)) throw new Error(`"${CONFIG_FILE}" cannot be deleted.`);
     const f = this.#items.get(name);
     if (!f) return;
     StorageManager.deleteLocalFile(name);
@@ -359,6 +663,7 @@ class Files extends Emitter {
     this.emit("changed", { kind: "remove", name, remoteId: f.remoteId, remoteSha: f.remoteSha });
   }
   duplicate(name) {
+    if (isConfigFile(name)) throw new Error(`"${CONFIG_FILE}" cannot be duplicated.`);
     const f = this.#items.get(name);
     if (!f) throw new Error(`"${name}" was not found.`);
     const copy = suffixedPath(name, "-copy", (c) => this.existsCaseInsensitive(c) || this.validateName(c) != null);
@@ -427,6 +732,8 @@ class Auth extends Emitter {
     } else {
       StorageManager.setUser("guest");
       StorageManager.cleanupDanglingFiles();
+      files.load({ silent: true });
+      settings.reloadFromWorkspace({ autoCreate: true });
     }
   }
 
@@ -459,6 +766,8 @@ class Auth extends Emitter {
     StorageManager.cleanupDanglingFiles();
     if (!sameWorkspace) {
       files.load({ workspaceChanged: true });
+      // Wait for initial syncAll() before auto-creating a default wedger.config so remote config wins cleanly.
+      settings.reloadFromWorkspace({ autoCreate: false });
       sync.hydrateGitHub({ fromRestore: !announce });
     } else {
       // Reconnecting or updating token on the same workspace: keep all local files & staged changes!
@@ -599,13 +908,15 @@ class Auth extends Emitter {
     const isSameWorkspace = !!prevKey && prevKey === nextKey;
 
     if (!this.#user) {
-      // Flush pending Guest auto-saves into "guest" storage before switching workspaces.
+      // Flush pending Guest auto-saves and debounced config writes into "guest" storage before switching workspaces.
+      settings.flushConfigWrite();
       editors?.flushAutoSavesSync?.();
       if (editors?.hasUnsavedTabs?.()) {
         const ok = await this.#guardGuestLeave(`${config.owner}/${config.repoName}`);
         if (!ok) return null;
       }
     } else if (!isSameWorkspace) {
+      settings.flushConfigWrite();
       const ok = await this.#guardWorkspaceSwitch(`${config.owner}/${config.repoName}`);
       if (!ok) return null;
     }
@@ -620,6 +931,7 @@ class Auth extends Emitter {
     if (!this.#user || this.#signingOut) return false;
     this.#signingOut = true;
     try {
+      settings.flushConfigWrite();
       const savedAll = editors?.saveAllFiles ? await editors.saveAllFiles() : true;
       return await this.#signOutGitHub({ savedAll });
     } finally {
@@ -775,7 +1087,7 @@ class Auth extends Emitter {
     );
   }
 
-  guestFiles() { return StorageManager.listGuestFiles(); }
+  guestFiles() { return StorageManager.listGuestFiles().filter((f) => !isConfigFile(f.name)); }
 
   /** Copies guest files into the signed-in account. Returns the names they ended up with. */
   importGuestFiles(names) {
@@ -783,6 +1095,7 @@ class Auth extends Emitter {
     const guestMap = new Map(this.guestFiles().map((f) => [f.name, f]));
     const done = [];
     for (const name of names) {
+      if (isConfigFile(name)) continue;
       const g = guestMap.get(name);
       if (!g) continue;
       try {
@@ -1352,6 +1665,7 @@ class Sync extends Emitter {
       this.#ghRenames.delete(name);
       this.#ghReplacedDeletes.delete(name);
       this.#queue.delete(name);
+      if (isConfigFile(name)) saveConfigBase(StorageManager.currentUserEmail, c.remoteContent);
       files.load();
       editors?.reloadFile?.(name);
       this.#syncSchedulerCounts();
@@ -1361,6 +1675,7 @@ class Sync extends Emitter {
     }
 
     if (choice === "both") {
+      if (isConfigFile(name)) return false;
       if (isRenamedConflict) {
         // Restore remote file cleanly under its original name AND keep the renamed file as a new local file.
         const cur = files.get(name);
@@ -1455,12 +1770,14 @@ class Sync extends Emitter {
     if (isRenamedConflict) {
       this.#ghRenames.set(name, { from: remoteName, baseSha: c.remoteSha });
     }
+    if (isConfigFile(name)) saveConfigBase(StorageManager.currentUserEmail, c.remoteContent);
     if (cur) {
       files.load({ silent: true });
       files.setMeta(name, { remoteId: c.remotePath, remoteSha: c.remoteSha });
       editors?.reloadFile?.(name);
       this.#queue.add(name);
     }
+    if (isConfigFile(name)) settings.reloadFromWorkspace({ autoCreate: false });
     this.#syncSchedulerCounts();
     this.emit("changed");
     overlays.toast(
@@ -1475,6 +1792,7 @@ class Sync extends Emitter {
   /** Explicit user-triggered GitHub commit & push: flushes open editors first, then commits atomically. */
   async commitAndPush({ message = "", skipSave = false } = {}) {
     if (auth.provider !== "github" || !auth.user || auth.expired) return { ok: false, failedCount: 0, created: false, commitSha: null };
+    settings.flushConfigWrite();
     if (!skipSave && editors?.saveAllFiles) {
       const savedAll = await editors.saveAllFiles();
       if (!savedAll) return { ok: false, failedCount: 1, created: false, commitSha: null };
@@ -1686,6 +2004,9 @@ class Sync extends Emitter {
 
           const cur = files.get(name);
           const stillSame = cur && cur.content === content;
+          if (isConfigFile(name) && blobSha) {
+            saveConfigBase(pushWorkspace, content);
+          }
           if (cur && blobSha) {
             files.setMeta(name, { remoteId: remotePath, remoteSha: blobSha });
           }
@@ -1737,6 +2058,9 @@ class Sync extends Emitter {
             const blobSha = e.partialBlobShas.get(name) ?? null;
             const remotePath = toRepoPath(name, folder);
             const sentContent = this.#ghInflightUpserts.get(name);
+            if (isConfigFile(name) && blobSha && typeof sentContent === "string") {
+              saveConfigBase(pushWorkspace, sentContent);
+            }
             const cur = files.get(name);
             if (cur && blobSha) {
               files.setMeta(name, { remoteId: remotePath, remoteSha: blobSha });
@@ -1792,6 +2116,7 @@ class Sync extends Emitter {
           pendingRenames: this.#ghRenames,
           replacedDeletes: this.#ghReplacedDeletes,
           prefetchedHead,
+          configBase: loadConfigBase(syncWorkspace),
           isDirtyFile: (name) => editors?.isFileDirty?.(name) === true,
           getUnsavedContent: (name) => editors?.getUnsavedContent?.(name) ?? null,
         }));
@@ -1803,14 +2128,40 @@ class Sync extends Emitter {
           this.#ghDeletes.delete(delName);
           this.#ghReplacedDeletes.delete(delName);
         }
+        let configMerged = false;
         for (const r of out.results) {
           if (r.status === "error") this.#errors.set(r.name, r.error ?? "Couldn't download it from GitHub.");
           else this.#errors.delete(r.name);
-          if (r.status === "synced_local_newer") this.#queue.add(r.name);
-          else if (r.status === "synced") {
+          if (r.status === "synced_local_newer") {
+            this.#queue.add(r.name);
+            if (isConfigFile(r.name) && r.merged) {
+              configMerged = true;
+              if (typeof r.remoteBaseContent === "string") saveConfigBase(syncWorkspace, r.remoteBaseContent);
+              editors?.reloadFile?.(CONFIG_FILE);
+            }
+          } else if (r.status === "synced") {
             this.#queue.delete(r.name);
             this.#ghReplacedDeletes.delete(r.name);
+            if (isConfigFile(r.name)) {
+              const content = r.content ?? files.get(CONFIG_FILE)?.content ?? null;
+              if (typeof content === "string") saveConfigBase(syncWorkspace, content);
+            }
           }
+        }
+        // If the remote repo does not yet have `wedger.config`, carry over the guest workspace's
+        // config (if valid) or create the canonical default config now that initial sync completed.
+        if (!files.exists(CONFIG_FILE) && !this.#conflicts.has(CONFIG_FILE)) {
+          const guestCfg = StorageManager.getLocalFileMetadata(CONFIG_FILE, "guest");
+          const carryText = guestCfg?.content && parseConfigText(guestCfg.content).ok
+            ? guestCfg.content
+            : defaultConfigText();
+          try {
+            files.create(CONFIG_FILE, carryText, { internal: true, markSeen: false });
+          } catch { /* ignore storage quota failure during auto-create */ }
+        }
+        settings.reloadFromWorkspace({ autoCreate: false });
+        if (configMerged) {
+          overlays.toast(`Merged ${CONFIG_FILE} changes from GitHub.`, "info");
         }
         if (out.etag) this.#refEtag = out.etag;
         this.#hasSubfolders = !!out.hasSubfolders;
@@ -2082,6 +2433,10 @@ const actions = {
 
   /** Renames or moves `oldName` to `newPath` and offers to update any affected `include` directives. */
   async renameTo(oldName, newPath) {
+    if (isConfigFile(oldName)) {
+      overlays.toast(`"${CONFIG_FILE}" is a protected settings file and cannot be renamed or moved.`, "info");
+      return null;
+    }
     const ext = extOf(oldName);
     const final = files.normalize(newPath, ext);
     if (!final || final === oldName) return oldName;
@@ -2124,6 +2479,10 @@ const actions = {
 
   /** Basename-only rename inside the file's current folder (never asks for slashes). */
   async rename(name) {
+    if (isConfigFile(name)) {
+      overlays.toast(`"${CONFIG_FILE}" is a protected settings file and cannot be renamed.`, "info");
+      return null;
+    }
     const ext = extOf(name);
     const dir = dirname(name);
     const base = basename(name);
@@ -2149,6 +2508,10 @@ const actions = {
 
   /** Moves a file into `targetFolder` ("" for workspace root). */
   async moveFile(name, targetFolder) {
+    if (isConfigFile(name)) {
+      overlays.toast(`"${CONFIG_FILE}" is a protected settings file and cannot be moved.`, "info");
+      return null;
+    }
     const destDir = normalizeFolderPath(targetFolder);
     const dest = joinPath(destDir, basename(name));
     if (dest === name) return name;
@@ -2157,16 +2520,22 @@ const actions = {
 
   /** Opens the folder picker to move a file. */
   async moveFileDialog(name) {
+    if (isConfigFile(name)) {
+      overlays.toast(`"${CONFIG_FILE}" is a protected settings file and cannot be moved.`, "info");
+      return null;
+    }
     const target = await pickFolder({ title: `Move “${basename(name)}” to…`, currentFolder: dirname(name) });
     if (target == null) return null;
     return this.moveFile(name, target);
   },
 
   async remove(name) {
+    if (isConfigFile(name)) {
+      overlays.toast(`"${CONFIG_FILE}" is a protected settings file and cannot be deleted.`, "info");
+      return false;
+    }
     const referrers = files.findIncludeReferrers(name, { getContent: liveContentOf });
-    const baseMsg = !auth.user
-      ? "This removes the file from this device. It can't be undone."
-      : "This removes the file from this device and queues its deletion for your next GitHub commit. (Older versions remain in Git history on GitHub.)";
+    const baseMsg = "Permenantly deletes this file.\n";
     const refWarn = referrers.length
       ? `\n\nWarning: ${referrers.slice(0, 4).map((r) => r.file).join(", ")}${referrers.length > 4 ? ` and ${referrers.length - 4} more` : ""} ${referrers.length === 1 ? "includes" : "include"} this file and will fail to load until the include line is removed.`
       : "";
@@ -2348,6 +2717,10 @@ const actions = {
     return true;
   },
   duplicate(name) {
+    if (isConfigFile(name)) {
+      overlays.toast(`"${CONFIG_FILE}" is a protected settings file and cannot be duplicated.`, "info");
+      return null;
+    }
     try {
       const copy = files.duplicate(name);
       host.open(`file:${copy.name}`);
@@ -2375,15 +2748,16 @@ export const host = {
     if (initialised) return;
     initialised = true;
     files.load({ silent: true });
-    // The engine's virtual filesystem mirrors the whole file store: .journal, .timeclock and .timedot alike. The engine
-    // reads each file with the hledger reader its extension selects (see engine.js).
-    engine.replaceAllFiles(files.contents());
+    // Mirror accounting/time files into the engine's virtual filesystem; `wedger.config` is excluded.
+    const engineFilesMap = () => new Map([...files.contents()].filter(([n]) => !isConfigFile(n)));
+    engine.replaceAllFiles(engineFilesMap());
     files.on("changed", (ev) => {
-      if (ev.kind === "reload") engine.replaceAllFiles(files.contents());
-      else if (ev.kind === "create" || ev.kind === "write") engine.setFile(ev.name, files.get(ev.name).content);
-      else if (ev.kind === "rename") {
-        engine.removeFile(ev.oldName);
+      if (ev.kind === "reload") engine.replaceAllFiles(engineFilesMap());
+      else if ((ev.kind === "create" || ev.kind === "write") && !isConfigFile(ev.name)) {
         engine.setFile(ev.name, files.get(ev.name).content);
+      } else if (ev.kind === "rename") {
+        if (!isConfigFile(ev.oldName)) engine.removeFile(ev.oldName);
+        if (!isConfigFile(ev.name)) engine.setFile(ev.name, files.get(ev.name).content);
         let moved = false;
         for (const e of reports.entries) {
           if (e.file === ev.oldName) {
@@ -2394,8 +2768,14 @@ export const host = {
           }
         }
         if (moved) reports.emit("changed");
+      } else if (ev.kind === "remove" && !isConfigFile(ev.name)) {
+        engine.removeFile(ev.name);
       }
-      else if (ev.kind === "remove") engine.removeFile(ev.name);
+
+      // Live reactive re-apply whenever `wedger.config` changes externally (Raw edit, sync, restore, another tab, workspace switch).
+      if (!settings.isWritingConfig && (ev.kind === "reload" || isConfigFile(ev.name))) {
+        settings.reloadFromWorkspace({ autoCreate: !auth.user });
+      }
     });
     sync.attach();
     auth.init();                                                    // may restore a saved GitHub session and start syncing

@@ -511,9 +511,7 @@ test("#15 prepareRawDuplicate replaces date past leading comments, clears */! st
 });
 
 /* ---------- #16: Download basenames ---------- */
-test("#16 in-view download call sites and host.download strip folder prefixes", () => {
-  assert.match(readRepo("assets/js/shell/renderers/journal.js"), /host\.download\(basename\(name\(\)\),\s*text\)/);
-  assert.match(readRepo("assets/js/shell/time-controls.js"), /host\.download\(basename\(getName\(\)\),\s*getText\(\)\)/);
+test("#16 report download call sites and host.download strip folder prefixes", () => {
   assert.match(readRepo("assets/special/reports-output.js"), /basename\(e\.file\)\.replace/);
   assert.match(readRepo("assets/js/shell/host.js"), /const safeName = basename\(/);
 });

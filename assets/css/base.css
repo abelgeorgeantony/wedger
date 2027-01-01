@@ -25,7 +25,7 @@
 :root {
   /* helpers.js overwrites this while dragging the resizer */
   --sidebar-width: 20%;
-  /* the Settings file overwrites this (wedger_font_size) */
+  /* wedger.config overwrites this for the active device profile */
   --base-font-size: 14px;
 
   --font-brand: "Pirata One", system-ui, sans-serif;

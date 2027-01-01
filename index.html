@@ -11,12 +11,46 @@
     <script>
       (function () {
         try {
-          var t = localStorage.getItem("wedger_theme");
-          if (t == null) {
-            var old = localStorage.getItem("wedger_dark_mode");
-            t = old === "1" ? "dark" : old === "0" ? "light" : "system";
+          var mq = function (q) { return !!(window.matchMedia && window.matchMedia(q).matches); };
+          var sw = Number(screen && screen.width), sh = Number(screen && screen.height);
+          var minDim = (sw > 0 && sh > 0) ? Math.min(sw, sh) : Infinity;
+          var profile = (mq("(pointer: coarse)") && mq("(hover: none)")) || (!mq("(pointer: fine)") && minDim <= 720) ? "mobile" : "desktop";
+
+          var ws = "guest";
+          var rawSess = null;
+          try { rawSess = localStorage.getItem("wedger_github_session"); } catch (e) {}
+          if (!rawSess) { try { rawSess = sessionStorage.getItem("wedger_github_session"); } catch (e) {} }
+          if (rawSess) {
+            try {
+              var s = JSON.parse(rawSess);
+              if (s && s.user && s.user.login && s.repo && s.repo.owner && s.repo.name && s.repo.branch && (s.token || s.expired === true)) {
+                ws = "github_" + s.repo.owner + "/" + s.repo.name + "@" + s.repo.branch + (s.repo.folder ? "/" + s.repo.folder : "");
+              }
+            } catch (e) {}
           }
-          var dark = t === "dark" || (t === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+
+          var cfg = null;
+          var rawEntry = localStorage.getItem("hledger_vfs_v2_" + encodeURIComponent(ws) + ":wedger.config")
+            || localStorage.getItem("hledger_vfs_" + ws + "_wedger.config");
+          if (rawEntry) {
+            try {
+              var env = JSON.parse(rawEntry);
+              var text = env && typeof env === "object" && "content" in env ? env.content : rawEntry;
+              var parsed = JSON.parse(text);
+              if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) cfg = parsed;
+            } catch (e) {}
+          }
+
+          var t = cfg && cfg.general && typeof cfg.general.theme === "string" ? cfg.general.theme : null;
+          if (t !== "system" && t !== "light" && t !== "dark") t = null;
+          if (t == null) {
+            t = localStorage.getItem("wedger_theme");
+            if (t == null) {
+              var old = localStorage.getItem("wedger_dark_mode");
+              t = old === "1" ? "dark" : old === "0" ? "light" : "system";
+            }
+          }
+          var dark = t === "dark" || (t === "system" && mq("(prefers-color-scheme: dark)"));
           if (dark) {
             document.documentElement.classList.add("dark-mode");
             var m = document.querySelector('meta[name="theme-color"]');
@@ -24,6 +58,17 @@
             var ios = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
             if (ios) ios.setAttribute("content", "black");
           }
+
+          var fs = null;
+          var pSec = cfg && cfg[profile] && typeof cfg[profile] === "object" ? cfg[profile] : null;
+          if (pSec && typeof pSec.fontSize === "number" && isFinite(pSec.fontSize)) fs = pSec.fontSize;
+          else if (cfg && cfg.general && typeof cfg.general.fontSize === "number" && isFinite(cfg.general.fontSize)) fs = cfg.general.fontSize;
+          else {
+            var legacyFs = localStorage.getItem("wedger_font_size");
+            if (legacyFs != null && isFinite(Number(legacyFs))) fs = Number(legacyFs);
+          }
+          if (fs == null || fs < 11 || fs > 20) fs = profile === "mobile" ? 15 : 14;
+          document.documentElement.style.setProperty("--base-font-size", Math.round(fs) + "px");
         } catch (e) {}
       })();
     </script>

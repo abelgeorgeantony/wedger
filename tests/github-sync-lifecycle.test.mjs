@@ -6,6 +6,7 @@ import { Emitter } from "../assets/js/shell/core.js";
 import { StorageManager } from "../assets/js/storage.js";
 import { GitHubSync, gitBlobSha, encodeBase64Utf8 } from "../assets/js/github-sync.js";
 import { savePendingState } from "../assets/js/shell/github-sync-engine.js";
+import { defaultConfigText } from "../assets/js/shell/config.js";
 
 function jsonRes(status, body, headers = {}) {
   return {
@@ -360,10 +361,12 @@ test("Host lifecycle regressions: BUG-1 rename+advance, BUG-2 offline reload, BU
     reloadFile: (n) => reloadedFiles.push(n),
   });
 
-  // Set up a mock GitHub repo server
+  // Set up a mock GitHub repo server (already synced with wedger.config)
   let remoteHead = "h1";
+  const initialCfg = defaultConfigText();
   let remoteTree = new Map([
     ["a.journal", { sha: gitBlobSha("2026-12-09 A\n"), content: "2026-12-09 A\n" }],
+    ["wedger.config", { sha: gitBlobSha(initialCfg), content: initialCfg }],
   ]);
   let checkHeadHeaders = [];
   let pushDelay = null;

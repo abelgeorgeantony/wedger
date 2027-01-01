@@ -17,7 +17,7 @@
  *       REFRESH_ALL   — refetches every shell and WASM resource with cache:"reload" while
  *                       preserving existing cached entries if any network request fails.
  */
-const SHELL_CACHE = "wedger-shell-v15";
+const SHELL_CACHE = "wedger-shell-v16";
 const WASM_CACHE = "wedger-wasm-v2";
 const ACTIVE_CACHES = new Set([SHELL_CACHE, WASM_CACHE]);
 const PRECACHE_CONCURRENCY = 6;
@@ -126,6 +126,7 @@ const PRECACHE_URLS = [
   "./assets/js/help/markdown.js",
   "./assets/js/help/search.js",
   "./assets/js/shell/activity-model.js",
+  "./assets/js/shell/config.js",
   "./assets/js/shell/core.js",
   "./assets/js/shell/editor-service.js",
   "./assets/js/shell/engine.js",
@@ -196,6 +197,7 @@ const PRECACHE_URLS = [
   "./assets/special/welcome.js",
 
   // Journal views
+  "./assets/views/config-menu.html",
   "./assets/views/journal-menu.html",
   "./assets/views/journal.html",
 ];

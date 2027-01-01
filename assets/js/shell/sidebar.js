@@ -14,6 +14,7 @@ import {
   dirname,
   basename,
   joinPath,
+  isConfigFile,
   validateSegmentName,
   validateFolderPath,
 } from "./paths.js";
@@ -283,7 +284,8 @@ export function initSidebar({ host, editors }) {
 
   function fileItem(node, depth = 0) {
     const name = node.path;
-    if (inlineEdit?.kind === "rename-file" && inlineEdit.path === name) {
+    const isProtected = isConfigFile(name);
+    if (!isProtected && inlineEdit?.kind === "rename-file" && inlineEdit.path === name) {
       return buildInlineRow(inlineEdit, depth);
     }
     const display = node.name;
@@ -293,10 +295,11 @@ export function initSidebar({ host, editors }) {
     const li = h("li", {
       class: "sidebar__file",
       dataset: { name },
-      draggable: "true",
+      draggable: isProtected ? "false" : "true",
       style: depth ? `--depth:${depth}` : null,
       oncontextmenu: (e) => { e.preventDefault(); e.stopPropagation(); openMenu(name, { x: e.clientX, y: e.clientY }); },
       ondragstart: (e) => {
+        if (isProtected) { e.preventDefault(); return; }
         e.stopPropagation();
         drag = { kind: "file", path: name };
         li.classList.add("is-dragging");
@@ -317,7 +320,7 @@ export function initSidebar({ host, editors }) {
           hideOnMobile();
         },
         onkeydown: (e) => {
-          if (e.key === "F2") { e.preventDefault(); startInlineRename("rename-file", name); }
+          if (e.key === "F2" && !isProtected) { e.preventDefault(); startInlineRename("rename-file", name); }
         },
       },
         fileIconEl(name),
@@ -449,6 +452,13 @@ export function initSidebar({ host, editors }) {
   }
 
   function openMenu(name, anchor) {
+    if (isConfigFile(name)) {
+      host.dialogs.menu(anchor, [
+        { label: "Open", onSelect: () => { host.open(fileUri(name)); hideOnMobile(); } },
+        { label: "Download", onSelect: () => host.actions.export(name) },
+      ]);
+      return;
+    }
     host.dialogs.menu(anchor, [
       { label: "Open", onSelect: () => { host.open(fileUri(name)); hideOnMobile(); } },
       { label: "Rename", onSelect: () => startInlineRename("rename-file", name) },

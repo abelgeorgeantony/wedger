@@ -129,6 +129,29 @@ export function validateBinding(binding, mac = isMacPlatform()) {
 
 export const defaults = () => Object.fromEntries(COMMANDS.map((c) => [c.id, c.default]));
 
+/** Returns a sorted object containing only non-default command bindings (suitable for `wedger.config`). */
+export function bindingsToOverrides(bindingsMap) {
+  const out = {};
+  if (!bindingsMap || typeof bindingsMap !== "object") return out;
+  const ids = COMMANDS.map((c) => c.id).sort((a, b) => a.localeCompare(b));
+  for (const id of ids) {
+    if (!Object.hasOwn(bindingsMap, id)) continue;
+    const cmd = BY_ID.get(id);
+    const v = bindingsMap[id];
+    if (v !== cmd.default) out[id] = v;
+  }
+  return out;
+}
+
+/** Sanitizes a `desktop.shortcuts` overrides map into full bindings + clean non-default overrides. */
+export function sanitizeOverrides(rawOverrides, mac = isMacPlatform()) {
+  const bindings = sanitizeStored(
+    { v: 1, bindings: rawOverrides && typeof rawOverrides === "object" && !Array.isArray(rawOverrides) ? rawOverrides : {} },
+    mac,
+  );
+  return { bindings, overrides: bindingsToOverrides(bindings) };
+}
+
 /**
  * Turns whatever was in storage into a safe { commandId: binding | null } map.
  * Unknown ids are ignored; invalid values, non-clearable nulls and duplicates fall back to the default
@@ -173,6 +196,7 @@ export class KeyboardShortcuts extends Emitter {
   #byBinding = new Map();
   #handlers = new Map();
   #storage;
+  #persist = null;
   #mac;
   #capture = null;
   #initialised = false;
@@ -186,6 +210,25 @@ export class KeyboardShortcuts extends Emitter {
   }
 
   get mac() { return this.#mac; }
+
+  /** Attaches an external config persistence callback `(overrides) => ({ ok, error? } | void)` (used by `wedger.config`). */
+  bindPersistence(persistFn) {
+    this.#persist = typeof persistFn === "function" ? persistFn : null;
+  }
+
+  /** Replaces active bindings from a `desktop.shortcuts` overrides object without writing back. */
+  loadFromOverrides(rawOverrides) {
+    const next = sanitizeOverrides(rawOverrides, this.#mac).bindings;
+    const changed = COMMANDS.some((c) => next[c.id] !== this.#bindings[c.id]);
+    this.#bindings = next;
+    this.#index();
+    if (changed) this.emit("changed", this.all());
+  }
+
+  /** Only non-default bindings, keyed by command id. */
+  overrides() {
+    return bindingsToOverrides(this.#bindings);
+  }
 
   /** handlers: { commandId: { run(), isEnabled?() } }. Can be called more than once; later calls replace earlier ones. */
   attach(handlers) {
@@ -219,8 +262,14 @@ export class KeyboardShortcuts extends Emitter {
     if (problem) return { ok: false, error: problem };
     const owner = this.ownerOf(binding, id);
     if (owner) return { ok: false, error: `${this.label(binding)} is already used by “${owner.label}”. Change or clear that one first.` };
+    const prev = this.#bindings[id];
     this.#bindings[id] = binding;
-    this.#commit();
+    const persisted = this.#commit();
+    if (persisted?.ok === false) {
+      this.#bindings[id] = prev;
+      this.#index();
+      return persisted;
+    }
     return { ok: true };
   }
 
@@ -228,12 +277,28 @@ export class KeyboardShortcuts extends Emitter {
     const cmd = BY_ID.get(id);
     if (!cmd) return { ok: false, error: "Unknown command." };
     if (!cmd.clearable) return { ok: false, error: `“${cmd.label}” can't be unassigned.` };
+    const prev = this.#bindings[id];
     this.#bindings[id] = null;
-    this.#commit();
+    const persisted = this.#commit();
+    if (persisted?.ok === false) {
+      this.#bindings[id] = prev;
+      this.#index();
+      return persisted;
+    }
     return { ok: true };
   }
 
-  reset() { this.#bindings = defaults(); this.#commit(); }
+  reset() {
+    const prev = { ...this.#bindings };
+    this.#bindings = defaults();
+    const persisted = this.#commit();
+    if (persisted?.ok === false) {
+      this.#bindings = prev;
+      this.#index();
+      return persisted;
+    }
+    return { ok: true };
+  }
 
   /* ---- capture: Settings asks the service to hand over the next key combination ---- */
   /** cb({ kind: "binding", binding } | { kind: "error", message } | { kind: "cancel" }). Returns end(). */
@@ -257,8 +322,14 @@ export class KeyboardShortcuts extends Emitter {
   }
   #commit() {
     this.#index();
-    try { this.#storage?.setItem(STORAGE_KEY, JSON.stringify({ v: 1, bindings: this.#bindings })); } catch { /* storage blocked: still works for this visit */ }
+    if (this.#persist) {
+      const res = this.#persist(this.overrides());
+      if (res?.ok === false) return res;
+    } else {
+      try { this.#storage?.setItem(STORAGE_KEY, JSON.stringify({ v: 1, bindings: this.#bindings })); } catch { /* storage blocked: still works for this visit */ }
+    }
     this.emit("changed", this.all());
+    return { ok: true };
   }
 
   #handleKey(e) {
@@ -297,7 +368,7 @@ export class KeyboardShortcuts extends Emitter {
   }
 }
 
-export const shortcuts = new KeyboardShortcuts();
+export const shortcuts = new KeyboardShortcuts({ storage: null });
 
 /** { title, "aria-keyshortcuts" } for an icon-only control: the tooltip carries the CURRENT binding. */
 export function shortcutAttrs(id, base, svc = shortcuts) {

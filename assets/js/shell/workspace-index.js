@@ -6,6 +6,7 @@
 import { extOf } from "./core.js";
 import {
   dirname,
+  isConfigFile,
   isJournalExt,
   isJournalSyntaxExt,
   parseIncludeDirectives,
@@ -188,11 +189,18 @@ export function extractJournalHints(text) {
 }
 
 function readFilesMap(filesOrMap) {
-  if (filesOrMap instanceof Map) return filesOrMap;
-  if (filesOrMap && typeof filesOrMap.contents === "function") return filesOrMap.contents();
   const map = new Map();
+  if (filesOrMap instanceof Map) {
+    for (const [k, v] of filesOrMap) if (!isConfigFile(k)) map.set(k, v);
+    return map;
+  }
+  if (filesOrMap && typeof filesOrMap.contents === "function") {
+    for (const [k, v] of filesOrMap.contents()) if (!isConfigFile(k)) map.set(k, v);
+    return map;
+  }
   if (filesOrMap && typeof filesOrMap.list === "function" && typeof filesOrMap.get === "function") {
     for (const f of filesOrMap.list()) {
+      if (isConfigFile(f.name)) continue;
       const rec = filesOrMap.get(f.name);
       if (rec) map.set(f.name, rec.content ?? "");
     }

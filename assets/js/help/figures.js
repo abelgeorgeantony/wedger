@@ -427,15 +427,19 @@ const FIXTURES = {
       const el = doc.querySelector(`[data-setting="${s}"]`);
       if (el) el.checked = true;
     }
+    const deskTag = doc.querySelector('[data-device-tag="desktop"]');
+    if (deskTag) deskTag.hidden = false;
     const slider = doc.querySelector('[data-setting="fontSize"]');
     if (slider) { slider.min = "11"; slider.max = "20"; slider.value = "14"; }
     const fval = doc.querySelector('[data-slot="font-value"]');
     if (fval) fval.textContent = "14 px";
     const backupDesc = doc.querySelector('[data-slot="backup-desc"]');
-    if (backupDesc) backupDesc.textContent = "3 files, 4.2 KB on this device. Download them all as one .zip.";
-    // Hide the long Keyboard shortcuts list in the Settings overview figure so Appearance, Amounts, and Backup all fit cleanly.
-    const kbGroup = doc.querySelector("#st-shortcuts")?.closest("section");
-    if (kbGroup) kbGroup.hidden = true;
+    if (backupDesc) backupDesc.textContent = "4 files, 4.5 KB on this device. Download them all as one .zip.";
+    const cfgStatus = doc.querySelector('[data-slot="config-status"]');
+    if (cfgStatus) cfgStatus.replaceChildren("Stored locally in ", makeEl(doc, "code", {}, "wedger.config"));
+    // Hide the long Keyboard shortcuts list in the Settings overview figure so General, Display & editor, and Backup all fit cleanly.
+    const kbBlock = doc.querySelector("#st-shortcuts");
+    if (kbBlock) kbBlock.hidden = true;
   },
 };
 

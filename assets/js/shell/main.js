@@ -218,6 +218,7 @@ async function boot() {
 
     // Don't lose unsaved raw edits — or forget uncommitted GitHub changes — on an accidental close/reload.
     window.addEventListener("beforeunload", (e) => {
+      host.settings.flushConfigWrite?.();
       editors.flushAutoSavesSync();
       const hasUnsavedTabs = editors.hasUnsavedTabs();
       const hasUncommittedGitHub = host.auth.provider === "github"

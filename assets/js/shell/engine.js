@@ -19,7 +19,7 @@
 import { Emitter } from "./core.js";
 import { inputFormatOf } from "./time-format.js";
 import { parseTimeclock } from "./timeclock.js";
-import { resolveIncludePath } from "./paths.js";
+import { isConfigFile, resolveIncludePath } from "./paths.js";
 
 const hasOpenTimeclock = (text) => parseTimeclock(text).sessions.some((s) => s.status === "open");
 
@@ -270,13 +270,15 @@ class Engine extends Emitter {
   /** Names currently mirrored into the engine's virtual filesystem (for diagnostics and tests). */
   get mirroredNames() { return [...this.#files.keys()]; }
 
-  /** Every file — .journal, .timeclock and .timedot — is mirrored; the engine reads each with the reader its name selects. */
+  /** Every accounting/time file is mirrored; `wedger.config` is never mirrored into hledger's WASM VFS. */
   setFile(name, content) {
+    if (isConfigFile(name)) return;
     this.#files.set(name, content);
     this.#fsVersion++;
     this.#session?.fs.setFile(name, content);
   }
   removeFile(name) {
+    if (isConfigFile(name)) return;
     this.#files.delete(name);
     this.#txCache.delete(name);
     this.#fsVersion++;

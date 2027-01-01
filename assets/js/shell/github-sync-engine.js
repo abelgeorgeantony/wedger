@@ -9,6 +9,8 @@
 import { gitBlobSha } from "../github-sync.js";
 import { parseTimeclock } from "./timeclock.js";
 import { parseTimedot } from "./timedot.js";
+import { isConfigFile } from "./paths.js";
+import { parseConfigText } from "./config.js";
 
 export const DEFAULT_INTERVAL_MIN = 15;
 export const IDLE_QUIET_MS = 90_000;            // Wait 90s after last keystroke/edit before auto-committing
@@ -18,6 +20,7 @@ export const PULL_INTERVAL_MS = 10 * 60_000;    // Periodic ETag freshness check
 export const BACKOFF_STEPS_MS = [60_000, 120_000, 300_000, 900_000];
 
 const PENDING_PREFIX = "wedger_gh_pending_";
+const CONFIG_BASE_PREFIX = "wedger_gh_config_base_";
 
 function safeGet(storage, key) {
   try { return storage?.getItem(key) ?? null; } catch { return null; }
@@ -145,9 +148,32 @@ export function savePendingState(workspaceId, state, storage = globalThis.localS
   return safeSet(storage, key, JSON.stringify(payload));
 }
 
+export function configBaseKeyFor(workspaceId) {
+  return workspaceId ? `${CONFIG_BASE_PREFIX}${workspaceId}` : null;
+}
+
+/** Last-synced `wedger.config` snapshot for deterministic 3-way field-level JSON merge. */
+export function loadConfigBase(workspaceId, storage = globalThis.localStorage) {
+  const key = configBaseKeyFor(workspaceId);
+  return key ? safeGet(storage, key) : null;
+}
+
+export function saveConfigBase(workspaceId, text, storage = globalThis.localStorage) {
+  const key = configBaseKeyFor(workspaceId);
+  if (!key) return false;
+  if (typeof text !== "string") { safeRemove(storage, key); return true; }
+  return safeSet(storage, key, text);
+}
+
+export function clearConfigBase(workspaceId, storage = globalThis.localStorage) {
+  const key = configBaseKeyFor(workspaceId);
+  if (key) safeRemove(storage, key);
+}
+
 export function clearPendingState(workspaceId, storage = globalThis.localStorage) {
   const key = pendingKeyFor(workspaceId);
   if (key) safeRemove(storage, key);
+  clearConfigBase(workspaceId, storage);
 }
 
 /**
@@ -200,7 +226,9 @@ export function hasStagedSyntaxError(stagedFiles, externalHasError = null) {
   for (const { name, content } of stagedFiles) {
     const lower = String(name ?? "").toLowerCase();
     try {
-      if (lower.endsWith(".timeclock")) {
+      if (isConfigFile(lower)) {
+        if (!parseConfigText(content).ok) return true;
+      } else if (lower.endsWith(".timeclock")) {
         const m = parseTimeclock(content);
         if (m?.counts?.error > 0) return true;
       } else if (lower.endsWith(".timedot")) {

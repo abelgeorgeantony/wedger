@@ -14,7 +14,6 @@
  */
 import { h, icon, debounce } from "./core.js";
 import { compileQuery } from "./find.js";
-import { basename } from "./paths.js";
 import { weekdayOf } from "./time-format.js";
 
 const RECENT_KEY = "wedger_recent_searches";            // the journal viewer's list: one set of recent searches for the app
@@ -265,12 +264,6 @@ export function bindReports(bar, { menu, host, getText, getName }) {
     return host.reports.run(btn.dataset.report, { file: getName(), text: getText(), query: query.value.trim(), label: btn.dataset.label ?? btn.textContent.trim() });
   };
   bar.addEventListener("click", (e) => {
-    if (e.target.closest("[data-file-action=download]")) {
-      menu.close();
-      if (typeof host.download === "function") host.download(basename(getName()), getText());
-      else host.actions?.export?.(getName());
-      return;
-    }
     const btn = e.target.closest("[data-report]");
     if (btn && !btn.disabled) run(btn);
   });

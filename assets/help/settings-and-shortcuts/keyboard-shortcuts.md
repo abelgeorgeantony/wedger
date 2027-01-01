@@ -19,4 +19,4 @@ Wedger's keyboard shortcuts work across the workspace and can be customized anyt
 - **Required modifiers**: shortcuts must include `Ctrl` (`⌘` on macOS) or `Alt + Shift` together so plain keys never interfere with typing. Standard browser and text-editing combinations (such as `Ctrl+C`, `Ctrl+W`, `Ctrl+F`) are reserved and cannot be overridden.
 - **Save cannot be cleared**: **Save active file** always keeps a binding so the browser's own "Save page" dialog never pops up accidentally.
 - **Typing vs. global commands**: most modified commands (such as Save, Search, Open Help, and tab switching) work even while focused inside an editor, while **Add transaction** only triggers outside text inputs.
-- **Stored locally**: custom shortcuts are saved in this browser only.
+- **Saved in `wedger.config`**: custom desktop shortcuts are stored as OS-agnostic `Mod+...` overrides under `desktop.shortcuts` in `wedger.config` and sync automatically when GitHub sync is connected.

@@ -1,10 +1,12 @@
 /* import-utils.js — filename & relative path normalization for file, folder, and .zip imports. Pure. */
 import { extOf } from "./core.js";
 import {
+  CONFIG_FILE,
   IGNORED_FOLDER_NAMES,
   MAX_SEGMENT_LENGTH,
   MAX_PATH_LENGTH,
   SANITIZE_SEGMENT_RE,
+  isConfigFile,
   suffixedPath,
   validatePath,
 } from "./paths.js";
@@ -66,13 +68,34 @@ export function normalizeImportFilename(rawName) {
  * and enforces segment & total path length limits.
  * Returns { name, ext, originalName, renamed } or null when unsupported.
  */
-export function normalizeImportPath(rawPath) {
+export function normalizeImportPath(rawPath, { allowConfigFile = false } = {}) {
   const normalizedRaw = String(rawPath ?? "").replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
   if (!normalizedRaw) return null;
   const rawSegs = normalizedRaw.split("/").filter(Boolean);
   if (!rawSegs.length) return null;
   const rawBase = rawSegs[rawSegs.length - 1].trim();
   if (!rawBase) return null;
+  if (allowConfigFile && isConfigFile(rawBase)) {
+    if (rawSegs.length === 1) {
+      return { name: CONFIG_FILE, ext: ".config", originalName: normalizedRaw, renamed: normalizedRaw !== CONFIG_FILE };
+    }
+    // Preserve outer folder segments only so stripRootFolder can still recognize `<backup>/wedger.config` when stripped.
+    const dirSegs = [];
+    for (let i = 0; i < rawSegs.length - 1; i++) {
+      const rawSeg = rawSegs[i].trim();
+      if (IGNORED_FOLDER_NAMES.has(rawSeg.toLowerCase())) return null;
+      const seg = rawSeg
+        .replace(/^\.+/, "")
+        .replace(SANITIZE_SEGMENT_RE, "_")
+        .trim()
+        .replace(/[ .]+$/, "");
+      if (!seg || seg === "." || seg === "..") continue;
+      if (IGNORED_FOLDER_NAMES.has(seg.toLowerCase())) return null;
+      dirSegs.push(seg.slice(0, MAX_SEGMENT_LENGTH).replace(/[ .]+$/, "") || "folder");
+    }
+    const full = dirSegs.length ? `${dirSegs.join("/")}/${CONFIG_FILE}` : CONFIG_FILE;
+    return { name: full, ext: ".config", originalName: normalizedRaw, renamed: full !== normalizedRaw };
+  }
   const baseRes = normalizeBaseSegment(rawBase);
   if (!baseRes) return null;
 
@@ -144,13 +167,18 @@ export function uniqueImportName(name, isTaken) {
  * Validates every target path in a batch import or ZIP restore BEFORE mutating any workspace file.
  * Simulates sequential writes so intra-batch and workspace file-vs-folder prefix collisions fail up front.
  */
-export function preflightBatchPaths(items, existingPaths = [], existingFolders = []) {
+export function preflightBatchPaths(items, existingPaths = [], existingFolders = [], { allowConfigFile = false } = {}) {
   const simulated = new Set(existingPaths);
   const errors = [];
   for (const item of items ?? []) {
     const name = item?.name;
     const overwrite = !!item?.overwrite;
-    const err = validatePath(name, { ignore: overwrite ? name : null, existingPaths: simulated, existingFolders });
+    const err = validatePath(name, {
+      ignore: overwrite ? name : null,
+      existingPaths: simulated,
+      existingFolders,
+      allowConfigFile: allowConfigFile && isConfigFile(name),
+    });
     if (err) errors.push({ name, error: err });
     else simulated.add(name);
   }

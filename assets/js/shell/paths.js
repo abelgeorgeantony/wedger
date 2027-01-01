@@ -5,6 +5,8 @@
 import { extOf } from "./core.js";
 
 export const KNOWN_EXTS = [".journal", ".hledger", ".prices", ".timeclock", ".timedot", ".csv", ".rules"];
+export const CONFIG_FILE = "wedger.config";
+export const isConfigFile = (p) => String(p ?? "").toLowerCase() === CONFIG_FILE;
 export const JOURNAL_EXTS = [".journal", ".hledger"];
 export const isJournalExt = (extOrPath) => {
   const e = String(extOrPath ?? "").startsWith(".") ? String(extOrPath).toLowerCase() : extOf(String(extOrPath ?? ""));
@@ -110,6 +112,9 @@ export function validateFolderPath(folder, { allowEmpty = true, ignore = null, e
     const err = validateSegment(seg, "Folder name", { isFolder: true });
     if (err) return err;
   }
+  if (isConfigFile(segs[0])) {
+    return `Cannot use folder "${CONFIG_FILE}" because it is reserved for Wedger settings.`;
+  }
   if (existingPaths) {
     const fileByLower = new Map();
     for (const p of existingPaths) {
@@ -152,7 +157,7 @@ export function validateFolderPath(folder, { allowEmpty = true, ignore = null, e
  * Validates a workspace relative file path. Returns an error message string, or null when valid.
  * Checks segment rules, extension allowlist, case-insensitive collisions, and file-vs-folder prefix collisions.
  */
-export function validatePath(path, { ignore = null, ignoreFolder = null, existingPaths = null, existingFolders = null, exists = null } = {}) {
+export function validatePath(path, { ignore = null, ignoreFolder = null, existingPaths = null, existingFolders = null, exists = null, allowConfigFile = false } = {}) {
   const raw = String(path ?? "");
   if (!raw) return "Filename cannot be empty.";
   if (raw.includes("\\")) return "Filename cannot contain backslashes.";
@@ -164,8 +169,16 @@ export function validatePath(path, { ignore = null, ignoreFolder = null, existin
     const err = validateSegment(segs[i], isLast ? "Filename" : "Folder name", { isFolder: !isLast });
     if (err) return err;
   }
-  const base = segs[segs.length - 1];
-  if (!KNOWN_EXTS.includes(extOf(base))) return `Use one of: ${KNOWN_EXTS.join(", ")}`;
+  if (isConfigFile(raw)) {
+    if (!allowConfigFile) return `"${CONFIG_FILE}" is a reserved settings file.`;
+    if (raw !== CONFIG_FILE) return `Settings file must be named "${CONFIG_FILE}".`;
+  } else {
+    if (segs.length > 1 && isConfigFile(segs[0])) {
+      return `Cannot place a file inside "${CONFIG_FILE}" because it is reserved for Wedger settings.`;
+    }
+    const base = segs[segs.length - 1];
+    if (!KNOWN_EXTS.includes(extOf(base))) return `Use one of: ${KNOWN_EXTS.join(", ")}`;
+  }
 
   const rawLower = raw.toLowerCase();
   const ignoreFolderPrefix = ignoreFolder ? `${ignoreFolder}/` : null;

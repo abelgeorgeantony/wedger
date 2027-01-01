@@ -1,0 +1,44 @@
+<nav class="menubar" aria-label="Config menu">
+
+  <!-- Config: actions specific to wedger.config -->
+  <div class="menubar__item" data-menu="config">
+    <button class="menubar__btn" type="button" aria-haspopup="true" aria-expanded="false">Config</button>
+    <div class="menubar__panel menubar__panel--narrow" role="group" aria-label="Config" hidden>
+      <button class="menubar__entry" type="button" data-act="open-settings"><span class="menubar__entry-main">Open Settings</span><span class="kbd"
+          data-shortcut="openSettings" hidden></span></button>
+      <div class="menubar__sep" role="separator"></div>
+      <button class="menubar__entry" type="button" data-act="format-config">Format JSON</button>
+      <button class="menubar__entry" type="button" data-act="validate-config">Validate JSON</button>
+      <div class="menubar__sep" role="separator"></div>
+      <button class="menubar__entry menubar__entry--danger" type="button" data-act="reset-config">Reset to defaults…</button>
+    </div>
+  </div>
+
+  <!-- Search -->
+  <div class="menubar__item" data-menu="search">
+    <button class="menubar__btn" type="button" aria-haspopup="true" aria-expanded="false" title="Search"
+      data-shortcut-title="focusSearch">Search</button>
+    <div class="menubar__panel" role="group" aria-label="Search" hidden>
+      <div class="menubar__group">
+        <label class="field">
+          <span class="field__label">Find in this file</span>
+          <input class="input" type="search" name="search" placeholder="e.g. fontSize" autocomplete="off">
+        </label>
+        <div class="find-opts" role="group" aria-label="Find options">
+          <button class="find-opt" type="button" name="findCase" aria-pressed="false" title="Match Case" aria-label="Match Case">Aa</button>
+          <button class="find-opt" type="button" name="findWord" aria-pressed="false"
+            title="Match Whole Word" aria-label="Match Whole Word"><u>ab</u></button>
+          <button class="find-opt" type="button" name="findRegexp" aria-pressed="false"
+            title="Use Regular Expression" aria-label="Use Regular Expression">.*</button>
+        </div>
+        <p class="menubar__hint" data-slot="search-count" aria-live="polite"></p>
+        <p class="menubar__hint" data-slot="search-help"></p>
+      </div>
+      <div class="menubar__group" data-slot="recent-group" hidden>
+        <div class="menubar__label">Recent</div>
+        <div class="menubar__chips" data-slot="recent"></div>
+      </div>
+    </div>
+  </div>
+
+</nav>
